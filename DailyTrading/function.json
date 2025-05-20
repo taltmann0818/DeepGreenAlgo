@@ -6,6 +6,13 @@
       "type": "timerTrigger",
       "direction": "in",
       "schedule": "0 0 5 * * *"
+    },
+    {
+      "name": "msg",
+      "type": "queue",
+      "direction": "out",
+      "queueName": "outqueue",
+      "connection": "AzureWebJobsStorage"
     }
   ]
 }
