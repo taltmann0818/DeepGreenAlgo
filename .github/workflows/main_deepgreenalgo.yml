@@ -1,4 +1,4 @@
-nname: Deploy Python project to Azure Function App (Linux Flex)
+name: Deploy Python project to Azure Function App (Linux Flex)
 
 on:
   push:
