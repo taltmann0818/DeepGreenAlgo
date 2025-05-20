@@ -1,6 +1,6 @@
 pandas~=2.2.3
 plotly~=6.1.0
-numpy~=2.2.6
+numpy~=2.0.2
 torch==2.7.0
 scipy~=1.13.1
 polygon-api-client~=1.14.5
