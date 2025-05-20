@@ -13,25 +13,7 @@ from Components.TickerData import TickerData
 from Components.TrainModel import torchscript_predict
 from Agents.portfolio_manager import PortfolioManagerAgent
 
-
-app = func.FunctionApp(http_auth_level=func.AuthLevel.ANONYMOUS)
-
-# 1) Name the function
-@app.function_name(name="DailyTrading")
-# 2) Schedule it (every weekday at 9am UTC (--> 5am EST))
-@app.schedule(
-    schedule="0 0 9 * * Mon,Tue,Wed,Thu,Fri",
-    arg_name="mytimer",
-    run_on_startup=False
-)
-# 3) Add the queue output binding
-@app.queue_output(
-    arg_name="msg",
-    queue_name="outqueue",
-    connection="AzureWebJobsStorage"
-)
-
-def main(mytimer: func.TimerRequest, msg: func.Out[str]) -> None:
+def main(mytimer: func.TimerRequest) -> None:
     utc_timestamp = datetime.datetime.utcnow().replace(
         tzinfo=datetime.timezone.utc).isoformat()
 
@@ -182,7 +164,3 @@ def main(mytimer: func.TimerRequest, msg: func.Out[str]) -> None:
     except Exception as e:
         logging.error(f"Error in daily trading function: {str(e)}")
         raise
-        
-    payload = "Hello, queue!"  # replace with your actual message
-    msg.set(payload)
-    logging.info(f"Enqueued message: {payload}")
