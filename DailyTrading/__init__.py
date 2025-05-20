@@ -2,32 +2,10 @@ import datetime
 import logging
 import os
 import sys
-
-# Import path_fix module to fix sys.path before importing torch
-try:
-    from . import path_fix
-    path_fix.fix_path()
-except Exception as e:
-    logging.warning(f"Failed to fix path: {str(e)}")
-    # Add fallback path fixing logic
-    for path in ['/home/site/wwwroot/.python_packages/lib/site-packages', 
-                '/usr/local/lib/python3.11/site-packages']:
-        if path not in sys.path and os.path.exists(path):
-            sys.path.insert(0, path)
-            logging.info(f"Added {path} to sys.path")
-
-# Now try to import torch and other dependencies
-try:
-    import torch
-    logging.info(f"Successfully imported torch {torch.__version__}")
-except ImportError as e:
-    logging.error(f"Failed to import torch: {str(e)}")
-    raise
-
+import azure.functions as func
 import pandas as pd
 import numpy as np
-
-import azure.functions as func
+import torch
 
 from Components.Fundamentals import FundementalData
 from Components.AgentManager import AgentManager
@@ -35,7 +13,25 @@ from Components.TickerData import TickerData
 from Components.TrainModel import torchscript_predict
 from Agents.portfolio_manager import PortfolioManagerAgent
 
-def main(mytimer: func.TimerRequest) -> None:
+
+app = func.FunctionApp(http_auth_level=func.AuthLevel.ANONYMOUS)
+
+# 1) Name the function
+@app.function_name(name="DailyTrading")
+# 2) Schedule it (every weekday at 9am UTC (--> 5am EST))
+@app.schedule(
+    schedule="0 0 9 * * Mon,Tue,Wed,Thu,Fri",
+    arg_name="mytimer",
+    run_on_startup=False
+)
+# 3) Add the queue output binding
+@app.queue_output(
+    arg_name="msg",
+    queue_name="outqueue",
+    connection="AzureWebJobsStorage"
+)
+
+def main(mytimer: func.TimerRequest, msg: func.Out[str]) -> None:
     utc_timestamp = datetime.datetime.utcnow().replace(
         tzinfo=datetime.timezone.utc).isoformat()
 
@@ -186,3 +182,7 @@ def main(mytimer: func.TimerRequest) -> None:
     except Exception as e:
         logging.error(f"Error in daily trading function: {str(e)}")
         raise
+        
+    payload = "Hello, queue!"  # replace with your actual message
+    msg.set(payload)
+    logging.info(f"Enqueued message: {payload}")
