@@ -37,7 +37,11 @@ This application performs the following operations every day at 5:00 AM:
    {
      "IsEncrypted": false,
      "Values": {
-       "AzureWebJobsStorage": "UseDevelopmentStorage=true",
+       "AzureWebJobsStorage": "DefaultEndpointsProtocol=https;AccountName=yourstorageaccount;AccountKey=yourstoragekey;EndpointSuffix=core.windows.net",
+       "AzureWebJobsStorage__accountName": "devstoreaccount1",
+       "WEBSITE_CONTENTAZUREFILECONNECTIONSTRING": "DefaultEndpointsProtocol=https;AccountName=yourstorageaccount;AccountKey=yourstoragekey;EndpointSuffix=core.windows.net",
+       "FUNCTIONS_EXTENSION_VERSION": "~4",
+       "AzureWebJobsDisableHomepage": "true",
        "FUNCTIONS_WORKER_RUNTIME": "python",
        "POLYGON_API_KEY": "your_polygon_api_key",
        "ALPACA_API_KEY": "your_alpaca_api_key",
@@ -45,6 +49,21 @@ This application performs the following operations every day at 5:00 AM:
      }
    }
    ```
+   
+   **Note:** For the storage settings, you have two options:
+   
+   1. **Use a real Azure Storage account (recommended):**
+      - Replace `yourstorageaccount` and `yourstoragekey` with your actual Azure Storage account details
+   
+   2. **Use Azurite (local storage emulator):**
+      - Install Azurite: `npm install -g azurite`
+      - Start Azurite: `azurite --silent --location c:\azurite --debug c:\azurite\debug.log`
+      - Change the storage settings back to:
+        ```
+        "AzureWebJobsStorage": "UseDevelopmentStorage=true",
+        "WEBSITE_CONTENTAZUREFILECONNECTIONSTRING": "UseDevelopmentStorage=true",
+        ```
+
 4. Run the function locally:
    ```
    func start
@@ -122,6 +141,15 @@ The following environment variables are required:
 - **POLYGON_API_KEY**: API key for Polygon.io
 - **ALPACA_API_KEY**: API key for Alpaca Paper trading
 - **ALPACA_API_SECRET**: API secret for Alpaca Paper trading
+
+## Troubleshooting
+
+If you encounter a connection error to 127.0.0.1:10000 when running locally, it means the Azure Storage Emulator is not running or not properly configured. You have two options:
+
+1. Use a real Azure Storage account (recommended)
+2. Install and run Azurite (a newer alternative to the Azure Storage Emulator)
+
+See the Local Development section for details on both approaches.
 
 ## License
 
