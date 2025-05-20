@@ -1,0 +1,42 @@
+# Git
+.git
+.gitignore
+.github
+
+# Local development
+.venv
+venv
+env
+.env
+local.settings.json
+
+# Python cache
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+
+# Build artifacts
+*.zip
+*.tar.gz
+
+# IDE files
+.vscode/
+.idea/
+
+# Logs
+*.log
+
+# Jupyter notebooks
+*.ipynb
+.ipynb_checkpoints/
+
+# Docker files
+Dockerfile
+.dockerignore
+docker-compose.yml
+
+# Don't ignore these files
+!host.json
+!local.settings.json
+!requirements.txt
