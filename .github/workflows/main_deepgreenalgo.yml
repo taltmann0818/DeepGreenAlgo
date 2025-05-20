@@ -41,7 +41,8 @@ jobs:
         subscription-id: ${{ secrets.AZUREAPPSERVICE_SUBSCRIPTIONID_BB123C770A6D4DEC821B46290FF67BC4 }}
 
     - name: Deploy to Function App using Zip Deploy
-      uses: azure/webapps-deploy@v2
+      uses: Azure/functions-action@v1
+      id: deploy-to-function
       with:
         app-name: ${{ env.AZURE_FUNCTIONAPP_NAME }}
         package: functionapp.zip
