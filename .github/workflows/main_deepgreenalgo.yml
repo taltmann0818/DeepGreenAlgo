@@ -1,8 +1,11 @@
 name: Deploy Python project to Azure Function App
 
+# Trigger on pushes to main or manual dispatch
 on:
   push:
-    branches: ["main"]
+    branches:
+      - main
+  workflow_dispatch:
 
 env:
   AZURE_FUNCTIONAPP_NAME: 'DeepGreenAlgo'   # set this to your function app name on Azure
@@ -19,32 +22,22 @@ jobs:
 
     steps:
     - name: 'Checkout GitHub Action'
-      uses: actions/checkout@v4
+      uses: actions/checkout@v3
 
-    # If you want to use Azure RBAC instead of Publish Profile, then uncomment the task below
-    - name: 'Login via Azure CLI'
+    - name: Setup Python ${{ env.PYTHON_VERSION }} Environment
+      uses: actions/setup-python@v4
+      with:
+        python-version: ${{ env.PYTHON_VERSION }}
+    
+    - name: 'Login to Azure with OIDC'
       uses: azure/login@v2
       with:
         client-id: ${{ secrets.AZUREAPPSERVICE_CLIENTID_3A32D3904268444485251A19AD8917EE }}
         tenant-id: ${{ secrets.AZUREAPPSERVICE_TENANTID_1399EEAC72F04749ADE24B4A83BD7911 }}
         subscription-id: ${{ secrets.AZUREAPPSERVICE_SUBSCRIPTIONID_BB123C770A6D4DEC821B46290FF67BC4 }}
 
-    - name: Setup Python ${{ env.PYTHON_VERSION }} Environment
-      uses: actions/setup-python@v5
-      with:
-        python-version: ${{ env.PYTHON_VERSION }}
-
-    - name: Build function package (for Flex Consumption)
-      run: |
-        python -m pip install --upgrade pip
-        pip install -r requirements.txt --target="./.python_packages/lib/site-packages"
-        zip -r release.zip .
-
-    - name: 'Run Azure Functions Action'
+    - name: 'Deploy to Azure Functions'
       uses: Azure/functions-action@v1
-      id: fa
       with:
         app-name: ${{ env.AZURE_FUNCTIONAPP_NAME }}
-        package: 'release.zip'
-        scm-do-build-during-deployment: true
-        enable-oryx-build: true
+        package:  ${{ env.AZURE_FUNCTIONAPP_PACKAGE_PATH }}
