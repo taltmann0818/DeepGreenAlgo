@@ -1,4 +1,4 @@
-import onnxruntime
+import onnxruntime as ort
 import numpy as np
 import pandas as pd
 
