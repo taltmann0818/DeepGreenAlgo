@@ -1,209 +1,65 @@
 import warnings
+from hmmlearn import hmm
 import pickle
 import numpy as np
-import pandas as pd
-from hmmlearn.hmm import GaussianHMM
 
-warnings.filterwarnings("ignore")
+class MarketRegimes:
+    def __init__(self, data, model_pickle=None, regime_number=3, **kwargs):
+        self.model_pickle = model_pickle
+        self.regime_number = regime_number
+        self.data = data
 
+        self.save_model = kwargs.get('save_model', False)
+        self.getMetrics = kwargs.get('getMetrics', False)
+        if self.getMetrics and self.model_pickle is not None:
+            warnings.warn("getMetrics is set to True but a model_pickle was provided. Training a new model will not be performed.")
+        self.covariance_type = kwargs.get('covariance_type', "full")
+        self.n_iter = kwargs.get('n_iter', 100)
+        self.random_state = kwargs.get('random_state', 5)
 
-class RegimeDetector:
-    def __init__(
-        self,
-        n_components: int = 2,
-        covariance_type: str = "full",
-        n_iter: int = 100,
-        random_state: int = None,
-    ):
-        """
-        A pooled‐ticker HMM regime detector with feed-forward retraining.
+        if self.data is not None:
+            self.data['Return'] = self.data["Close"].pct_change()
+            self.data['Range'] = self.data['High'] - data['Low']
+            self.data.dropna(inplace=True)
+            # Prepare the feature matrix for HMM (e.g., returns, range, volume as features)
+            self.features = self.data[['Return', 'Range', 'Volume']].values
 
-        Parameters
-        ----------
-        n_components : int
-            Number of hidden states (e.g. 2 for bull/bear).
-        covariance_type : str
-            HMM covariance type.
-        n_iter : int
-            Maximum EM iterations.
-        random_state : int
-            RNG seed.
-        """
-        self.n_components  = n_components
-        self.hmm_kwargs    = dict(
-            covariance_type=covariance_type,
-            n_iter=n_iter,
-            random_state=random_state,
-        )
-        self.model         = None
-        self.tickers       = None
-        self.lengths       = None
-        self.idx_maps      = None
-        self.states_all    = None
-        self.hidden_states = None
-        self.df            = None
-        self.ma            = None
+    def train_hmm_model(self):
+        model = hmm.GaussianHMM(n_components=self.regime_number, covariance_type=self.covariance_type, n_iter=self.n_iter, random_state=self.random_state)
+        model.fit(self.features)  # Train the HMM on the features
 
-    @staticmethod
-    def _prepare(df: pd.DataFrame, ma: int):
-        """
-        Compute MA‐smoothed log‐returns per ticker and stack them.
+        # Get model training metrics
+        converged = model.monitor_.converged
+        log_likelihood, bic, aic = model.score(self.features), model.bic(self.features), model.aic(self.features)
 
-        Returns X_all, tickers, lengths, idx_maps.
-        """
-        features, lengths, tickers, idx_maps = [], [], [], {}
-        df = df.copy()
-        df["Date"] = pd.to_datetime(df["Date"])
+        return model, converged, log_likelihood, bic, aic
 
-        for tk, grp in df.groupby("Ticker"):
-            grp = grp.sort_values("Date").set_index("Date")
-            grp["close_ma"] = grp["Close"].rolling(ma).mean()
-            grp["lr"]       = np.log(grp["close_ma"] / grp["close_ma"].shift(1))
-            grp = grp.dropna(subset=["lr"])
+    def run_regime_detection(self):
+        if self.model_pickle is not None:
+            with open(f"Models/{self.model_pickle}", "rb") as file:
+                self.model = pickle.load(file)
+        else:
+            if self.getMetrics:
+                self.model, converged, log_likelihood, bic, aic = self.train_hmm_model()
+            else:
+                self.model, _, _, _, _ = self.train_hmm_model()
+            if self.save_model:
+                with open("Models/hmm_model.pkl", "wb") as file:
+                    pickle.dump(self.model, file)
 
-            X = grp[["lr"]].values
-            features.append(X)
-            lengths.append(len(X))
-            tickers.append(tk)
-            idx_maps[tk] = grp.index
+        hidden_states = self.model.predict(self.features)
+        self.data['State'] = hidden_states
 
-        X_all = np.vstack(features)
-        return X_all, tickers, lengths, idx_maps
+        # Map state index to regime name
+        state_order = np.argsort(self.model.means_[:, 0])  # indices of states sorted by mean return
+        state_labels = {}
+        state_labels[state_order[0]] = "Bearish"  # lowest mean return
+        state_labels[state_order[1]] = "Neutral"  # middle
+        state_labels[state_order[2]] = "Bullish"  # highest mean return
+        # Create a new column with the regime label for each day
+        self.data['Regime'] = self.data['State'].map(state_labels)
 
-    @staticmethod
-    def _truncated_lengths(lengths: list[int], upto: int):
-        """
-        For a cut‐off index `upto`, compute how many obs per ticker lie in [0, upto).
-        """
-        out, rem = [], upto
-        for L in lengths:
-            if rem <= 0:
-                break
-            out.append(min(L, rem))
-            rem -= L
-        return out
-
-    @staticmethod
-    def _split_states(states_all: np.ndarray, tickers: list[str], lengths: list[int]):
-        """
-        Un‐stack a flat state array back into per‐ticker sequences.
-        """
-        res, idx = {}, 0
-        for tk, L in zip(tickers, lengths):
-            res[tk] = states_all[idx : idx + L]
-            idx += L
-        return res
-
-    def _new_model(self):
-        return GaussianHMM(n_components=self.n_components, **self.hmm_kwargs)
-
-    def train_feedforward(
-        self,
-        df: pd.DataFrame,
-        ma: int,
-        initial_train_size: int,
-        retrain_step: int,
-    ):
-        """
-        Walk‐forward training on the pooled data.
-
-        After calling this, `self.model` is the final HMM,
-        and `self.hidden_states` is a dict[ticker → state array].
-        """
-        # store for plotting later
-        self.df = df.copy()
-        self.ma = ma
-
-        X_all, tickers, lengths, idx_maps = self._prepare(df, ma)
-        N = X_all.shape[0]
-        states_all = np.zeros(N, dtype=int)
-
-        # initial fit
-        init_lens       = self._truncated_lengths(lengths, initial_train_size)
-        self.model      = self._new_model().fit(
-            X_all[:initial_train_size], lengths=init_lens
-        )
-
-        # walk‐forward
-        for t in range(initial_train_size, N):
-            curr_lens      = self._truncated_lengths(lengths, t + 1)
-            st             = self.model.predict(
-                X_all[: t + 1], lengths=curr_lens
-            )[-1]
-            states_all[t]  = st
-
-            # retrain periodically
-            if (t - initial_train_size + 1) % retrain_step == 0:
-                self.model = self._new_model().fit(
-                    X_all[: t + 1], lengths=curr_lens
-                )
-
-        # stash everything
-        self.states_all    = states_all
-        self.tickers       = tickers
-        self.lengths       = lengths
-        self.idx_maps      = idx_maps
-        self.hidden_states = self._split_states(states_all, tickers, lengths)
-
-        return self.hidden_states
-
-    def predict(self, df: pd.DataFrame, ma: int):
-        """
-        Out‐of‐sample prediction using a previously fitted model.
-        """
-        # re‐store for plotting
-        self.df = df.copy()
-        df['Date'] = pd.to_datetime(self.df.index)
-        self.ma = ma
-
-        X_all, tickers, lengths, idx_maps = self._prepare(df, ma)
-        states_all = self.model.predict(X_all, lengths=lengths)
-
-        self.tickers       = tickers
-        self.lengths       = lengths
-        self.idx_maps      = idx_maps
-        self.states_all    = states_all
-        self.hidden_states = self._split_states(states_all, tickers, lengths)
-
-        # flatten data for merging back in
-        df['State'] = np.nan
-        df = df.set_index(['Ticker', 'Date'])
-        for ticker, states in self.hidden_states.items():
-            dates = self.idx_maps[ticker]  # DatetimeIndex of points we predicted
-            df.loc[(ticker, dates), 'State'] = states  # vectorized assignment
-
-        df = df.reset_index()
-        combined_states = df['State'].to_numpy()
-
-        return self.hidden_states, combined_states
-
-    def save(self, path: str):
-        """Pickle this entire detector (including trained HMM)."""
-        with open(path, "wb") as f:
-            pickle.dump(self, f)
-
-    @classmethod
-    def load(cls, path: str):
-        """Load a previously saved RegimeDetector."""
-        with open(path, "rb") as f:
-            return pickle.load(f)
-
-"""
-Example usage for training:
-
-raw_stock_data["Date"] = pd.to_datetime(raw_stock_data.index)
-raw_stock_data = raw_stock_data.rename(columns={"close": "Close"})
-det = RegimeDetector(
-    n_components=2,
-    covariance_type="full",
-    n_iter=100,
-    random_state=42,
-)
-det.train_feedforward(
-    df=raw_stock_data,
-    ma=5,
-    initial_train_size=100,
-    retrain_step=20,
-)
-det.save("Models/hmm_temp.pkl")
-"""
+        if self.getMetrics and self.model_pickle is None:
+            return self.data, converged, log_likelihood, bic, aic
+        else:
+            return self.data

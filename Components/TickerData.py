@@ -160,8 +160,9 @@ class TickerData:
             .rename(columns={"open":"Open","high":"High","low":"Low","close":"Close","volume":"Volume"})
         )
         # Merge in MarketRegimes
-        if 'State' in self.indicator_list:
-            _, self.dataset_ex_df['State']  = RegimeDetector.load("Models/hmm_model.pkl").predict(self.dataset_ex_df, ma=5)
+        #if 'State' in self.indicator_list:
+        #    _, self.dataset_ex_df['State']  = RegimeDetector.load("Models/hmm_model.pkl").predict(self.dataset_ex_df, ma=5)
+        self.dataset_ex_df = MarketRegimes(self.dataset_ex_df, "hmm_model.pkl").run_regime_detection()
         if not self.prediction_mode:
             self.dataset_ex_df['shifted_prices'] = self.dataset_ex_df['Close'].shift(self.prediction_window)
 
