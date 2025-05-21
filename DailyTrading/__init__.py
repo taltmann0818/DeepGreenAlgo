@@ -50,34 +50,24 @@ def main(mytimer: func.TimerRequest) -> None:
 
         # Step 3: Pull stock price data for top 10 tickers
         logging.info("Step 3: Pulling stock price data...")
-        # Define indicators to use
-        indicators = ["ema_20", "ema_50", "ema_100", "ema_200", "macd", "stoch_rsi14", 
-                     "b_percent", "z_score", "adx", "williams_r", "atr", 
-                     "bullish_engulfing", "bearish_engulfing", "price_momentum", "volume_momentum"]
 
         # Initialize TickerData with top tickers and indicators
+        indicators = ['ema_20', 'ema_50', 'ema_100', 'stoch_rsi14', 'macd', 'State', 'Close']
         ticker_data = TickerData(tickers=top_tickers, indicator_list=indicators, years=1)
 
         # Fetch and process stock data
         processed_data, raw_stock_data = ticker_data.process_all()
+        processed_data = processed_data[['Ticker', 'ema_20', 'ema_50', 'ema_100', 'stoch_rsi14', 'macd', 'State', 'Close']]
 
         # Step 4: Generate predictions using the model
         logging.info("Step 4: Generating predictions...")
-        # Set device for model inference
-        device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-
-        # Path to the model file
-        model_path = "Models/stock_prediction_model.pt"
-
-        # Window size for the model
-        window_size = 20
 
         # Generate predictions
         predictions = torchscript_predict(
-            model_path=model_path,
+            model_path="Models/Tempus_v2.0",
             input_df=processed_data,
-            device=device,
-            window_size=window_size,
+            device="cpu",
+            window_size=20,
             prediction_mode=True
         )
 
