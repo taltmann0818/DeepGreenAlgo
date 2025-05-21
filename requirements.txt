@@ -1,6 +1,6 @@
 pandas~=2.2.3
-numpy~=1.24.4 --only-binary=:all:
-onnxruntime~=1.16.3 --only-binary=:all:
+numpy~=1.24.4
+onnxruntime~=1.16.3
 scipy~=1.13.1
 polygon-api-client~=1.14.5
 hmmlearn~=0.3.3
