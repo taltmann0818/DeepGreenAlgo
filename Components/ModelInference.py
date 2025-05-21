@@ -10,10 +10,10 @@ def onnx_predict(model_path, input_df, window_size):
     predictions = []
     tickers = []
     dates = []
-    for i in range(window_size, len(pred_data_t)):
-        date = pred_data_t.index[i]
-        ticker = pred_data_t['Ticker'].iloc[i] if 'Ticker' in pred_data_t.columns else None
-        values = pred_data_t.drop(columns=['Ticker']).values.astype(np.float32)
+    for i in range(window_size, len(input_df)):
+        date = input_df.index[i]
+        ticker = input_df['Ticker'].iloc[i] if 'Ticker' in input_df.columns else None
+        values = input_df.drop(columns=['Ticker']).values.astype(np.float32)
 
         input_window = values[i - window_size:i]
 
