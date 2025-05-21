@@ -5,12 +5,11 @@ import sys
 import azure.functions as func
 import pandas as pd
 import numpy as np
-#import torch
 
 from Components.Fundamentals import FundementalData
 from Components.AgentManager import AgentManager
 from Components.TickerData import TickerData
-#from Components.TrainModel import torchscript_predict
+from Components.ModelInference import onnx_predict
 from Agents.portfolio_manager import PortfolioManagerAgent
 
 def main(mytimer: func.TimerRequest) -> None:
@@ -62,14 +61,16 @@ def main(mytimer: func.TimerRequest) -> None:
         # Step 4: Generate predictions using the model
         logging.info("Step 4: Generating predictions...")
 
-        # Generate predictions
-        predictions = torchscript_predict(
-            model_path="Models/Tempus_v2.0",
-            input_df=processed_data,
-            device="cpu",
-            window_size=20,
-            prediction_mode=True
-        )
+        # Generate predictions for each ticker
+        predictions = []
+        for ticker in top_tickers:
+            prediction = onnx_predict(
+                model_path="Models/Tempus_v2.onnx",
+                input_df=processed_data[processed_data['Ticker']==ticker].copy(),
+                window_size=20,
+            )
+            predictions.append(prediction)
+        predictions = pd.concat(predictions, ignore_index=True)
 
         # Step 5: Generate signals based on predictions
         logging.info("Step 5: Generating signals...")
