@@ -5,12 +5,12 @@ import sys
 import azure.functions as func
 import pandas as pd
 import numpy as np
-import torch
+#import torch
 
 from Components.Fundamentals import FundementalData
 from Components.AgentManager import AgentManager
 from Components.TickerData import TickerData
-from Components.TrainModel import torchscript_predict
+#from Components.TrainModel import torchscript_predict
 from Agents.portfolio_manager import PortfolioManagerAgent
 
 def main(mytimer: func.TimerRequest) -> None:
