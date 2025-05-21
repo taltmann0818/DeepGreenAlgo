@@ -7,7 +7,8 @@ from datetime import datetime, timedelta
 import urllib.parse
 import os
 
-from Components.MarketRegimes import RegimeDetector
+#from Components.MarketRegimes import RegimeDetector
+from Components.MarketRegimes import MarketRegimes
 
 class TickerData:
     def __init__(self, tickers, indicator_list, years=1, prediction_window=5,**kwargs):
