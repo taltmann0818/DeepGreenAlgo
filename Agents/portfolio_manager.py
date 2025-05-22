@@ -260,6 +260,7 @@ class PortfolioManagerAgent:
         """
         Execute trades via Alpaca API based on calculated trade sizes.
         Prioritizes the sell orders over buy orders.
+        Ensures no single order exceeds 20% of the account's portfolio value.
 
         Args:
             trade_sizes (dict): Dictionary mapping ticker symbols to trade sizes (positive for buy, negative for sale)
@@ -273,10 +274,42 @@ class PortfolioManagerAgent:
 
         results = {}
 
+        # Get account information to check portfolio value
+        account_info = self.get_account_info()
+        portfolio_value = account_info['portfolio_value']
+        max_order_value = portfolio_value * 0.20  # 20% of portfolio value
+
         # Sort trade_sizes to prioritize sells (negative values) over buys (positive values)
         # First process all sells, then all buys
         sell_orders = {ticker: size for ticker, size in trade_sizes.items() if size < 0}
         buy_orders = {ticker: size for ticker, size in trade_sizes.items() if size > 0}
+
+        # Check and adjust order sizes to ensure no order exceeds 20% of portfolio value
+        adjusted_sell_orders = {}
+        for ticker, size in sell_orders.items():
+            order_value = abs(size) * price_map.get(ticker, 0)
+            if order_value > max_order_value:
+                # Adjust size to not exceed 20% of portfolio value
+                adjusted_size = -(max_order_value / price_map.get(ticker, 1))
+                adjusted_sell_orders[ticker] = adjusted_size
+                print(f"Adjusted sell order for {ticker} from {size} to {adjusted_size} to stay within 20% portfolio value limit")
+            else:
+                adjusted_sell_orders[ticker] = size
+
+        adjusted_buy_orders = {}
+        for ticker, size in buy_orders.items():
+            order_value = size * price_map.get(ticker, 0)
+            if order_value > max_order_value:
+                # Adjust size to not exceed 20% of portfolio value
+                adjusted_size = max_order_value / price_map.get(ticker, 1)
+                adjusted_buy_orders[ticker] = adjusted_size
+                print(f"Adjusted buy order for {ticker} from {size} to {adjusted_size} to stay within 20% portfolio value limit")
+            else:
+                adjusted_buy_orders[ticker] = size
+
+        # Update the orders with adjusted sizes
+        sell_orders = adjusted_sell_orders
+        buy_orders = adjusted_buy_orders
 
         # Process all sell orders first
         for ticker, size in sell_orders.items():
@@ -290,7 +323,8 @@ class PortfolioManagerAgent:
                     symbol=ticker,
                     qty=abs(size),
                     side=OrderSide.SELL,
-                    time_in_force=TimeInForce.DAY
+                    time_in_force=TimeInForce.DAY,
+                    extended_hours=True,
                 )
 
                 # Submit order
@@ -324,7 +358,8 @@ class PortfolioManagerAgent:
                     symbol=ticker,
                     qty=abs(size),
                     side=OrderSide.BUY,
-                    time_in_force=TimeInForce.DAY
+                    time_in_force=TimeInForce.DAY,
+                    extended_hours=True,
                 )
 
                 # Submit order

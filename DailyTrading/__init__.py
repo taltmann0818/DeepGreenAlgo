@@ -5,6 +5,8 @@ import sys
 import azure.functions as func
 import pandas as pd
 import numpy as np
+from alpaca.trading.client import TradingClient
+from dateutil import parser
 
 from Components.Fundamentals import FundementalData
 from Components.AgentManager import AgentManager
@@ -13,17 +15,30 @@ from Components.ModelInference import onnx_predict
 from Agents.portfolio_manager import PortfolioManagerAgent
 
 def main(mytimer: func.TimerRequest) -> None:
-    utc_timestamp = datetime.datetime.utcnow().replace(
-        tzinfo=datetime.timezone.utc).isoformat()
-
     if mytimer.past_due:
         logging.info('The timer is past due!')
 
+    def is_same_day(iso1: str, iso2: str) -> bool:
+        dt1 = parser.isoparse(iso1).date()
+        dt2 = parser.isoparse(iso2).date()
+        return dt1 != dt2
+
+    utc_timestamp = datetime.datetime.utcnow().replace(
+        tzinfo=datetime.timezone.utc).isoformat()
+
     logging.info('Python timer trigger function ran at %s', utc_timestamp)
 
+    alpaca_client = TradingClient(os.environ['ALPACA_API_KEY'], os.environ['ALPACA_API_SECRET'], paper=True)
+    markets_open_timestamp = pd.DataFrame(alpaca_client.get_clock())[1][2].replace(
+        tzinfo=datetime.timezone.utc).isoformat()
+
+    if is_same_day(markets_open_timestamp, utc_timestamp):
+        logging.error('The markets are not open today! It is probably a holiday.')
+        raise ValueError
+
     try:
-        # Step 1: Pull list of tickers and their financial statements data
-        logging.info("Step 1: Pulling financial data...")
+        # Step 1: Pull a list of tickers and their financial statements data
+        logging.info("Step 1: Pulling financial statement data...")
         # Define a list of tickers to analyze (or use a predefined list from a database/file)
         # For demonstration, using a small list of tech stocks
         tickers = ["AAPL", "MSFT", "GOOGL", "AMZN", "META", "NVDA", "TSLA", "AMD", "INTC", "CSCO", 
@@ -44,8 +59,23 @@ def main(mytimer: func.TimerRequest) -> None:
         _, summary_df = agent_manager.agent_analysis()
 
         # Sort by score and select the top 10 tickers
-        top_tickers = summary_df.sort_values('Score', ascending=False).head(10).index.tolist()
-        logging.info(f"Top 10 tickers selected: {top_tickers}")
+        top_scored_tickers = summary_df.sort_values('Score', ascending=False).head(10).index.tolist()
+
+        # Get current positions before making price predictions
+        logging.info("Getting current positions...")
+        # Initialize PortfolioManagerAgent with Alpaca API credentials
+        portfolio_manager = PortfolioManagerAgent(
+            risk_fraction=0.05,  # Risk 5% of capital per trade
+            sharpe_target=1.0,
+            reserve_fraction=0.05,  # Keep 5% of capital in reserve
+            paper=True  # Use paper trading
+        )
+        current_positions = portfolio_manager.get_current_positions()
+        current_position_tickers = list(current_positions.keys())
+
+        # Combine top scored tickers with current position tickers
+        top_tickers = list(set(top_scored_tickers + current_position_tickers))
+        logging.info(f"Top tickers selected (including current positions): {top_tickers}")
 
         # Step 3: Pull stock price data for top 10 tickers
         logging.info("Step 3: Pulling stock price data...")
@@ -109,23 +139,11 @@ def main(mytimer: func.TimerRequest) -> None:
 
         # Step 6: Calculate position sizes using Alpaca account data
         logging.info("Step 6: Calculating position sizes...")
-        # Initialize PortfolioManagerAgent with Alpaca API credentials
-        portfolio_manager = PortfolioManagerAgent(
-            # API keys will be read from environment variables
-            risk_fraction=0.05,  # Risk 5% of capital per trade
-            sharpe_target=1.0,
-            reserve_fraction=0.05,  # Keep 5% of capital in reserve
-            paper=True  # Use paper trading
-        )
 
         # Get account information
         account_info = portfolio_manager.get_account_info()
         available_cash = account_info['buying_power']
-
         logging.info(f"Available cash: ${available_cash}")
-
-        # Get current positions
-        current_positions = portfolio_manager.get_current_positions()
 
         # Prepare inputs for position sizing
         var_map = {ticker: 0.02 for ticker in top_tickers}  # Simplified VaR estimate
