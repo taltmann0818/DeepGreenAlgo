@@ -324,7 +324,7 @@ class PortfolioManagerAgent:
                     qty=abs(size),
                     side=OrderSide.SELL,
                     time_in_force=TimeInForce.DAY,
-                    extended_hours=True,
+                    #extended_hours=True,
                 )
 
                 # Submit order
@@ -359,7 +359,7 @@ class PortfolioManagerAgent:
                     qty=abs(size),
                     side=OrderSide.BUY,
                     time_in_force=TimeInForce.DAY,
-                    extended_hours=True,
+                    #extended_hours=True,
                 )
 
                 # Submit order
