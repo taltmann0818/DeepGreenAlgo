@@ -1,7 +1,6 @@
 import datetime
 import logging
 import os
-import sys
 import azure.functions as func
 import pandas as pd
 import numpy as np
@@ -70,7 +69,9 @@ def main(mytimer: func.TimerRequest) -> None:
                 sampled_tickers = random.sample(list(all_tickers), sample_size)
 
             return sampled_tickers
-        tickers = get_index_tickers(['NASDAQ','S&P500','RUSSELL1000','DOWJONES'], sample_size=50)
+        tickers = get_index_tickers(list(_INDEX_CONFIG.keys()),
+                                    sample_size=int(os.environ['STOCK_SAMPLE_SIZE'])
+                                    )
 
         # Initialize FundementalData and fetch financial data with the list of tickers
         fundamental_data = FundementalData(tickers=tickers, years=5).fetch()
