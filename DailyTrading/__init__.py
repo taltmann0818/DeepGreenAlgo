@@ -37,40 +37,24 @@ def main(mytimer: func.TimerRequest) -> None:
         raise ValueError
 
     try:
-        # Step 1: Pull a list of tickers and their financial statements data
-        logging.info("Step 1: Pulling financial statement data...")
-        # Define a list of tickers to analyze (or use a predefined list from a database/file)
-        _INDEX_CONFIG = {
-            'NASDAQ': ('https://en.wikipedia.org/wiki/Nasdaq-100', 4, 1),
-            'S&P500': ('https://en.wikipedia.org/wiki/List_of_S%26P_500_companies', 0, 0),
-            'RUSSELL1000': ('https://en.wikipedia.org/wiki/Russell_1000_Index', 3, 1),
-            'DOWJONES': ('https://en.wikipedia.org/wiki/Dow_Jones_Industrial_Average', 2, 2),
-        }
 
-        def get_index_tickers(indices, sample_size=10):
-            all_tickers = []
-            for idx in indices:
-                cfg = _INDEX_CONFIG.get(idx)
-                if not cfg:
-                    continue
-                url, table_i, col_i = cfg
-                try:
-                    df = pd.read_html(url)[table_i]
-                    tickers = df.iloc[:, col_i].dropna().astype(str).tolist()
-                except Exception as e:
-                    print(f"Warning: could not fetch {idx} → {e}")
-                    continue
-                all_tickers.extend(tickers)
-            all_tickers = list(dict.fromkeys(all_tickers))
-            if sample_size >= len(all_tickers):
-                raise ValueError(
-                    f"Sample size ({sample_size}), cannot be greater than length of list ({len(all_tickers)}) !")
-            else:
-                sampled_tickers = random.sample(list(all_tickers), sample_size)
+        sample_size = 12
 
-            return sampled_tickers
+        nasdaq_tickers = pd.read_html("https://en.wikipedia.org/wiki/Nasdaq-100")[4]
+        nasdaq_tickers = nasdaq_tickers.iloc[:, [1]].to_numpy().flatten()
+        nasdaq_tickers = np.random.choice(nasdaq_tickers, size=sample_size, replace=False)
+        rusell_tickers = pd.read_html("https://en.wikipedia.org/wiki/Russell_1000_Index")[3]
+        rusell_tickers = rusell_tickers.iloc[:, [1]].to_numpy().flatten()
+        rusell_tickers = np.random.choice(rusell_tickers, size=sample_size, replace=False)
+        SnP500_tickers = pd.read_html("https://en.wikipedia.org/wiki/List_of_S%26P_500_companies")[0]
+        SnP500_tickers = SnP500_tickers.iloc[:, [0]].to_numpy().flatten()
+        SnP500_tickers = np.random.choice(SnP500_tickers, size=sample_size, replace=False)
+        SnP600_tickers = pd.read_html("https://en.wikipedia.org/wiki/List_of_S%26P_600_companies")[0]
+        SnP600_tickers = SnP600_tickers.iloc[:, [0]].to_numpy().flatten()
+        SnP600_tickers = np.random.choice(SnP600_tickers, size=sample_size, replace=False)
 
-        tickers = get_index_tickers(['NASDAQ','S&P500','RUSSELL1000','DOWJONES'],50)
+        tickers = np.concatenate((nasdaq_tickers, rusell_tickers, SnP500_tickers, SnP600_tickers))
+        tickers = np.unique(tickers)
 
         # Initialize FundementalData and fetch financial data with the list of tickers
         fundamental_data = FundementalData(tickers=tickers, years=5).fetch()
