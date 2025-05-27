@@ -125,71 +125,25 @@ def main(mytimer: func.TimerRequest) -> None:
         predictions = pd.concat(predictions, ignore_index=True)
 
         # Step 5: Generate signals based on predictions
-        logging.info("Step 5: Generating signals...")
-        # Get the latest prices for each ticker
+        logging.info("Step 5: Reblancing porfolio and Executing trades...")
         latest_prices = {}
         for ticker in selected_tickers:
             ticker_data = raw_stock_data[raw_stock_data['Ticker'] == ticker]
             if not ticker_data.empty:
                 latest_prices[ticker] = ticker_data['close'].iloc[-1]
 
-        # Generate signals based on predictions
-        signals = {}
-        for ticker in selected_tickers:
-            ticker_preds = predictions[predictions['Ticker'] == ticker]
-            if not ticker_preds.empty:
-                latest_pred = ticker_preds['Predicted'].iloc[-1]
-                latest_price = latest_prices.get(ticker, 0)
-
-                # Calculate percentage change
-                if latest_price > 0:
-                    pct_change = (latest_pred - latest_price) / latest_price
-
-                    # Generate signal based on percentage change
-                    if pct_change > 0.0219:  # 2% increase threshold
-                        signals[ticker] = 'BUY'
-                    elif pct_change < -0.0771:  # 8% decrease threshold
-                        signals[ticker] = 'SELL'
-                    else:
-                        signals[ticker] = 'HOLD'
-                else:
-                    signals[ticker] = 'HOLD'
-            else:
-                signals[ticker] = 'HOLD'
-
-        logging.info(f"Generated signals: {signals}")
-
-        # Step 6: Calculate position sizes using Alpaca account data
-        logging.info("Step 6: Calculating position sizes...")
-
-        # Get account information
-        account_info = portfolio_manager.get_account_info()
-        available_cash = account_info['buying_power']
-        logging.info(f"Available cash: ${available_cash}")
-
         # Prepare inputs for position sizing
         var_map = {ticker: 0.02 for ticker in selected_tickers}  # Simplified VaR estimate
-        price_map = latest_prices
         sharpe_map = {ticker: 1.0 for ticker in selected_tickers}  # Simplified Sharpe estimate
-
-        # Calculate trade sizes
-        trade_sizes = portfolio_manager.compute_trade_sizes(
-            signals=signals,
+        
+        execution_results = portfolio_manager.rebalance(
+            predictions=predictions,
+            price_map=latest_prices,
             var_map=var_map,
-            price_map=price_map,
             sharpe_map=sharpe_map,
-            holdings_map=current_positions,
-            available_cash=available_cash
         )
 
-        logging.info(f"Calculated trade sizes: {trade_sizes}")
-
-        # Step 7: Execute trades
-        logging.info("Step 7: Executing trades...")
-        execution_results = portfolio_manager.execute_trades(trade_sizes, price_map)
-
         logging.info(f"Trade execution results: {execution_results}")
-
         logging.info("Daily trading function completed successfully")
 
     except Exception as e:
