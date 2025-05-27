@@ -1,384 +1,217 @@
 import pandas as pd
 from alpaca.trading.client import TradingClient
-from alpaca.trading.requests import GetAssetsRequest, MarketOrderRequest
-from alpaca.trading.enums import AssetClass, OrderSide, TimeInForce
+from alpaca.trading.requests import MarketOrderRequest
+from alpaca.trading.enums import OrderSide, TimeInForce
 import os
 
 class PortfolioManagerAgent:
-    """
-    PortfolioManagerAgent computes position sizes based on daily VaR and
-    adjusts them by backtested Sharpe ratios, while ensuring sufficient
-    capital for executions, handling buy/sell/hold signals, supporting
-    fractional share sizes, and normalizing allocations to a target capital usage.
-
-    Attributes:
-        capital (float): Total capital available for risk calculations.
-        Risk_fraction (float): Fraction of capital to risk per trade (e.g., 0.01 for 1%).
-        Sharpe_target (float): Reference a Sharpe ratio for sizing (e.g., 1.0).
-        Reserve_fraction (float): Fraction of available cash to hold in reserve (e.g., 0.1 for 10%).
-        Min_size (float or None): Minimum number of shares per trade.
-        Max_size (float or None): Maximum number of shares per trade.
-        Alpaca_client (TradingClient or None): Alpaca trading client for account data and trading.
-    """
-
     def __init__(
         self,
-        capital: float = None,
         risk_fraction: float = 0.01,
         sharpe_target: float = 1.0,
-        reserve_fraction: float = 0.0,
+        reserve_fraction: float = 0.05,
         min_size: float = None,
         max_size: float = None,
         alpaca_api_key: str = None,
         alpaca_api_secret: str = None,
-        paper: bool = True
+        paper: bool = True,
+        max_position_pct: float = 0.20
     ):
         # Initialize the Alpaca client if API keys are provided
-        self.alpaca_client = None
+        self.client = None
         if alpaca_api_key and alpaca_api_secret:
-            self.alpaca_client = TradingClient(alpaca_api_key, alpaca_api_secret, paper=paper)
+            self.client = TradingClient(alpaca_api_key, alpaca_api_secret, paper=paper)
         elif 'ALPACA_API_KEY' in os.environ and 'ALPACA_API_SECRET' in os.environ:
-            self.alpaca_client = TradingClient(
+            self.client = TradingClient(
                 os.environ['ALPACA_API_KEY'], 
                 os.environ['ALPACA_API_SECRET'], 
                 paper=paper
             )
-
-        # Get account information if a client is available
-        if self.alpaca_client and capital is None:
-            account = self.alpaca_client.get_account()
-            self.capital = float(account.buying_power)
-        else:
-            self.capital = capital
-
+        acct = self.client.get_account()
+        self.capital = float(acct.buying_power)
         self.risk_fraction = risk_fraction
         self.sharpe_target = sharpe_target
         self.reserve_fraction = reserve_fraction
         self.min_size = min_size
         self.max_size = max_size
+        self.max_position_pct = max_position_pct
+
+    def get_current_positions(self) -> dict:
+        positions = {}
+        for p in self.client.get_all_positions():
+            positions[p.symbol] = float(p.qty)
+        return positions
+
+    def get_account_info(self) -> dict:
+        a = self.client.get_account()
+        return {
+            'cash': float(a.cash),
+            'portfolio_value': float(a.portfolio_value)
+        }
 
     def compute_baseline_size(self, var_daily: float, price: float) -> float:
-        """
-        Compute the baseline share count based on daily VaR and price.
-
-        N_baseline = (risk_fraction * capital) / (VaR_daily * price)
-        """
         return (self.risk_fraction * self.capital) / (var_daily * price)
 
     def compute_adjusted_size(self, var_daily: float, price: float, sharpe: float) -> float:
-        """
-        Compute unnormalized position size (can be fractional), adjusting baseline by Sharpe ratio
-        and applying optional caps/floors.
+        n = self.compute_baseline_size(var_daily, price) * (sharpe / self.sharpe_target if self.sharpe_target else 0)
+        if self.min_size: n = max(n, self.min_size)
+        if self.max_size: n = min(n, self.max_size)
+        return n
 
-        N_raw = N_baseline * (sharpe / sharpe_target)
-        """
-        baseline = self.compute_baseline_size(var_daily, price)
-        factor = sharpe / self.sharpe_target if self.sharpe_target != 0 else 0
-        size = baseline * factor
-
-        if self.min_size is not None:
-            size = max(size, self.min_size)
-        if self.max_size is not None:
-            size = min(size, self.max_size)
-
-        return size
-
-    def compute_buy_sizes(
-        self,
-        var_map: dict,
-        price_map: dict,
-        sharpe_map: dict,
-        available_cash: float,
-    ) -> dict:
-        """
-        Compute buy share counts (fractional) for multiple tickers.
-        Normalize across tickers so total spend = available_cash * (1 - reserve_fraction).
-
-        Returns: {ticker: shares_to_buy (float)}
-        """
-        # Calculate raw sizes and dollar demands
-        raw_sizes = {}
-        raw_dollars = {}
-        for ticker, var in var_map.items():
-            price = price_map[ticker]
-            sharpe = sharpe_map[ticker]
-            n_raw = self.compute_adjusted_size(var, price, sharpe)
-            raw_sizes[ticker] = n_raw
-            raw_dollars[ticker] = n_raw * price
-
-        total_raw_dollar = sum(raw_dollars.values())
-        target_capital = available_cash * (1 - self.reserve_fraction)
-
-        # Determine a scaling factor (<=1 to not exceed target_capital)
-        scale = min(1.0, target_capital / total_raw_dollar) if total_raw_dollar > 0 else 0
-
-        # Apply scaling and ensure affordability
-        sizes = {}
-        cash_used = 0.0
-        for ticker, n_raw in raw_sizes.items():
-            price = price_map[ticker]
-            n_scaled = n_raw * scale
-            # Ensure not exceeding cash by construction
-            sizes[ticker] = n_scaled
-            cash_used += n_scaled * price
-
-        return sizes
-
-    def compute_trade_sizes(
-        self,
-        signals: dict,
-        var_map: dict,
-        price_map: dict,
-        sharpe_map: dict,
-        holdings_map: dict,
-        available_cash: float,
-    ) -> dict:
-        """
-        Compute trade sizes for buy/sell/hold signals with fractional shares.
-        Prioritize sell signals to free up cash before sizing buys.
-
-        Returns: {ticker: delta_shares (float)}, positive = buy, negative = sell.
-        """
-        # === 1. Process sells first to free up cash ===
-        sell_sizes = {}
-        for ticker, signal in signals.items():
-            if signal.lower() == 'sell':
-                held = holdings_map.get(ticker, 0)
-                # Only queue sell orders for currently held positions
-                if held > 0:
-                    var = var_map.get(ticker, 0)
-                    price = price_map.get(ticker, 0)
-                    sharpe = sharpe_map.get(ticker, 0)
-                    desired = self.compute_adjusted_size(var, price, sharpe)
-                    size = min(desired, held)
-                    sell_sizes[ticker] = size
-
-        # === 2. Process buys with updated cash ===
-        buy_signals = {t: sig for t, sig in signals.items() if sig.lower() == 'buy'}
-        buy_sizes = self.compute_buy_sizes(
-            var_map={t: var_map[t] for t in buy_signals},
-            price_map={t: price_map[t] for t in buy_signals},
-            sharpe_map={t: sharpe_map[t] for t in buy_signals},
-            available_cash=available_cash
-        )
-
-        # === 3. Combine buy and sell deltas ===
-        trade_sizes = {}
-        for ticker in signals:
-            sig = signals[ticker].lower()
-            if sig == 'sell':
-                trade_sizes[ticker] = -sell_sizes.get(ticker, 0.0)
-            elif sig == 'buy':
-                trade_sizes[ticker] = buy_sizes.get(ticker, 0.0)
-            else:
-                trade_sizes[ticker] = 0.0
-
-        return trade_sizes
-
-    def compute_sizes_from_series(
-            self,
-            signals: pd.Series,
-            close_prices: pd.Series,
-            var_series: pd.Series,
-            sharpe_series: pd.Series,
-            holdings: pd.Series,
-    ) -> pd.Series:
-        """
-        Convenience wrapper that accepts Pandas Series inputs (indexed by ticker) for
-        signals ('buy','sell','hold'), close prices, daily VaR, Sharpe, and holdings,
-        and returns a Pandas Series of trade size deltas without cash constraints.
-        """
-        # Convert Series to dictionaries
-        signals_dict = signals.to_dict()
-        price_map = close_prices.to_dict()
-        var_map = var_series.to_dict()
-        sharpe_map = sharpe_series.to_dict()
-        holdings_map = holdings.to_dict()
-
-        trade_sizes = {}
-        for ticker, signal in signals_dict.items():
-            var = var_map.get(ticker, 0.0)
-            price = price_map.get(ticker, 0.0)
-            sharpe = sharpe_map.get(ticker, 0.0)
-            held = holdings_map.get(ticker, 0.0)
-            desired = self.compute_adjusted_size(var, price, sharpe)
-
-            if signal.lower() == 'buy':
-                trade_sizes[ticker] = desired
-            elif signal.lower() == 'sell':
-                # Only queue sell orders for currently held positions
-                if held > 0:
-                    trade_sizes[ticker] = -min(desired, held)  # Negative for sale
-                else:
-                    trade_sizes[ticker] = 0.0
-            else:
-                trade_sizes[ticker] = 0.0
-
-        # Return results aligned to the original signals index
-        return pd.Series(trade_sizes).reindex(signals.index).fillna(0.0)
-
-    def get_current_positions(self):
-        """
-        Get current positions from the Alpaca account.
-
-        Returns:
-            dict: Dictionary mapping ticker symbols to current position quantities
-        """
-        if not self.alpaca_client:
-            raise ValueError("Alpaca client not initialized. Provide API keys to use this method.")
-
-        positions = {}
-        for position in self.alpaca_client.get_all_positions():
-            positions[position.symbol] = float(position.qty)
-
-        return positions
-
-    def get_account_info(self):
-        """
-        Get account information from Alpaca.
-
-        Returns:
-            dict: Dictionary with account information including buying_power, equity, etc.
-        """
-        if not self.alpaca_client:
-            raise ValueError("Alpaca client not initialized. Provide API keys to use this method.")
-
-        account = self.alpaca_client.get_account()
-        return {
-            'buying_power': float(account.buying_power),
-            'equity': float(account.equity),
-            'cash': float(account.cash),
-            'portfolio_value': float(account.portfolio_value),
-            'initial_margin': float(account.initial_margin),
-            'maintenance_margin': float(account.maintenance_margin),
-            'daytrade_count': int(account.daytrade_count),
-            'last_equity': float(account.last_equity),
-            'status': account.status
-        }
-
-    def execute_trades(self, trade_sizes, price_map):
-        """
-        Execute trades via Alpaca API based on calculated trade sizes.
-        Prioritizes the sell orders over buy orders.
-        Ensures no single order exceeds 20% of the account's portfolio value.
-
-        Args:
-            trade_sizes (dict): Dictionary mapping ticker symbols to trade sizes (positive for buy, negative for sale)
-            price_map (dict): Dictionary mapping ticker symbols to current prices
-
-        Returns:
-            dict: Dictionary with execution results for each ticker
-        """
-        if not self.alpaca_client:
-            raise ValueError("Alpaca client not initialized. Provide API keys to use this method.")
+    def execute_trades(self, trade_sizes: dict, price_map: dict) -> dict:
+        """Sell orders first, then buys, enforcing 20% position cap."""
+        acct = self.get_account_info()
+        pv = acct['portfolio_value']
+        cap_val = self.max_position_pct * pv
 
         results = {}
-
-        # Get account information to check portfolio value
-        account_info = self.get_account_info()
-        portfolio_value = account_info['portfolio_value']
-        max_order_value = portfolio_value * 0.20  # 20% of portfolio value
-
-        # Sort trade_sizes to prioritize sells (negative values) over buys (positive values)
-        # First process all sells, then all buys
-        sell_orders = {ticker: size for ticker, size in trade_sizes.items() if size < 0}
-        buy_orders = {ticker: size for ticker, size in trade_sizes.items() if size > 0}
-
-        # Check and adjust order sizes to ensure no order exceeds 20% of portfolio value
-        adjusted_sell_orders = {}
-        for ticker, size in sell_orders.items():
-            order_value = abs(size) * price_map.get(ticker, 0)
-            if order_value > max_order_value:
-                # Adjust size to not exceed 20% of portfolio value
-                adjusted_size = -(max_order_value / price_map.get(ticker, 1))
-                adjusted_sell_orders[ticker] = adjusted_size
-                print(f"Adjusted sell order for {ticker} from {size} to {adjusted_size} to stay within 20% portfolio value limit")
-            else:
-                adjusted_sell_orders[ticker] = size
-
-        adjusted_buy_orders = {}
-        for ticker, size in buy_orders.items():
-            order_value = size * price_map.get(ticker, 0)
-            if order_value > max_order_value:
-                # Adjust size to not exceed 20% of portfolio value
-                adjusted_size = max_order_value / price_map.get(ticker, 1)
-                adjusted_buy_orders[ticker] = adjusted_size
-                print(f"Adjusted buy order for {ticker} from {size} to {adjusted_size} to stay within 20% portfolio value limit")
-            else:
-                adjusted_buy_orders[ticker] = size
-
-        # Update the orders with adjusted sizes
-        sell_orders = adjusted_sell_orders
-        buy_orders = adjusted_buy_orders
-
-        # Process all sell orders first
-        for ticker, size in sell_orders.items():
-            if abs(size) < 0.0001:  # Skip very small trades
-                results[ticker] = {'status': 'skipped', 'reason': 'size too small'}
+        # -- Sells
+        for sym, delta in trade_sizes.items():
+            if delta >= 0: continue
+            qty = abs(delta)
+            # cap order value
+            val = qty * price_map.get(sym,0)
+            if val > cap_val:
+                qty = cap_val / price_map.get(sym,1)
+            if qty < 1e-4:
+                results[sym] = {'status':'skipped'}
                 continue
+            req = MarketOrderRequest(symbol=sym, qty=qty, side=OrderSide.SELL, time_in_force=TimeInForce.DAY)
+            #order = self.client.submit_order(req)
+            results[sym] = {'side':'sell','qty':qty}#,'id':order.id}
 
-            try:
-                # Create the market order request for sale
-                order_request = MarketOrderRequest(
-                    symbol=ticker,
-                    qty=abs(size),
-                    side=OrderSide.SELL,
-                    time_in_force=TimeInForce.DAY,
-                    #extended_hours=True,
-                )
-
-                # Submit order
-                order = self.alpaca_client.submit_order(order_request)
-
-                # Store result
-                results[ticker] = {
-                    'status': 'submitted',
-                    'order_id': order.id,
-                    'client_order_id': order.client_order_id,
-                    'created_at': order.created_at,
-                    'side': OrderSide.SELL.value,
-                    'qty': abs(size)
-                }
-
-            except Exception as e:
-                results[ticker] = {
-                    'status': 'error',
-                    'error': str(e)
-                }
-
-        # Then process all buy orders
-        for ticker, size in buy_orders.items():
-            if abs(size) < 0.0001:  # Skip very small trades
-                results[ticker] = {'status': 'skipped', 'reason': 'size too small'}
+        # -- Buys
+        for sym, delta in trade_sizes.items():
+            if delta <= 0: continue
+            qty = delta
+            val = qty * price_map.get(sym,0)
+            if val > cap_val:
+                qty = cap_val / price_map.get(sym,1)
+            if qty < 1e-4:
+                results[sym] = {'status':'skipped'}
                 continue
+            req = MarketOrderRequest(symbol=sym, qty=qty, side=OrderSide.BUY, time_in_force=TimeInForce.DAY)
+            #order = self.client.submit_order(req)
+            results[sym] = {'side':'buy','qty':qty}#,'id':order.id}
 
-            try:
-                # Create the market order request for buy
-                order_request = MarketOrderRequest(
-                    symbol=ticker,
-                    qty=abs(size),
-                    side=OrderSide.BUY,
-                    time_in_force=TimeInForce.DAY,
-                    #extended_hours=True,
-                )
+        return results
 
-                # Submit order
-                order = self.alpaca_client.submit_order(order_request)
+    def rebalance(
+        self,
+        predictions: pd.DataFrame,
+        price_map: dict,
+        var_map: dict,
+        sharpe_map: dict,
+        rho_buy: float = 0.0219,
+        rho_sell: float = -0.0771,
+    ) -> dict:
+        # 1) Fetch state
+        holdings_map = self.get_current_positions()
+        acct         = self.get_account_info()
+        intial_cash, pv     = acct['cash'], acct['portfolio_value']
+        cash         = intial_cash
+        reserve      = self.reserve_fraction * pv
+        effective    = max(intial_cash - reserve, 0.0)
+        pos_cap_val  = self.max_position_pct * pv
 
-                # Store result
-                results[ticker] = {
-                    'status': 'submitted',
-                    'order_id': order.id,
-                    'client_order_id': order.client_order_id,
-                    'created_at': order.created_at,
-                    'side': OrderSide.BUY.value,
-                    'qty': abs(size)
-                }
+        # 2) Universe & signals + scores
+        universe   = set(predictions['Ticker']) | set(holdings_map)
+        signals    = {}
+        return_map = {}
 
-            except Exception as e:
-                results[ticker] = {
-                    'status': 'error',
-                    'error': str(e)
-                }
+        for t in universe:
+            price = price_map.get(t, 0)
+            df_t  = predictions[predictions['Ticker']==t]
+            rtn   = (df_t['Predicted'].iloc[-1] - price) / price if (not df_t.empty and price>0) else 0.0
+            return_map[t] = rtn
+
+            # buy/hold/sell
+            if rtn > rho_buy:     signals[t] = 'BUY'
+            elif rtn < rho_sell:  signals[t] = 'SELL'
+            else:                 signals[t] = 'HOLD'
+            
+        # 1) Precompute scores for all holdings
+        scores = {
+            sym: (return_map.get(sym, 0.0) * sharpe_map.get(sym, 1.0) /
+                  max(var_map.get(sym, 0.0001), 1e-6))
+            for sym in set(signals) | set(holdings_map)
+        }
+
+        # 2) Build a sorted list of held tickers eligible for trimming
+        held_sorted = sorted(
+            [sym for sym, qty in holdings_map.items() if qty > 0 and signals.get(sym) != 'SELL'],
+            key=lambda s: scores[s]
+        )
+
+        # 3) Prepare buy candidates sorted by descending score
+        buys = []
+        for sym, sig in signals.items():
+            if sig != 'BUY':
+                continue
+            price   = price_map.get(sym, 0.0)
+            var     = var_map.get(sym, 0.02)
+            sharpe  = sharpe_map.get(sym, 1.0)
+            ret     = return_map.get(sym, 0.0)
+            score   = (ret * sharpe / var) if var > 0 else 0.0
+            held    = holdings_map.get(sym, 0.0)
+            max_val = max(0.0, pos_cap_val - held * price)
+            if max_val <= 0 or price <= 0:
+                continue
+            desired_shares = self.compute_adjusted_size(var, price, sharpe)
+            alloc_shares   = min(desired_shares, max_val / price)
+            cost           = alloc_shares * price
+            if alloc_shares > 0 and cost > 0:
+                buys.append((sym, score, alloc_shares, cost, price))
+
+        buys.sort(key=lambda x: x[1], reverse=True)
+
+        trade_sizes = {}
+
+        # 4) First honor explicit SELL signals fully
+        for sym, sig in signals.items():
+            if sig == 'SELL':
+                qty = holdings_map.get(sym, 0.0)
+                if qty > 0:
+                    trade_sizes[sym] = -qty
+                    cash += qty * price_map.get(sym, 0.0)
+                    holdings_map[sym] = 0.0
+
+        # 5) Greedily allocate each BUY, trimming held_sorted as needed
+        for sym, score, shares, cost, price in buys:
+            # how much we can spend right now
+            can_spend = max(cash - reserve, 0.0)
+            if cost <= can_spend:
+                # full buy
+                trade_sizes[sym] = trade_sizes.get(sym, 0.0) + shares
+                cash -= cost
+            else:
+                needed = cost - can_spend
+                # trim lowest‐score holdings until we've freed enough
+                while needed > 0 and held_sorted:
+                    low = held_sorted.pop(0)
+                    qty = holdings_map.get(low, 0.0)
+                    if qty <= 0:
+                        continue
+                    sale_cash = qty * price_map.get(low, 0.0)
+                    trade_sizes[low] = trade_sizes.get(low, 0.0) - qty
+                    cash += sale_cash
+                    needed -= sale_cash
+                    holdings_map[low] = 0.0
+
+                # recalc spendable
+                can_spend = max(cash - reserve, 0.0)
+                buy_shares = min(shares, can_spend / price) if price > 0 else 0.0
+                if buy_shares > 0:
+                    trade_sizes[sym] = trade_sizes.get(sym, 0.0) + buy_shares
+                    cash -= buy_shares * price
+                # if still no capacity, we simply skip further buys
+                if buy_shares < shares:
+                    break
+
+        # 7) Execute and return
+        results = self.execute_trades(trade_sizes, price_map)
+
+        # debug
+        print(f"Initial cash: {intial_cash:.2f}, Reserve: {reserve:.2f}, Trades: {trade_sizes},")
 
         return results
