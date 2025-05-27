@@ -66,7 +66,6 @@ class AgentManager:
         self.threshold_matrix_path = {'two_digit_sic':                ('Agents/Matrices/Fundamentals Matrix - 2digit SIC.csv'),
                                       'business_services_sic':        ('Agents/Matrices/Fundamentals Matrix - 4digit SIC 73 - Business Services.csv')
                                      }
-        self.streamlit_progress = streamlit_progress
 
     def _analyze_one_ticker(self, ticker: str) -> Dict[str, Any]:
         """
@@ -137,8 +136,6 @@ class AgentManager:
         """
         final_results: Dict[str, Dict[str, Any]] = {}
         max_workers = min(len(self.tickers), 50)
-        total = len(self.tickers)
-        processed = 0
 
         with ThreadPoolExecutor(max_workers=max_workers) as executor:
             future_to_ticker = {

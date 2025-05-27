@@ -1,4 +1,5 @@
-import datetime
+from datetime import datetime, timedelta
+from zoneinfo import ZoneInfo
 import logging
 import os
 import azure.functions as func
@@ -18,24 +19,28 @@ def main(mytimer: func.TimerRequest) -> None:
     if mytimer.past_due:
         logging.info('The timer is past due!')
 
-    def is_same_day(iso1: str, iso2: str) -> bool:
-        dt1 = parser.isoparse(iso1).date()
-        dt2 = parser.isoparse(iso2).date()
-        return dt1 != dt2
+    import pandas as pd
 
-    utc_timestamp = datetime.datetime.utcnow().replace(
-        tzinfo=datetime.timezone.utc).isoformat()
+    def is_within_24_hours(iso1: str, iso2: str) -> bool:
+        dt1 = parser.isoparse(iso1)
+        dt2 = parser.isoparse(iso2)
+        return abs(dt1 - dt2) <= timedelta(hours=24)
 
-    logging.info('Python timer trigger function ran at %s', utc_timestamp)
+    esd_now = datetime.now(tz=ZoneInfo("America/New_York")).isoformat()
 
     alpaca_client = TradingClient(os.environ['ALPACA_API_KEY'], os.environ['ALPACA_API_SECRET'], paper=True)
-    markets_open_timestamp = pd.DataFrame(alpaca_client.get_clock())[1][2].replace(
-        tzinfo=datetime.timezone.utc).isoformat()
+    raw_clock = pd.DataFrame(alpaca_client.get_clock())
+    utc_open = raw_clock[1][2].replace(tzinfo=ZoneInfo("UTC"))
+    est_open = utc_open.astimezone(ZoneInfo("America/New_York")).isoformat()
 
-    if is_same_day(markets_open_timestamp, utc_timestamp):
-        raise RuntimeError(
-            'The markets are not open today; it is probably a holiday. Aborting!'
+    if not is_within_24_hours(esd_now, est_open):
+        print(
+            'The markets haven’t opened in the last 24 hours; '
+            'it’s probably a holiday. Aborting!'
         )
+    else:
+        print("Market open timestamp :", est_open)
+        print("Current EST           :", esd_now)
 
     try:
 
