@@ -3,7 +3,6 @@ import pickle
 import numpy as np
 import pandas as pd
 from hmmlearn.hmm import GaussianHMM
-import plotly.graph_objects as go
 from typing import List
 
 warnings.filterwarnings("ignore")
@@ -188,37 +187,3 @@ class RegimeDetector:
         """Load a previously saved RegimeDetector."""
         with open(path, "rb") as f:
             return pickle.load(f)
-
-    def plot_states(self, ticker: str):
-        """
-        Scatter‐plot the hidden states for one ticker.
-        """
-        # reindex df by Date for easy lookups
-        df = self.df.copy()
-        df["Date"] = pd.to_datetime(df["Date"])
-        df = df.set_index("Date")
-
-        ts_idx   = self.idx_maps[ticker]
-        ts_close = df.loc[ts_idx, "Close"].values
-        ts_states = self.hidden_states[ticker]
-
-        fig = go.Figure()
-        palette = ["blue", "green", "orange", "red", "purple"]
-        for s in np.unique(ts_states):
-            mask = ts_states == s
-            fig.add_trace(
-                go.Scatter(
-                    x=ts_idx[mask],
-                    y=ts_close[mask],
-                    mode="markers",
-                    name=f"State {s}",
-                    marker=dict(size=3, color=palette[s % len(palette)]),
-                )
-            )
-
-        fig.update_layout(
-            template="ggplot2",
-            title=f"Hidden States for {ticker}",
-            yaxis_title="Close",
-            margin=dict(l=20, r=20, t=50, b=20),
-        ).show()
