@@ -79,8 +79,8 @@ class PortfolioManagerAgent:
                 results[sym] = {'status':'skipped'}
                 continue
             req = MarketOrderRequest(symbol=sym, qty=qty, side=OrderSide.SELL, time_in_force=TimeInForce.DAY)
-            #order = self.client.submit_order(req)
-            results[sym] = {'side':'sell','qty':qty}#,'id':order.id}
+            order = self.client.submit_order(req)
+            results[sym] = {'side':'sell','qty':qty,'id':order.id}
 
         # -- Buys
         for sym, delta in trade_sizes.items():
@@ -93,8 +93,8 @@ class PortfolioManagerAgent:
                 results[sym] = {'status':'skipped'}
                 continue
             req = MarketOrderRequest(symbol=sym, qty=qty, side=OrderSide.BUY, time_in_force=TimeInForce.DAY)
-            #order = self.client.submit_order(req)
-            results[sym] = {'side':'buy','qty':qty}#,'id':order.id}
+            order = self.client.submit_order(req)
+            results[sym] = {'side':'buy','qty':qty,'id':order.id}
 
         return results
 
