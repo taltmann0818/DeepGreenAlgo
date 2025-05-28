@@ -7,8 +7,7 @@ from datetime import datetime, timedelta
 import urllib.parse
 import os
 
-#from Components.MarketRegimes import RegimeDetector
-from Components.MarketRegimes import MarketRegimes
+from Components.MarketRegimes import RegimeDetector
 
 class TickerData:
     def __init__(self, tickers, indicator_list, years=1, prediction_window=5,**kwargs):
@@ -161,9 +160,8 @@ class TickerData:
             .rename(columns={"open":"Open","high":"High","low":"Low","close":"Close","volume":"Volume"})
         )
         # Merge in MarketRegimes
-        #if 'State' in self.indicator_list:
-        #    _, self.dataset_ex_df['State']  = RegimeDetector.load("Models/hmm_model.pkl").predict(self.dataset_ex_df, ma=5)
-        self.dataset_ex_df = MarketRegimes(self.dataset_ex_df, "hmm_model.pkl").run_regime_detection()
+        if 'State' in self.indicator_list:
+            _, self.dataset_ex_df['State']  = RegimeDetector.load("Models/hmm_v2.pkl").predict(self.dataset_ex_df, ma=5)
         if not self.prediction_mode:
             self.dataset_ex_df['shifted_prices'] = self.dataset_ex_df['Close'].shift(self.prediction_window)
 

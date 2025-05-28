@@ -15,7 +15,8 @@ class PortfolioManagerAgent:
         alpaca_api_key: str = None,
         alpaca_api_secret: str = None,
         paper: bool = True,
-        max_position_pct: float = 0.20
+        max_position_pct: float = 0.20,
+        max_positions: int = 20
     ):
         # Initialize the Alpaca client if API keys are provided
         self.client = None
@@ -35,6 +36,7 @@ class PortfolioManagerAgent:
         self.min_size = min_size
         self.max_size = max_size
         self.max_position_pct = max_position_pct
+        self.max_positions    = max_positions
 
     def get_current_positions(self) -> dict:
         positions = {}
@@ -46,7 +48,7 @@ class PortfolioManagerAgent:
         a = self.client.get_account()
         return {
             'cash': float(a.cash),
-            'portfolio_value': float(a.portfolio_value)
+            'equity': float(a.equity)
         }
 
     def compute_baseline_size(self, var_daily: float, price: float) -> float:
@@ -61,8 +63,8 @@ class PortfolioManagerAgent:
     def execute_trades(self, trade_sizes: dict, price_map: dict) -> dict:
         """Sell orders first, then buys, enforcing 20% position cap."""
         acct = self.get_account_info()
-        pv = acct['portfolio_value']
-        cap_val = self.max_position_pct * pv
+        equity = acct['equity']
+        cap_val = self.max_position_pct * equity
 
         results = {}
         # -- Sells
@@ -77,8 +79,8 @@ class PortfolioManagerAgent:
                 results[sym] = {'status':'skipped'}
                 continue
             req = MarketOrderRequest(symbol=sym, qty=qty, side=OrderSide.SELL, time_in_force=TimeInForce.DAY)
-            order = self.client.submit_order(req)
-            results[sym] = {'side':'sell','qty':qty,'id':order.id}
+            #order = self.client.submit_order(req)
+            results[sym] = {'side':'sell','qty':qty}#,'id':order.id}
 
         # -- Buys
         for sym, delta in trade_sizes.items():
@@ -91,8 +93,8 @@ class PortfolioManagerAgent:
                 results[sym] = {'status':'skipped'}
                 continue
             req = MarketOrderRequest(symbol=sym, qty=qty, side=OrderSide.BUY, time_in_force=TimeInForce.DAY)
-            order = self.client.submit_order(req)
-            results[sym] = {'side':'buy','qty':qty,'id':order.id}
+            #order = self.client.submit_order(req)
+            results[sym] = {'side':'buy','qty':qty}#,'id':order.id}
 
         return results
 
@@ -105,16 +107,14 @@ class PortfolioManagerAgent:
         rho_buy: float = 0.0219,
         rho_sell: float = -0.0771,
     ) -> dict:
-        # 1) Fetch state
         holdings_map = self.get_current_positions()
         acct         = self.get_account_info()
-        intial_cash, pv     = acct['cash'], acct['portfolio_value']
+        intial_cash, equity     = acct['cash'], acct['equity']
         cash         = intial_cash
-        reserve      = self.reserve_fraction * pv
+        reserve      = self.reserve_fraction * equity
         effective    = max(intial_cash - reserve, 0.0)
-        pos_cap_val  = self.max_position_pct * pv
+        pos_cap_val  = self.max_position_pct * equity
 
-        # 2) Universe & signals + scores
         universe   = set(predictions['Ticker']) | set(holdings_map)
         signals    = {}
         return_map = {}
@@ -130,44 +130,16 @@ class PortfolioManagerAgent:
             elif rtn < rho_sell:  signals[t] = 'SELL'
             else:                 signals[t] = 'HOLD'
             
-        # 1) Precompute scores for all holdings
+        # Precompute scores
         scores = {
             sym: (return_map.get(sym, 0.0) * sharpe_map.get(sym, 1.0) /
                   max(var_map.get(sym, 0.0001), 1e-6))
             for sym in set(signals) | set(holdings_map)
         }
 
-        # 2) Build a sorted list of held tickers eligible for trimming
-        held_sorted = sorted(
-            [sym for sym, qty in holdings_map.items() if qty > 0 and signals.get(sym) != 'SELL'],
-            key=lambda s: scores[s]
-        )
-
-        # 3) Prepare buy candidates sorted by descending score
-        buys = []
-        for sym, sig in signals.items():
-            if sig != 'BUY':
-                continue
-            price   = price_map.get(sym, 0.0)
-            var     = var_map.get(sym, 0.02)
-            sharpe  = sharpe_map.get(sym, 1.0)
-            ret     = return_map.get(sym, 0.0)
-            score   = (ret * sharpe / var) if var > 0 else 0.0
-            held    = holdings_map.get(sym, 0.0)
-            max_val = max(0.0, pos_cap_val - held * price)
-            if max_val <= 0 or price <= 0:
-                continue
-            desired_shares = self.compute_adjusted_size(var, price, sharpe)
-            alloc_shares   = min(desired_shares, max_val / price)
-            cost           = alloc_shares * price
-            if alloc_shares > 0 and cost > 0:
-                buys.append((sym, score, alloc_shares, cost, price))
-
-        buys.sort(key=lambda x: x[1], reverse=True)
-
         trade_sizes = {}
 
-        # 4) First honor explicit SELL signals fully
+        # 1) Explicit SELL signals
         for sym, sig in signals.items():
             if sig == 'SELL':
                 qty = holdings_map.get(sym, 0.0)
@@ -176,42 +148,104 @@ class PortfolioManagerAgent:
                     cash += qty * price_map.get(sym, 0.0)
                     holdings_map[sym] = 0.0
 
-        # 5) Greedily allocate each BUY, trimming held_sorted as needed
+        # 2) Enforce max_positions (count)
+        if self.max_positions is not None:
+            held = [s for s, q in holdings_map.items() if q > 0]
+            # Already removed explicit sells above
+            if len(held) > self.max_positions:
+                # Close the lowest-score holdings first
+                held_sorted = sorted(held, key=lambda s: scores[s])
+                to_close = held_sorted[: len(held) - self.max_positions ]
+                for sym in to_close:
+                    qty = holdings_map.get(sym, 0.0)
+                    if qty > 0:
+                        trade_sizes[sym] = trade_sizes.get(sym, 0.0) - qty
+                        cash += qty * price_map.get(sym, 0.0)
+                        holdings_map[sym] = 0.0
+
+        # 3) Build BUY candidates
+        buys = []
+        for sym, sig in signals.items():
+            if sig != 'BUY':
+                continue
+            price = price_map.get(sym, 0.0)
+            if price <= 0:
+                continue
+            var    = var_map.get(sym, 0.02)
+            sharpe = sharpe_map.get(sym, 1.0)
+            rtn    = return_map.get(sym, 0.0)
+            score  = (rtn * sharpe / var) if var > 0 else 0.0
+    
+            held   = holdings_map.get(sym, 0.0)
+            # don’t exceed 20% value cap
+            avail_val = max(0.0, pos_cap_val - held * price)
+            if avail_val <= 0:
+                continue
+    
+            # risk‐adjusted target shares
+            targ_shares = self.compute_adjusted_size(var, price, sharpe)
+            alloc_shares= min(targ_shares, avail_val / price)
+            cost        = alloc_shares * price
+            if cost > 0:
+                buys.append((sym, score, alloc_shares, cost, price))
+    
+        # sort descending by score
+        buys.sort(key=lambda x: x[1], reverse=True)
+
+        # 4) Allocate each BUY, freeing cash via partial sells if needed
         for sym, score, shares, cost, price in buys:
-            # how much we can spend right now
             can_spend = max(cash - reserve, 0.0)
             if cost <= can_spend:
-                # full buy
+                # full allocation
                 trade_sizes[sym] = trade_sizes.get(sym, 0.0) + shares
                 cash -= cost
-            else:
-                needed = cost - can_spend
-                # trim lowest‐score holdings until we've freed enough
-                while needed > 0 and held_sorted:
-                    low = held_sorted.pop(0)
-                    qty = holdings_map.get(low, 0.0)
-                    if qty <= 0:
-                        continue
-                    sale_cash = qty * price_map.get(low, 0.0)
+                continue
+    
+            # need to free `needed` dollars
+            needed = cost - can_spend
+    
+            # build a fresh low-score list of remaining holdings
+            held_for_trim = sorted(
+                [s for s,q in holdings_map.items() if q>0],
+                key=lambda s: scores[s]
+            )
+    
+            # sell just enough shares
+            while needed > 0 and held_for_trim:
+                low = held_for_trim.pop(0)
+                qty = holdings_map.get(low, 0.0)
+                p   = price_map.get(low, 0.0)
+                if qty <= 0 or p <= 0:
+                    continue
+                sale_val = qty * p
+                if sale_val > needed:
+                    # partial trim
+                    sell_shares = needed / p
+                    trade_sizes[low] = trade_sizes.get(low, 0.0) - sell_shares
+                    holdings_map[low] -= sell_shares
+                    cash += needed
+                    needed = 0
+                else:
+                    # full trim
                     trade_sizes[low] = trade_sizes.get(low, 0.0) - qty
-                    cash += sale_cash
-                    needed -= sale_cash
                     holdings_map[low] = 0.0
-
-                # recalc spendable
-                can_spend = max(cash - reserve, 0.0)
-                buy_shares = min(shares, can_spend / price) if price > 0 else 0.0
-                if buy_shares > 0:
-                    trade_sizes[sym] = trade_sizes.get(sym, 0.0) + buy_shares
-                    cash -= buy_shares * price
-                # if still no capacity, we simply skip further buys
-                if buy_shares < shares:
-                    break
+                    cash += sale_val
+                    needed -= sale_val
+    
+            # attempt buy with whatever freed
+            can_spend = max(cash - reserve, 0.0)
+            buy_shares = min(shares, can_spend / price) if price>0 else 0.0
+            if buy_shares > 0:
+                trade_sizes[sym] = trade_sizes.get(sym, 0.0) + buy_shares
+                cash -= buy_shares * price
+            else:
+                # no cash left, stop further buys
+                break
 
         # 7) Execute and return
         results = self.execute_trades(trade_sizes, price_map)
 
         # debug
-        print(f"Initial cash: {intial_cash:.2f}, Reserve: {reserve:.2f}, Trades: {trade_sizes},")
+        #print(f"Initial cash: {intial_cash:.2f}, Reserve: {reserve:.2f}, Trades: {trade_sizes},")
 
         return results
