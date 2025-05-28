@@ -75,7 +75,7 @@ def main(mytimer: func.TimerRequest) -> None:
 
             return sampled_tickers
 
-        tickers = get_index_tickers(['NASDAQ', 'S&P500', 'RUSSELL1000', 'DOWJONES'], 50)
+        tickers = get_index_tickers(['NASDAQ', 'S&P500', 'RUSSELL1000', 'DOWJONES'], int(os.environ['STOCK_SAMPLE_SIZE']))
 
         # Initialize FundementalData and fetch financial data with the list of tickers
         fundamental_data = FundementalData(tickers=tickers, years=5).fetch()
