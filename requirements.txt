@@ -13,3 +13,4 @@ azure-functions~=1.23.0
 lxml~=5.4.0
 cvxpy~=1.6.5
 SQLAlchemy~=2.0.41
+pyodbc~=5.2.0
