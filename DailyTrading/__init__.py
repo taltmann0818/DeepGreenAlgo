@@ -13,6 +13,7 @@ from Components.Fundamentals import FundementalData
 from Components.AgentManager import AgentManager
 from Components.TickerData import TickerData
 from Components.ModelInference import onnx_predict
+from Components.azureSQL import fetch_sql_data
 from Agents.portfolio_manager import PortfolioManagerAgent
 
 def main(mytimer: func.TimerRequest) -> None:
@@ -92,8 +93,6 @@ def main(mytimer: func.TimerRequest) -> None:
         logging.info("Getting current positions...")
         # Initialize PortfolioManagerAgent with Alpaca API credentials
         portfolio_manager = PortfolioManagerAgent(
-            risk_fraction=0.05,  # Risk 5% of capital per trade
-            sharpe_target=1.0,
             reserve_fraction=0.05,  # Keep 5% of capital in reserve
             paper=True  # Use paper trading
         )
@@ -138,14 +137,18 @@ def main(mytimer: func.TimerRequest) -> None:
                 latest_prices[ticker] = ticker_data['close'].iloc[-1]
 
         # Prepare inputs for position sizing
-        var_map = {ticker: 0.02 for ticker in selected_tickers}  # Simplified VaR estimate
-        sharpe_map = {ticker: 1.0 for ticker in selected_tickers}  # Simplified Sharpe estimate
-        
+        backtesting_df = fetch_sql_data('backtesting')
+        alpha_series = backtesting_df.set_index('ticker')['Alpha']
+        alpha_map = alpha_series.reindex(selected_tickers).fillna(0.5).to_dict()
+        price_history = portfolio_manager.format_price_history(raw_stock_data, date_col='date', ticker_col='Ticker',
+                                                               price_col='close')
+        cov_matrix = portfolio_manager.compute_covariance_matrix(price_history)
+
         execution_results = portfolio_manager.rebalance(
             predictions=predictions,
             price_map=latest_prices,
-            var_map=var_map,
-            sharpe_map=sharpe_map,
+            cov_matrix=cov_matrix,
+            alpha_map=alpha_map,
         )
 
         logging.info(f"Trade execution results: {execution_results}")
