@@ -139,7 +139,9 @@ def main(mytimer: func.TimerRequest) -> None:
         # Prepare inputs for position sizing
         backtesting_df = fetch_sql_data('backtesting')
         alpha_series = backtesting_df.set_index('ticker')['Alpha']
+        var_series = backtesting_df.set_index('ticker')['dVaR']
         alpha_map = alpha_series.reindex(selected_tickers).fillna(0.5).to_dict()
+        var_map = var_series.reindex(selected_tickers).fillna(0.01).to_dict()
         price_history = portfolio_manager.format_price_history(raw_stock_data, date_col='date', ticker_col='Ticker',
                                                                price_col='close')
         cov_matrix = portfolio_manager.compute_covariance_matrix(price_history)
@@ -149,6 +151,7 @@ def main(mytimer: func.TimerRequest) -> None:
             price_map=latest_prices,
             cov_matrix=cov_matrix,
             alpha_map=alpha_map,
+            var_map=var_map
         )
 
         logging.info(f"Trade execution results: {execution_results}")

@@ -26,6 +26,7 @@ class PortfolioManagerAgent:
         delta: float = 2.5,
         tau: float = 0.05,
         view_confidence: float = 0.5,
+        var_penalty: float = 0.5,
         turnover_penalty: float = 10.0,
         max_position_pct: float = 0.20,
         reserve_fraction: float = 0.05,
@@ -53,6 +54,7 @@ class PortfolioManagerAgent:
         self.tau = tau
         self.view_confidence = view_confidence
         self.turnover_penalty = turnover_penalty
+        self.var_penalty = var_penalty
         self.max_position_pct = max_position_pct
         self.reserve_fraction = reserve_fraction
 
@@ -83,8 +85,10 @@ class PortfolioManagerAgent:
             val = qty * price_map.get(sym, 0)
             if val > cap_val:
                 qty = cap_val / max(price_map.get(sym,1),1)
-            if qty < 1e-4:
-                results[sym] = {'status':'skipped'}; continue
+                val = qty * price_map.get(sym, 0) # Update the val again
+            if val < 1.0:
+                results[sym] = {'status': 'skipped-minimum', 'message': f'${val:.2f} < $1 min'}
+                continue
             req = MarketOrderRequest(symbol=sym, qty=qty, side=OrderSide.SELL, time_in_force=TimeInForce.DAY)
             order = self.client.submit_order(req)
             results[sym] = {'side':'sell','qty':qty,'id':order.id}
@@ -95,8 +99,10 @@ class PortfolioManagerAgent:
             val = qty * price_map.get(sym, 0)
             if val > cap_val:
                 qty = cap_val / max(price_map.get(sym,1),1)
-            if qty < 1e-4:
-                results[sym] = {'status':'skipped'}; continue
+                val = qty * price_map.get(sym, 0)  # Update the val again
+            if val < 1.0:
+                results[sym] = {'status': 'skipped-minimum', 'message': f'${val:.2f} < $1 min'}
+                continue
             req = MarketOrderRequest(symbol=sym, qty=qty, side=OrderSide.BUY, time_in_force=TimeInForce.DAY)
             order = self.client.submit_order(req)
             results[sym] = {'side':'buy','qty':qty,'id':order.id}
@@ -128,27 +134,42 @@ class PortfolioManagerAgent:
         self,
         expected_returns: pd.Series,
         cov_matrix: pd.DataFrame,
-        current_weights: pd.Series
+        current_weights: pd.Series,
+        var_map: dict[str, float] = None
     ) -> pd.Series:
         """
-        Mean-variance weights: w ∝ Sigma^-1 * mu, normalized to sum to 1.
+        maximize μ^T w - (δ/2) w^T Σ w - φ·||w - w_prev||₁
+        subj to sum(w)=1, 0≤w≤max_position_pct
+        and optionally   ∑ₖ wₖ·VaRₖ ≤ var_limit
         """
         tickers = expected_returns.index
-        n = len(tickers)
         Sigma = cov_matrix.values
         mu = expected_returns.values
         w_prev = current_weights.reindex(tickers).fillna(0.0).values
+
+        # Build VaR array if var_map is passed
+        var_vals = None
+        if var_map is not None:
+            var_series = pd.Series(var_map).reindex(tickers).fillna(0.0)
+            var_vals = var_series.values.astype(np.float64)
+
         # CVXPY variable
+        n = len(tickers)
         w = cp.Variable(n)
+
         ret_term = mu @ w
         risk_term = (self.delta/2) * cp.quad_form(w, Sigma)
         turn_term = self.turnover_penalty * cp.norm1(w - w_prev)
-        objective = cp.Maximize(ret_term - risk_term - turn_term)
+        var_term = self.var_penalty * (var_vals @ w)
+
         constraints = [cp.sum(w) == 1,
                        w >= 0,
                        w <= self.max_position_pct]
+
+        objective = cp.Maximize(ret_term - risk_term - turn_term - var_term)
         prob = cp.Problem(objective, constraints)
         prob.solve(solver=cp.OSQP, warm_start=True)
+
         w_opt = np.maximum(np.array(w.value).flatten(), 0)
         w_opt = w_opt / w_opt.sum()
         return pd.Series(w_opt, index=tickers)
@@ -159,6 +180,7 @@ class PortfolioManagerAgent:
         price_map: dict,
         cov_matrix: pd.DataFrame,
         alpha_map: dict = None,
+        var_map: dict = None,
     ) -> dict:
         """
         Rebalance daily using Black-Litterman.
@@ -194,7 +216,12 @@ class PortfolioManagerAgent:
             t: current_pos.get(t,0)*price_map.get(t,0)/pv for t in tickers
         })
         # Optimize with turnover penalty
-        weights = self.optimize_weights(posterior, sub_cov, current_weights)
+        weights = self.optimize_weights(
+            posterior,
+            sub_cov,
+            current_weights,
+            var_map
+        )
 
         # Compute dollar and share targets
         reserve = self.reserve_fraction * pv
