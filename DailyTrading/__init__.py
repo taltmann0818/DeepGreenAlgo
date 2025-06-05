@@ -14,13 +14,10 @@ from Components.AgentManager import AgentManager
 from Components.TickerData import TickerData
 from Components.ModelInference import onnx_predict
 from Components.azureSQL import fetch_sql_data
+from Components.azureSQL import upload_data_sql
 from Agents.portfolio_manager import PortfolioManagerAgent
 
-def main(mytimer: func.TimerRequest) -> None:
-    if mytimer.past_due:
-        logging.info('The timer is past due!')
-
-    import pandas as pd
+def main() -> pd.DataFrame:
 
     def is_within_24_hours(iso1: str, iso2: str) -> bool:
         dt1 = parser.isoparse(iso1)
@@ -29,7 +26,7 @@ def main(mytimer: func.TimerRequest) -> None:
 
     esd_now = datetime.now(tz=ZoneInfo("America/New_York")).isoformat()
 
-    alpaca_client = TradingClient(os.environ['ALPACA_API_KEY'], os.environ['ALPACA_API_SECRET'], paper=True)
+    alpaca_client = TradingClient('PKVTMHC7LYMYM0PI6A1B', 'hYWD1Ij51TBlIrYgqtIpaWfSBmfTSmwjvJ3deM0O', paper=True)
     raw_clock = pd.DataFrame(alpaca_client.get_clock())
     utc_open = raw_clock[1][2].replace(tzinfo=ZoneInfo("UTC"))
     est_open = utc_open.astimezone(ZoneInfo("America/New_York")).isoformat()
@@ -76,7 +73,7 @@ def main(mytimer: func.TimerRequest) -> None:
 
             return sampled_tickers
 
-        tickers = get_index_tickers(['NASDAQ', 'S&P500', 'RUSSELL1000', 'DOWJONES'], int(os.environ['STOCK_SAMPLE_SIZE']))
+        tickers = get_index_tickers(['NASDAQ', 'S&P500', 'RUSSELL1000', 'DOWJONES'], 10)
 
         # Initialize FundementalData and fetch financial data with the list of tickers
         fundamental_data = FundementalData(tickers=tickers, years=5).fetch()
@@ -85,9 +82,10 @@ def main(mytimer: func.TimerRequest) -> None:
         logging.info("Step 2: Analyzing data with agents...")
         # Initialize AgentManager and run agent analysis with the financial data
         _, summary_df = AgentManager(metrics=fundamental_data).agent_analysis()
+        print(summary_df)
 
         # Sort by score and select the top 10 tickers
-        top_scored_tickers = summary_df.sort_values('Score', ascending=False).head(10).index.tolist()
+        top_scored_tickers = summary_df.sort_values('Score', ascending=False).head(20).index.tolist()
 
         # Get current positions before making price predictions
         logging.info("Getting current positions...")
@@ -101,7 +99,7 @@ def main(mytimer: func.TimerRequest) -> None:
 
         # Combine top scored tickers with current position tickers
         selected_tickers = list(set(top_scored_tickers + current_position_tickers))
-        logging.info(f"Top tickers selected (including current positions): {selected_tickers}")
+        print(f"Top tickers selected (including current positions): {selected_tickers}")
 
         # Step 3: Pull stock price data for the list of tickers
         logging.info("Step 3: Pulling stock price data...")
@@ -121,7 +119,7 @@ def main(mytimer: func.TimerRequest) -> None:
         predictions = []
         for ticker in selected_tickers:
             prediction = onnx_predict(
-                model_path="Models/Tempus_v2.onnx",
+                model_path="/Users/thomasaltmann/PycharmProjects/DeepGreenAlgo/Models/Tempus_v2.onnx",
                 input_df=processed_data[processed_data['Ticker']==ticker].copy(),
                 window_size=20,
             )
@@ -146,6 +144,7 @@ def main(mytimer: func.TimerRequest) -> None:
                                                                price_col='close')
         cov_matrix = portfolio_manager.compute_covariance_matrix(price_history)
 
+        # Execute trades and get results
         execution_results = portfolio_manager.rebalance(
             predictions=predictions,
             price_map=latest_prices,
@@ -154,9 +153,74 @@ def main(mytimer: func.TimerRequest) -> None:
             var_map=var_map
         )
 
-        logging.info(f"Trade execution results: {execution_results}")
+        # Create DataFrame with trade data
+        trade_data = []
+        for ticker, result in execution_results.items():
+            # Skip if this is not a successful trade (successful trades have 'id')
+            if 'id' not in result:
+                continue
+
+            # Get data from execution results
+            trade_info = {
+                'ticker': ticker,
+                'order_id': result.get('id', ''),
+                'side': result.get('side', ''),
+                'created_at': pd.Timestamp.now(),
+                'qty': result.get('qty', 0),
+                'portfolio_weight': result.get('weights', 0),
+            }
+
+            # Add agentic data from summary_df
+            if ticker in summary_df.index:
+                trade_info['agentic_score'] = summary_df.loc[ticker, 'Score']
+                trade_info['agentic_signal'] = summary_df.loc[ticker, 'Signal']
+            else:
+                trade_info['agentic_score'] = 0
+                trade_info['agentic_signal'] = 'neutral'
+
+            # Add price and return data
+            ticker_preds = predictions[predictions['Ticker'] == ticker]
+            if not ticker_preds.empty:
+                predicted_price = ticker_preds['Predicted'].iloc[-1]
+                current_price = latest_prices.get(ticker, 0)
+                implied_return_pct = ((predicted_price - current_price) / current_price * 100) if current_price > 0 else 0
+
+                trade_info['predicted_price'] = predicted_price
+                trade_info['current_price'] = current_price
+                trade_info['implied_return_pct'] = implied_return_pct
+            else:
+                trade_info['predicted_price'] = 0
+                trade_info['current_price'] = 0
+                trade_info['implied_return_pct'] = 0
+
+            trade_data.append(trade_info)
+
+        # Create final DataFrame
+        trade_df = pd.DataFrame(trade_data)
+
+        # Ensure all required columns are present
+        required_columns = [
+            'order_id', 'ticker', 'created_at', 'side', 'qty',
+            'agentic_score', 'agentic_signal', 'predicted_price', 'implied_return_pct',
+            'portfolio_weight', 'current_price'
+        ]
+
+        for col in required_columns:
+            if col not in trade_df.columns:
+                trade_df[col] = None
+
+        # Reorder columns to match required order
+        trade_df = trade_df[required_columns]
+
+        print(f"Trade execution results: {execution_results}")
+        logging.info(f"Created trade data DataFrame with {len(trade_df)} rows")
         logging.info("Daily trading function completed successfully")
+
+        #upload_data_sql(trade_df,'deepGreenAlgoOrderHistory')
 
     except Exception as e:
         logging.error(f"Error in daily trading function: {str(e)}")
         raise
+
+if __name__ == "__main__":
+    main()

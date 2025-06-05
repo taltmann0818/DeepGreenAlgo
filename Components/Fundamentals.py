@@ -15,7 +15,7 @@ class FundementalData:
         """
         Initialize the FundamentalData class with a ticker symbol and number of past days to fetch.
         """
-        polygon_api_key = kwargs.get('polygon_api_key') or os.environ.get("POLYGON_API_KEY")
+        polygon_api_key = 'XizU4KyrwjCA6bxHrR5_eQnUxwFFUnI2'
         if not polygon_api_key:
             raise ValueError("Polygon API key is required. Provide it as a parameter or set the POLYGON_API_KEY environment variable.")
         self.client = RESTClient(polygon_api_key)
