@@ -88,6 +88,7 @@ class PortfolioManagerAgent:
             req = MarketOrderRequest(symbol=sym, qty=qty, side=OrderSide.SELL, time_in_force=TimeInForce.DAY)
             #order = self.client.submit_order(req)
             results[sym] = {'side':'sell','qty':qty,'id': '1234'}
+            
         # Then buys
         for sym, delta in trade_sizes.items():
             if delta <= 0: continue
