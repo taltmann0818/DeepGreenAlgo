@@ -3,6 +3,7 @@ from pandas import DataFrame
 from Components.Fundamentals import search_line_items, get_metric_value
 import pandas as pd
 
+
 class StanleyDruckenmillerAgent():
     """
     Analyzes stocks using Stanley Druckenmiller's investing principles:
