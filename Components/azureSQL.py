@@ -5,6 +5,7 @@ from sqlalchemy import create_engine, MetaData, Table, select, text
 from sqlalchemy.exc import OperationalError, TimeoutError, DBAPIError
 import time
 from sqlalchemy.exc import OperationalError
+import logging
 
 def upload_data_sql(data_to_upload, table_name, chunksize=100):
     try:
@@ -24,15 +25,15 @@ def upload_data_sql(data_to_upload, table_name, chunksize=100):
             chunksize=chunksize
         )
 
-        print(f"Successfully uploaded {len(data_to_upload)} records to {table_name} table")
+        logging.info(f"Successfully uploaded {len(data_to_upload)} records to {table_name} table")
 
     except Exception as e:
-        print(f"Error uploading data: {str(e)}")
+        logging.error(f"Error uploading data: {str(e)}")
 
         # Provide additional debugging information
         if 'data_to_upload' in locals():
-            print("Data sample at the time of error:")
-            print(data_to_upload.head())
+            logging.error("Data sample at the time of error:")
+            logging.error(data_to_upload.head())
 
 
 def fetch_sql_data(
@@ -76,7 +77,7 @@ def fetch_sql_data(
                     end = msg.find("}", start)
                     tracing_id = msg[start : end + 1] if start != -1 and end != -1 else None
 
-            print(
+            logging.warning(
                 "Attempt %d/%d failed (%s)%s. Retrying in %ds…",
                 attempt,
                 max_retries,
