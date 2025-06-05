@@ -10,7 +10,7 @@ import logging
 def upload_data_sql(data_to_upload, table_name, chunksize=100):
     try:
         # Get connection string from environment variables
-        connection_string = os.environ["DEEPGREEN_SQL_ODBC_CONNECTION"]
+        connection_string = os.environ["DEEPGREEN_SQL_ODBC"]
         engine = create_engine(f"mssql+pyodbc:///?odbc_connect={urllib.parse.quote_plus(connection_string)}")
 
         #print("Sample data to be uploaded:")
@@ -46,7 +46,7 @@ def fetch_sql_data(
     Fetch all rows from `table_name`, retrying on cold-start or not-available errors.
     Raises RuntimeError if final attempt still fails.
     """
-    conn_str = os.environ["DEEPGREEN_SQL_ODBC_CONNECTION"]
+    conn_str = os.environ["DEEPGREEN_SQL_ODBC"]
 
     delay = initial_delay
     for attempt in range(1, max_retries + 1):
