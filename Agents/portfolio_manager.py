@@ -86,8 +86,8 @@ class PortfolioManagerAgent:
                 results[sym] = {'status': 'skipped-minimum', 'message': f'${val:.2f} < $1 min'}
                 continue
             req = MarketOrderRequest(symbol=sym, qty=qty, side=OrderSide.SELL, time_in_force=TimeInForce.DAY)
-            #order = self.client.submit_order(req)
-            results[sym] = {'side':'sell','qty':qty,'id': '1234'}
+            order = self.client.submit_order(req)
+            results[sym] = {'side':'sell','qty':qty,'id': order.id}
             
         # Then buys
         for sym, delta in trade_sizes.items():
@@ -101,8 +101,8 @@ class PortfolioManagerAgent:
                 results[sym] = {'status': 'skipped-minimum', 'message': f'${val:.2f} < $1 min'}
                 continue
             req = MarketOrderRequest(symbol=sym, qty=qty, side=OrderSide.BUY, time_in_force=TimeInForce.DAY)
-            #order = self.client.submit_order(req)
-            results[sym] = {'side':'buy','qty':qty,'id': '1234'}
+            order = self.client.submit_order(req)
+            results[sym] = {'side':'buy','qty':qty,'id': order.id}
         return results
 
     def compute_equilibrium_returns(self, market_weights: pd.Series, cov_matrix: pd.DataFrame) -> pd.Series:
