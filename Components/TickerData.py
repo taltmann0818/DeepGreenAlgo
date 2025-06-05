@@ -14,7 +14,7 @@ class TickerData:
         """
         Initialize the StockAnalyzer with a ticker symbol and number of past days to fetch.
         """
-        polygon_api_key = 'XizU4KyrwjCA6bxHrR5_eQnUxwFFUnI2'
+        polygon_api_key = kwargs.get('polygon_api_key') or os.environ.get("POLYGON_API_KEY")
         if not polygon_api_key:
             raise ValueError("Polygon API key is required. Provide it as a parameter or set the POLYGON_API_KEY environment variable.")
         self.client = RESTClient(polygon_api_key)
@@ -161,7 +161,7 @@ class TickerData:
         )
         # Merge in MarketRegimes
         if 'State' in self.indicator_list:
-            _, self.dataset_ex_df['State']  = RegimeDetector.load("/Users/thomasaltmann/PycharmProjects/DeepGreenAlgo/Models/hmm_v2.pkl").predict(self.dataset_ex_df, ma=5)
+            _, self.dataset_ex_df['State']  = RegimeDetector.load("Models/hmm_v2.pkl").predict(self.dataset_ex_df, ma=5)
         if not self.prediction_mode:
             self.dataset_ex_df['shifted_prices'] = self.dataset_ex_df['Close'].shift(self.prediction_window)
 

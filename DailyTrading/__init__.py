@@ -17,7 +17,9 @@ from Components.azureSQL import fetch_sql_data
 from Components.azureSQL import upload_data_sql
 from Agents.portfolio_manager import PortfolioManagerAgent
 
-def main() -> pd.DataFrame:
+def main(mytimer: func.TimerRequest) -> None:
+    if mytimer.past_due:
+        logging.info('The timer is past due!')
 
     def is_within_24_hours(iso1: str, iso2: str) -> bool:
         dt1 = parser.isoparse(iso1)
@@ -26,7 +28,7 @@ def main() -> pd.DataFrame:
 
     esd_now = datetime.now(tz=ZoneInfo("America/New_York")).isoformat()
 
-    alpaca_client = TradingClient('PKVTMHC7LYMYM0PI6A1B', 'hYWD1Ij51TBlIrYgqtIpaWfSBmfTSmwjvJ3deM0O', paper=True)
+    alpaca_client = TradingClient(os.environ['ALPACA_API_KEY'], os.environ['ALPACA_API_SECRET'], paper=True)
     raw_clock = pd.DataFrame(alpaca_client.get_clock())
     utc_open = raw_clock[1][2].replace(tzinfo=ZoneInfo("UTC"))
     est_open = utc_open.astimezone(ZoneInfo("America/New_York")).isoformat()
@@ -73,7 +75,7 @@ def main() -> pd.DataFrame:
 
             return sampled_tickers
 
-        tickers = get_index_tickers(['NASDAQ', 'S&P500', 'RUSSELL1000', 'DOWJONES'], 10)
+        tickers = get_index_tickers(['NASDAQ', 'S&P500', 'RUSSELL1000', 'DOWJONES'], int(os.environ['STOCK_SAMPLE_SIZE']))
 
         # Initialize FundementalData and fetch financial data with the list of tickers
         fundamental_data = FundementalData(tickers=tickers, years=5).fetch()
@@ -82,7 +84,6 @@ def main() -> pd.DataFrame:
         logging.info("Step 2: Analyzing data with agents...")
         # Initialize AgentManager and run agent analysis with the financial data
         _, summary_df = AgentManager(metrics=fundamental_data).agent_analysis()
-        print(summary_df)
 
         # Sort by score and select the top 10 tickers
         top_scored_tickers = summary_df.sort_values('Score', ascending=False).head(20).index.tolist()
@@ -99,7 +100,7 @@ def main() -> pd.DataFrame:
 
         # Combine top scored tickers with current position tickers
         selected_tickers = list(set(top_scored_tickers + current_position_tickers))
-        print(f"Top tickers selected (including current positions): {selected_tickers}")
+        logging.info(f"Top tickers selected (including current positions): {selected_tickers}")
 
         # Step 3: Pull stock price data for the list of tickers
         logging.info("Step 3: Pulling stock price data...")
@@ -119,7 +120,7 @@ def main() -> pd.DataFrame:
         predictions = []
         for ticker in selected_tickers:
             prediction = onnx_predict(
-                model_path="/Users/thomasaltmann/PycharmProjects/DeepGreenAlgo/Models/Tempus_v2.onnx",
+                model_path="Models/Tempus_v2.onnx",
                 input_df=processed_data[processed_data['Ticker']==ticker].copy(),
                 window_size=20,
             )
@@ -211,12 +212,11 @@ def main() -> pd.DataFrame:
 
         # Reorder columns to match required order
         trade_df = trade_df[required_columns]
+        upload_data_sql(trade_df,'deepGreenAlgoOrderHistory')
 
-        print(f"Trade execution results: {execution_results}")
+        logging.info(f"Trade execution results: {execution_results}")
         logging.info(f"Created trade data DataFrame with {len(trade_df)} rows")
         logging.info("Daily trading function completed successfully")
-
-        #upload_data_sql(trade_df,'deepGreenAlgoOrderHistory')
 
     except Exception as e:
         logging.error(f"Error in daily trading function: {str(e)}")

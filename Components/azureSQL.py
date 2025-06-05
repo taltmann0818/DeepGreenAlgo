@@ -9,8 +9,7 @@ from sqlalchemy.exc import OperationalError
 def upload_data_sql(data_to_upload, table_name, chunksize=100):
     try:
         # Get connection string from environment variables
-        #connection_string = os.environ["AZURE_SQL_CONNECTIONSTRING"]
-        connection_string = "Driver={ODBC Driver 18 for SQL Server};Server=tcp:deepgreen.database.windows.net,1433;Database=DeepGreen;Uid=taltmann;Pwd=Ta750007717!0818;Encrypt=yes;TrustServerCertificate=no;Connection Timeout=30;"
+        connection_string = os.environ["DEEPGREEN_SQL_ODBC_CONNECTION"]
         engine = create_engine(f"mssql+pyodbc:///?odbc_connect={urllib.parse.quote_plus(connection_string)}")
 
         #print("Sample data to be uploaded:")
@@ -46,24 +45,13 @@ def fetch_sql_data(
     Fetch all rows from `table_name`, retrying on cold-start or not-available errors.
     Raises RuntimeError if final attempt still fails.
     """
-    # 1. Build (or read) your connection string
-    conn_str = os.environ.get(
-        "AZURE_SQL_CONNECTIONSTRING",
-        "Driver={ODBC Driver 18 for SQL Server};"
-        "Server=tcp:deepgreen.database.windows.net,1433;"
-        "Database=DeepGreen;"
-        "Uid=taltmann;Pwd=Ta750007717!0818;"
-        "Encrypt=yes;TrustServerCertificate=no;"
-        "ConnectRetryCount=3;ConnectRetryInterval=10;"
-        "Connection Timeout=30;"
-    )
-    quoted = urllib.parse.quote_plus(conn_str)
+    conn_str = os.environ["DEEPGREEN_SQL_ODBC_CONNECTION"]
 
     delay = initial_delay
     for attempt in range(1, max_retries + 1):
         try:
             engine = create_engine(
-                f"mssql+pyodbc:///?odbc_connect={quoted}",
+                f"mssql+pyodbc:///?odbc_connect={urllib.parse.quote_plus(conn_str)}",
                 connect_args={"timeout": 30},
                 pool_pre_ping=True,
                 pool_recycle=25 * 60

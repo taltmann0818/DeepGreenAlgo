@@ -19,7 +19,7 @@ AgentType = Type  # or more strictly: Type[object]
 
 class AgentManager:
     ALL_AGENTS: List[AgentType] = [
-        #AswathDamodaranAgent,
+        AswathDamodaranAgent,
         BenGrahamAgent,
         BillAckmanAgent,
         CathieWoodAgent,

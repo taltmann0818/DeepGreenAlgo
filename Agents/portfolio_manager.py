@@ -27,12 +27,17 @@ class PortfolioManagerAgent:
         tau: float = 0.05,
         view_confidence: float = 0.5,
         var_penalty: float = 0.5,
-        turnover_penalty: float = 0.0,
+        turnover_penalty: float = 0.05,
         max_position_pct: float = 0.20,
         reserve_fraction: float = 0.05,
     ):
         # Alpaca client
-        self.client = TradingClient('PKVTMHC7LYMYM0PI6A1B', 'hYWD1Ij51TBlIrYgqtIpaWfSBmfTSmwjvJ3deM0O', paper=True)
+        if alpaca_api_key and alpaca_api_secret:
+            self.client = TradingClient(alpaca_api_key, alpaca_api_secret, paper=paper)
+        elif 'ALPACA_API_KEY' in os.environ and 'ALPACA_API_SECRET' in os.environ:
+            self.client = TradingClient(os.environ['ALPACA_API_KEY'], os.environ['ALPACA_API_SECRET'], paper=paper)
+        else:
+            self.client = None
 
         # Account capital
         self.capital = 0.0
@@ -81,8 +86,8 @@ class PortfolioManagerAgent:
                 results[sym] = {'status': 'skipped-minimum', 'message': f'${val:.2f} < $1 min'}
                 continue
             req = MarketOrderRequest(symbol=sym, qty=qty, side=OrderSide.SELL, time_in_force=TimeInForce.DAY)
-            #order = self.client.submit_order(req)
-            results[sym] = {'side':'sell','qty':qty,'id':'1234567890'}
+            order = self.client.submit_order(req)
+            results[sym] = {'side':'sell','qty':qty,'id': order.id}
         # Then buys
         for sym, delta in trade_sizes.items():
             if delta <= 0: continue
@@ -95,8 +100,8 @@ class PortfolioManagerAgent:
                 results[sym] = {'status': 'skipped-minimum', 'message': f'${val:.2f} < $1 min'}
                 continue
             req = MarketOrderRequest(symbol=sym, qty=qty, side=OrderSide.BUY, time_in_force=TimeInForce.DAY)
-            #order = self.client.submit_order(req)
-            results[sym] = {'side':'buy','qty':qty,'id':'1234567890'}
+            order = self.client.submit_order(req)
+            results[sym] = {'side':'buy','qty':qty,'id': order.id}
         return results
 
     def compute_equilibrium_returns(self, market_weights: pd.Series, cov_matrix: pd.DataFrame) -> pd.Series:
