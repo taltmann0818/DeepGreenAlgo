@@ -65,22 +65,35 @@ class AgentManager:
 
         self.period = 'Q' if period == 'Quarterly' else 'FY'
         self.limit = 4 if period == 'Quarterly' else 10
-        self.threshold_matrix_path = {'two_digit_sic':                ('Agents/Matrices/Fundamentals Matrix - 2digit SIC.csv'),
-                                      'business_services_sic':        ('Agents/Matrices/Fundamentals Matrix - 4digit SIC 73 - Business Services.csv')
-                                     }
+        self.threshold_matrix_path = {
+            'two_digit_sic': 'fundamentals_thresholds',
+            'business_services_sic': 'fundamentals_thresholds_73'
+        }
 
     def _analyze_one_ticker(self, ticker: str) -> Dict[str, Any]:
         """
         Run every agent for this one ticker,
         return a map agent_name → result (or exception).
         """
+        # run each agent in parallel for a single ticker to speed up analysis
         results: Dict[str, Any] = {}
-        for AgentCls in self.agent_classes:
-            name = AgentCls.__name__
-            try:
-                results[name] = AgentCls(ticker, self.metrics, analysis_period=self.period, analysis_limit=self.limit, threshold_matrix_path=self.threshold_matrix_path).analyze()
-            except Exception as e:
-                results[name] = e
+        with ThreadPoolExecutor(max_workers=len(self.agent_classes)) as ex:
+            future_to_name = {
+                ex.submit(
+                    AgentCls(ticker, self.metrics, analysis_period=self.period,
+                             analysis_limit=self.limit,
+                             threshold_matrix_path=self.threshold_matrix_path
+                             ).analyze
+                ): AgentCls.__name__
+                for AgentCls in self.agent_classes
+            }
+            for future in as_completed(future_to_name):
+                name = future_to_name[future]
+                try:
+                    results[name] = future.result()
+                except Exception as e:
+                    results[name] = e
+
         return results
 
     def _summarize(self, raw: Dict[str, Dict[str, Any]]) -> pd.DataFrame:

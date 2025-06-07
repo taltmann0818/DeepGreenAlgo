@@ -78,7 +78,8 @@ def main(mytimer: func.TimerRequest) -> None:
         tickers = get_index_tickers(['NASDAQ', 'S&P500', 'RUSSELL1000', 'DOWJONES'], int(os.environ['STOCK_SAMPLE_SIZE']))
 
         # Initialize FundementalData and fetch financial data with the list of tickers
-        fundamental_data = FundementalData(tickers=tickers, years=5).fetch()
+        worker_count = min(len(tickers), os.cpu_count() * 5)
+        fundamental_data = FundementalData(tickers=tickers, years=5, workers=worker_count).fetch()
 
         # Step 2: Analyze data with agents and select the top 10 tickers
         logging.info("Step 2: Analyzing data with agents...")

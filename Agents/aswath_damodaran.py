@@ -1,6 +1,7 @@
 import math
 from pandas import DataFrame
 from Components.Fundamentals import search_line_items, get_metric_value
+from Agents.utils import load_threshold_matrix
 import pandas as pd
 import numpy as np
 
@@ -19,8 +20,16 @@ class AswathDamodaranAgent():
         self.ticker = ticker
         self.period = kwargs.get('analysis_period')
         self.limit = kwargs.get('analysis_limit')
-        self.threshold_matrix_path = kwargs.get('threshold_matrix_path',None)
-        self.analysis_data = {} # Storing returned results in dict
+        self.threshold_matrix_path = kwargs.get('threshold_matrix_path', None)
+        if self.threshold_matrix_path:
+            if len(str(metrics['2digit_SIC_code'][0])) == 2 and metrics['2digit_SIC_code'][0] != '73':
+                path = self.threshold_matrix_path.get('two_digit_sic')
+            else:
+                path = self.threshold_matrix_path.get('business_services_sic')
+            self.threshold_matrix = load_threshold_matrix(path)
+        else:
+            self.threshold_matrix = pd.DataFrame()
+        self.analysis_data = {}  # Storing returned results in dict
 
     def analyze(self):
         financial_line_items, self.SIC_code = search_line_items(
@@ -45,8 +54,6 @@ class AswathDamodaranAgent():
             limit=self.limit,
             df=self.metrics
         )
-
-        self.threshold_matrix = pd.read_csv(self.threshold_matrix_path.get('business_services_sic')) if len(self.SIC_code) > 2 else pd.read_csv(self.threshold_matrix_path.get('two_digit_sic'))
     
         # ─── Analyses ───────────────────────────────────────────────────────────
         growth_analysis = self.analyze_growth_and_reinvestment(financial_line_items)
