@@ -17,7 +17,12 @@ class TickerData:
         polygon_api_key = kwargs.get('polygon_api_key') or os.environ.get("POLYGON_API_KEY")
         if not polygon_api_key:
             raise ValueError("Polygon API key is required. Provide it as a parameter or set the POLYGON_API_KEY environment variable.")
-        self.client = RESTClient(polygon_api_key)
+        self.client = RESTClient(polygon_api_key, num_pools=kwargs.get("num_pools", 40))
+        workers = kwargs.get('workers', 20)
+        pool_size = kwargs.get('pool_size', workers + 5)
+        self.client.client.connection_pool_kw['maxsize'] = pool_size
+        self.client.vx.client.connection_pool_kw['maxsize'] = pool_size
+        self.workers = workers
         self.tickers = tickers
         self.indicator_list = set(indicator_list)
         self.prediction_window = abs(prediction_window)

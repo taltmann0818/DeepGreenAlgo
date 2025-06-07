@@ -18,14 +18,20 @@ class FundementalData:
         polygon_api_key = kwargs.get('polygon_api_key') or os.environ.get("POLYGON_API_KEY")
         if not polygon_api_key:
             raise ValueError("Polygon API key is required. Provide it as a parameter or set the POLYGON_API_KEY environment variable.")
-        self.client = RESTClient(polygon_api_key)
+        self.client = RESTClient(polygon_api_key, num_pools=kwargs.get("num_pools", 40))
         self.tickers = tickers
 
         self.current_date = kwargs.get('end_date', datetime.today())
         self.past_date = kwargs.get('start_date', datetime.today() - timedelta(days=years*365))
         self.fetch_market_cap = kwargs.get("fetch_market_cap", True)
         self.fetch_stock_price = kwargs.get("fetch_stock_price", True)
+        # allow the caller to specify how many worker threads to use when
+        # fetching data. default to 20 which is a safe level for the polygon
+        # API, but allow higher values for larger batches
         self.workers = kwargs.get("workers", 20)
+        pool_size = kwargs.get("pool_size", self.workers + 5)
+        self.client.client.connection_pool_kw["maxsize"] = pool_size
+        self.client.vx.client.connection_pool_kw["maxsize"] = pool_size
 
     def _ticker(self, ticker):
         try:
@@ -46,22 +52,22 @@ class FundementalData:
             flat_filtered.index = financials.index
             financials = financials.drop(columns=["financials"]).join(flat_filtered).sort_index()
 
-            market_caps = []
-            close_prices = []
-            sic_codes = []
-            for asof in financials['end_date']:
-                if self.fetch_market_cap:
-                    market_cap, sic_code = self.get_market_cap(ticker)
-                    market_caps.append(market_cap)
-                    sic_codes.append(sic_code)
-                if self.fetch_stock_price:
-                    close_prices.append(self.get_close_price(ticker))
+            # fetch market cap / SIC code and share price once per ticker rather
+            # than for every row in the financials DataFrame. this dramatically
+            # reduces the number of API calls when a ticker has many filings
+            market_cap = sic_code = None
+            share_price = None
             if self.fetch_market_cap:
-                financials['market_cap'] = market_caps
-                financials['4digit_SIC_code'] = sic_codes
-                financials['2digit_SIC_code'] = financials['4digit_SIC_code'].astype(str).str[:2]
+                market_cap, sic_code = self.get_market_cap(ticker)
             if self.fetch_stock_price:
-                financials['share_price'] = close_prices
+                share_price = self.get_close_price(ticker)
+
+            if self.fetch_market_cap:
+                financials['market_cap'] = market_cap
+                financials['4digit_SIC_code'] = sic_code
+                financials['2digit_SIC_code'] = str(sic_code)[:2] if sic_code else None
+            if self.fetch_stock_price:
+                financials['share_price'] = share_price
             financials['ticker'] = ticker
 
             return financials.fillna(0)
@@ -219,7 +225,8 @@ class FundementalData:
         return fundementals.set_index('end_date')
 
     def fetch(self):
-        with ThreadPoolExecutor(max_workers=self.workers) as ex:
+        max_workers = min(len(self.tickers), self.workers)
+        with ThreadPoolExecutor(max_workers=max_workers) as ex:
             all_results = ex.map(lambda t: self._ticker(t), self.tickers)
         dfs = [df for df in all_results if df is not None and not df.empty]
         self.financial_data = pd.concat(dfs, axis=0)
@@ -262,22 +269,18 @@ def search_line_items(ticker: str, line_items: list, period: str, limit: int = 5
     avail = [c for c in cols if c in result.columns]
     missing = set(cols) - set(avail)
     if missing:
-        print(f"Warning: Missing columns in DataFrame: {missing}")
+        logging.warning(f"Missing columns in DataFrame: {missing}")
     return result[avail]
 
 def get_metric_value(df: pd.DataFrame, sic_code: Union[str, int], metric: str):
-    df_copy = df.copy()
-    df_copy['SIC_str'] = df_copy.index.astype(str)
-    lookup_code = str(sic_code)
-
-    matches = df_copy.loc[df_copy['SIC_str'] == lookup_code, metric]
-    if not matches.empty:
-        val = matches.iloc[0]
+    lookup = str(sic_code)
+    if lookup in df.index.astype(str):
+        val = df.loc[df.index.astype(str) == lookup, metric].iloc[0]
     else:
-        val = None
+        val = df.iloc[0][metric]
 
     blank_values = {None, '', 'N/A'}
     if pd.isna(val) or val in blank_values:
-        val = df_copy.iloc[0][metric]
+        val = df.iloc[0][metric]
 
     return val
