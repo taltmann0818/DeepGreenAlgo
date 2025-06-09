@@ -233,7 +233,7 @@ class PortfolioManagerAgent:
             except Exception as e:
                 # Log the error and return empty DataFrame if cache exists, otherwise raise
                 if self.order_history_cache is not None:
-                    print(f"Error fetching order history: {str(e)}. Using cached data.")
+                    logging.warning(f"Error fetching order history: {str(e)}. Using cached data.")
                     return self.order_history_cache
                 else:
                     raise RuntimeError(f"Failed to fetch order history and no cache available: {str(e)}")

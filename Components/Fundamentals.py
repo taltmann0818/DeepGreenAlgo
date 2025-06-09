@@ -52,22 +52,22 @@ class FundementalData:
             flat_filtered.index = financials.index
             financials = financials.drop(columns=["financials"]).join(flat_filtered).sort_index()
 
-            # fetch market cap / SIC code and share price once per ticker rather
-            # than for every row in the financials DataFrame. this dramatically
-            # reduces the number of API calls when a ticker has many filings
-            market_cap = sic_code = None
-            share_price = None
+            market_caps = []
+            close_prices = []
+            sic_codes = []
+            for asof in financials['end_date']:
+                if self.fetch_market_cap:
+                    market_cap, sic_code = self.get_market_cap(ticker)
+                    market_caps.append(market_cap)
+                    sic_codes.append(sic_code)
+                if self.fetch_stock_price:
+                    close_prices.append(self.get_close_price(ticker))
             if self.fetch_market_cap:
-                market_cap, sic_code = self.get_market_cap(ticker)
+                financials['market_cap'] = market_caps
+                financials['4digit_SIC_code'] = sic_codes
+                financials['2digit_SIC_code'] = financials['4digit_SIC_code'].astype(str).str[:2]
             if self.fetch_stock_price:
-                share_price = self.get_close_price(ticker)
-
-            if self.fetch_market_cap:
-                financials['market_cap'] = market_cap
-                financials['4digit_SIC_code'] = sic_code
-                financials['2digit_SIC_code'] = str(sic_code)[:2] if sic_code else None
-            if self.fetch_stock_price:
-                financials['share_price'] = share_price
+                financials['share_price'] = close_prices
             financials['ticker'] = ticker
 
             return financials.fillna(0)
