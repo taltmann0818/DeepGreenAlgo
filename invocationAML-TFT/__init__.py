@@ -24,7 +24,7 @@ BATCH_ENDPOINT  = os.environ.get("TFT_BATCH_ENDPOINT", "tft-batch-endpoint")
 BLOB_NAME       = os.environ["BLOB_NAME"]
 BLOB_KEY        = os.environ["BLOB_KEY"]
 BLOB_CONTAINER  = os.environ.get("BLOB_CONTAINER", "batchinputs")
-BLOB_PREFIX     = "paths/tft_batch"                       # ← Azure ML convention
+BLOB_PREFIX     = "paths/tft_batch-inputs"
 
 
 def _parse_constants(cfg: dict) -> dict:
@@ -50,7 +50,7 @@ def _parse_constants(cfg: dict) -> dict:
 
 def main(mytimer: func.TimerRequest) -> None:          # Azure Functions entry‑point
     t_start = datetime.now(ZoneInfo("America/New_York"))
-    logging.info("Daily batch kick‑off @ %s", t_start.isoformat())
+    logging.info("Daily batch kick-off @ %s", t_start.isoformat())
 
     try:
         # 1️⃣ Connect to Azure ML & download model artifacts -------------
