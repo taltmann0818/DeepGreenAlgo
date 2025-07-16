@@ -55,6 +55,7 @@ class TickerData:
             - max_workers : int, default=None
                 Maximum number of worker threads for parallel processing
         """
+
         # Configuration
         if indicator_list is not None:
             self.indicator_list = set(indicator_list)
