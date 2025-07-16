@@ -26,8 +26,8 @@ BLOB_CONTAINER  = os.environ.get("BLOB_CONTAINER", "batchinputs")
 BLOB_PREFIX     = "paths/tft_batch-inputs"
 
 # Settings for the DataModule
-DAYS            = os.environ.get("DATA_DAYS", 252)
-SAMPLE_SIZE  = os.environ.get("DATA_SAMPLE_SIZE", 100)
+DAYS            = int(os.environ.get("DATA_DAYS", 252))
+SAMPLE_SIZE     = int(os.environ.get("DATA_SAMPLE_SIZE", 100))
 
 
 def _parse_constants(cfg: dict) -> dict:
@@ -127,7 +127,7 @@ def main(mytimer: func.TimerRequest) -> None:          # Azure Functions entryâ€
 
         job_info = ml_client.batch_endpoints.invoke(
             endpoint_name=BATCH_ENDPOINT,
-            inputs={"input1": input_uri},              # matches deployment.yaml
+            inputs={"input1": input_uri},
         )
         logging.info("Batch job submitted â†’ %s", job_info["name"])
 
