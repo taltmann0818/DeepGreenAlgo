@@ -7,7 +7,6 @@ import azure.functions as func
 import pandas as pd
 from azure.identity import DefaultAzureCredential
 from azure.ai.ml import MLClient
-from azure.ai.ml.entities import Input
 from azure.storage.blob import BlobServiceClient, ContentSettings
 
 from Models.Tempus_v3.datamodule import DataModule
