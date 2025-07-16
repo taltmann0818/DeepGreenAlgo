@@ -8,12 +8,19 @@ yfinance~=0.2.65
 alpaca-py~=0.42.0
 polygon-api-client~=1.15.2
 python-dateutil~=2.9.0.post0
-azure-core~=1.35.0
-azure-identity~=1.16.1
-azure-functions~=1.23.0
-azure-storage-blob~=12.19.0
-azure-ai-ml~=1.28.1
 lxml~=5.4.0
 cvxpy~=1.6.5
 SQLAlchemy~=2.0.41
 pyodbc~=5.2.0
+
+# Azure SDK
+azure-core~=1.30.0
+azure-identity~=1.17.0
+azure-functions~=1.20.0
+azure-storage-blob~=12.19.0
+azure-ai-ml~=1.28.1
+
+# Security libs
+cryptography==41.0.7
+pyOpenSSL==23.2.0  
+pyOpenSSL==4.3.0
