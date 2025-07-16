@@ -404,17 +404,37 @@ class TickerData:
         return self.stochastic_rsi(aggs['close'], rsi_period=period, stoch_period=period)
 
     def fetch_stock_data(self, workers=20):
-
-        full_dates = pd.date_range(start=self.start_date,end=self.end_date,freq="D",tz="America/New_York")
-
-        with ThreadPoolExecutor(max_workers=workers) as ex:
-            stock_dfs = ex.map(lambda t: self.get_ohlc_for_ticker(t), self.tickers)
-        self.stock_data = pd.concat(stock_dfs, axis=0)
-
+        """
+        Fetch stock data using the DataFetcher.
+        This method ensures proper date calculation and ticker handling.
+        """
+        # Calculate dates if they weren't provided
+        if not self.start_date:
+            from datetime import datetime, timedelta
+            self.start_date = (datetime.now() - timedelta(days=self.days)).strftime("%Y-%m-%d")
+        
+        if not self.end_date:
+            from datetime import datetime
+            self.end_date = datetime.now().strftime("%Y-%m-%d")
+        
+        # Update DataFetcher with calculated dates
+        self.data_fetcher.start_date = self.start_date
+        self.data_fetcher.end_date = self.end_date
+        
+        # Use DataFetcher to get stock data (it handles tickers internally)
+        self.stock_data = self.data_fetcher.fetch_stock_data(tickers=[], workers=workers)
+        
+        # Handle news data if requested
         if 'positive' in self.indicator_list:
+            import pandas as pd
+            full_dates = pd.date_range(start=self.start_date, end=self.end_date, freq="D", tz="America/New_York")
+            tickers = self.stock_data['Ticker'].unique() if not self.stock_data.empty else []
+            
+            from concurrent.futures import ThreadPoolExecutor
             with ThreadPoolExecutor(max_workers=workers) as ex:
-                news_dfs = ex.map(lambda t: self.get_news_for_ticker(t, self.start_date, self.end_date, full_dates), self.tickers)
-            self.news_data = pd.concat(news_dfs, axis=0)
+                news_dfs = ex.map(lambda t: self.data_fetcher.get_news_for_ticker(t, self.start_date, self.end_date, full_dates), tickers)
+            news_results = [df for df in news_dfs if df is not None and not df.empty]
+            self.news_data = pd.concat(news_results, axis=0) if news_results else None
         else:
             self.news_data = None
 
