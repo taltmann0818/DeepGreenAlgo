@@ -77,7 +77,7 @@ def main(mytimer: func.TimerRequest) -> None:          # Azure Functions entryâ€
                                   version=model.version,
                                   download_path=model_tmp)
 
-        cfg_path = model_tmp / "config.yaml"
+        cfg_path = model_tmp / "onnx_bundle/config.yaml"
         if not cfg_path.exists():
             raise FileNotFoundError(f"{cfg_path} missing in model artefacts.")
         with open(cfg_path, "r", encoding="utf-8") as fh:
