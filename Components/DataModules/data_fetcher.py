@@ -10,7 +10,7 @@ from datetime import datetime, timedelta
 import time
 from pandas.tseries.holiday import USFederalHolidayCalendar
 from dateutil.easter import easter
-
+import logging
 
 class DataFetcher:
     """Handles all data fetching operations from Polygon API"""
@@ -214,6 +214,8 @@ class DataFetcher:
         """
         if isinstance(tickers, str):
             tickers = [tickers]
+
+        logging.info(f"Fetching stock data from date range: {self.start_date}--{self.end_date}")
 
         full_dates = np.array(
             pd.date_range(start=self.start_date, end=self.end_date, freq="D", tz="America/New_York")
