@@ -23,4 +23,4 @@ azure-ai-ml~=1.28.1
 # Security libs
 cryptography==41.0.7
 pyOpenSSL==23.2.0  
-pyOpenSSL==4.3.0
+bcrypt==4.3.0
