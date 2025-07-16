@@ -63,8 +63,11 @@ def main(mytimer: func.TimerRequest) -> None:          # Azure Functions entry�
 
     try:
         # 1️⃣ Connect to Azure ML & download model artifacts -------------
+        cred = DefaultAzureCredential(
+            managed_identity_client_id=os.environ.get("AZURE_CLIENT_ID")  # None for system‑MI
+        )
         ml_client = MLClient(
-            DefaultAzureCredential(),
+            cred,
             subscription_id=SUB_ID,
             resource_group_name=RG_NAME,
             workspace_name=WS_NAME,
@@ -92,7 +95,7 @@ def main(mytimer: func.TimerRequest) -> None:          # Azure Functions entry�
         batch_df.to_parquet(local_parquet, index=False)
 
         # 3️⃣ Upload to blob storage ------------------------------------
-        blob_service = BlobServiceClient(account_url=f"https://{BLOB_NAME}.blob.core.windows.net", credential=BLOB_KEY)
+        blob_service = BlobServiceClient(account_url=f"https://{BLOB_NAME}.blob.core.windows.net", credential=cred)
         container = blob_service.get_container_client(BLOB_CONTAINER)
         blob_path = f"{BLOB_PREFIX}/{file_name}"
 
