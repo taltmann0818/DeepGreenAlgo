@@ -9,7 +9,7 @@ from azure.identity import ManagedIdentityCredential
 from azure.ai.ml import MLClient
 from azure.storage.blob import BlobServiceClient, ContentSettings
 
-from Models.Tempus_v3.datamodule import DataModule
+from Models.Tempus_tft.datamodule import DataModule
 
 
 # -----------------
@@ -24,6 +24,10 @@ BLOB_NAME       = os.environ["BLOB_NAME"]
 BLOB_KEY        = os.environ["BLOB_KEY"]
 BLOB_CONTAINER  = os.environ.get("BLOB_CONTAINER", "batchinputs")
 BLOB_PREFIX     = "paths/tft_batch-inputs"
+
+# Settings for the DataModule
+DAYS            = os.environ.get("DATA_DAYS", 252)
+SAMPLE_SIZE  = os.environ.get("DATA_SAMPLE_SIZE", 100)
 
 
 def _parse_constants(cfg: dict) -> dict:
@@ -96,7 +100,7 @@ def main(mytimer: func.TimerRequest) -> None:          # Azure Functions entry�
         logging.info(f"Config file loaded and parsed at {cfg_path}")
 
         # 2️⃣ Build today’s feature frame -------------------------------
-        dm = DataModule(config=constants)
+        dm = DataModule(config=constants, days=DAYS, sample_size=SAMPLE_SIZE)
         batch_df: pd.DataFrame = dm.prepare_data()
         file_name = f"batch_{t_start.date()}.parquet"
         local_parquet = model_tmp / file_name

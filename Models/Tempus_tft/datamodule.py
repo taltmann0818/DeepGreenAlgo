@@ -39,7 +39,7 @@ class DataModule:
 
         # Use config values with fallback to parameters
         self.batch_size = batch_size or config.get("BATCH_SIZE", 256)
-        self.sample_size = config.get("SAMPLE_SIZE", sample_size)
+        self.sample_size = sample_size
         self.max_prediction_length = max_prediction_length or config.get("DECODER_LEN", 3)
         self.max_encoder_length = max_encoder_length or config.get("ENCODER_LEN", 30)
         self.days = days
