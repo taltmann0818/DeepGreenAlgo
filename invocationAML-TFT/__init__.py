@@ -76,6 +76,15 @@ def main(mytimer: func.TimerRequest) -> None:          # Azure Functions entry�
         ml_client.models.download(name=model.name,
                                   version=model.version,
                                   download_path=model_tmp)
+        
+        logging.info("═ Contents of %s", model_tmp)
+        for root, dirs, files in os.walk(model_tmp):
+            rel_root = Path(root).relative_to(model_tmp)
+            indent   = "│   " * len(rel_root.parts)
+            for d in dirs:
+                logging.info("%s├── %s/", indent, d)
+            for f in files:
+                logging.info("%s└── %s", indent, f)
 
         cfg_path = model_tmp / "onnx_bundle/config.yaml"
         if not cfg_path.exists():
