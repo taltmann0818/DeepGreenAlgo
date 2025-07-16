@@ -46,6 +46,16 @@ def _parse_constants(cfg: dict) -> dict:
         "SAMPLE_SIZE":       1000,
     }
 
+def _get_latest_model(ml_client, model_name: str):
+    """Return the latest‑version Model asset for the given name."""
+    models = list(ml_client.models.list(name=model_name))
+    if not models:
+        raise RuntimeError(f"No model called '{model_name}' is registered.")
+    
+    for m in models:
+        if m.tags.get("status", "").lower() == "latest":
+            return ml_client.models.get(name=model_name, version=m.version)
+
 
 def main(mytimer: func.TimerRequest) -> None:          # Azure Functions entry‑point
     t_start = datetime.now(ZoneInfo("America/New_York"))
@@ -61,7 +71,7 @@ def main(mytimer: func.TimerRequest) -> None:          # Azure Functions entry�
         )
 
         model_tmp = Path(tempfile.mkdtemp())
-        model = ml_client.models.get(MODEL_NAME)       # latest version
+        model = _get_latest_model(ml_client, MODEL_NAME)       # latest version
         ml_client.models.download(name=model.name,
                                   version=model.version,
                                   download_path=model_tmp)
