@@ -18,6 +18,7 @@ def patch_polygon_client(max_pool_size: int = 10) -> None:
         num_pools: int = 10,
         retries: int = 3,
         base: str = "https://api.polygon.io",
+        pagination: bool = True,
         verbose: bool = False,
         trace: bool = False,
         custom_json=None,
@@ -57,6 +58,7 @@ def patch_polygon_client(max_pool_size: int = 10) -> None:
 
         if verbose:
             logger.setLevel(logging.DEBUG)
+        self.pagination = pagination
         self.trace = trace
         if custom_json:
             self.json = custom_json

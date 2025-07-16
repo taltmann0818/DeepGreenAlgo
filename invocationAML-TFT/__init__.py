@@ -93,6 +93,7 @@ def main(mytimer: func.TimerRequest) -> None:          # Azure Functions entry�
             cfg_yaml = yaml.safe_load(fh)
 
         constants = _parse_constants(cfg_yaml)
+        logging.info(f"Config file loaded and parsed at {cfg_path}")
 
         # 2️⃣ Build today’s feature frame -------------------------------
         dm = DataModule(config=constants)
