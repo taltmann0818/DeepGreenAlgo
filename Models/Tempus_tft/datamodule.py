@@ -35,13 +35,13 @@ class DataModule:
         cache_dir: str = "data_cache",
         sample_size: int = 100,
     ):
-        self.config = config
+        self.config = config or {}
 
         # Use config values with fallback to parameters
-        self.batch_size = batch_size or config.get("BATCH_SIZE", 256)
+        self.batch_size = batch_size or self.config.get("BATCH_SIZE", 256)
         self.sample_size = sample_size
-        self.max_prediction_length = max_prediction_length or config.get("DECODER_LEN", 3)
-        self.max_encoder_length = max_encoder_length or config.get("ENCODER_LEN", 30)
+        self.max_prediction_length = max_prediction_length or self.config.get("DECODER_LEN", 3)
+        self.max_encoder_length = max_encoder_length or self.config.get("ENCODER_LEN", 30)
         self.days = days
         self.prediction_window = prediction_window
         self.num_workers = num_workers or max(1, os.cpu_count() // 2)
@@ -52,13 +52,18 @@ class DataModule:
         if self.use_cache:
             self.cache_dir.mkdir(exist_ok=True)
 
-        # Get feature columns from config
-        self.static_categoricals = config.get("STATIC_CATS", [])
-        self.time_varying_known_reals = config.get("TV_KNOWN_REAL", [])
-        self.time_varying_unknown_reals = config.get("TV_UNKNOWN_REAL", [])
+        # Get feature columns from config with fallback to expected indicators
+        self.static_categoricals = self.config.get("STATIC_CATS", ['sic_sector'])
+        self.time_varying_known_reals = self.config.get("TV_KNOWN_REAL", ['day_of_week'])
+        self.time_varying_unknown_reals = self.config.get("TV_UNKNOWN_REAL", [
+            'obv', 'ema_fast5_slow10', 'dollar_vol_z', 'sma_5_close', 'sent_mean_T0', 'atr_5', 
+            'log_ret_3', 'williams_r_7', 'sent_sum_3d', 'adx_7', 'mfi_5', 'rsi_3', 'rsi_7', 
+            'sent_vol_T0', 'log_ret_1', 'bb_width_10', 'stoch_d_5', 'log_ret_2', 'neg_ratio_T0', 
+            'stoch_k_5', 'sent_count_T0', 'buzz_score_T0', 'pos_ratio_T0', 'real_vol_5', 'macd_fast5_slow13'
+        ])
 
         # Model path from config
-        self.model_path = config.get("ONNX_MODEL_PATH", "")
+        self.model_path = self.config.get("ONNX_MODEL_PATH", "")
 
         # Additional columns needed for processing (target and identifier)
         self.indicator_list = ['Close'] + self.static_categoricals + self.time_varying_known_reals + self.time_varying_unknown_reals
@@ -79,13 +84,14 @@ class DataModule:
 
         else:
             # Use TickerData to process the data
-            processed_data = TickerData(
+            ticker_data = TickerData(
                 indicator_list=self.indicator_list,
                 days=self.days,
                 prediction_window=self.prediction_window,
                 prediction_mode=True,
                 sample_size=self.sample_size
-            ).process_all()
+            )
+            processed_data, _ = ticker_data.process_all()
 
         # Handle MultiIndex properly
         if isinstance(processed_data.index, pd.MultiIndex):

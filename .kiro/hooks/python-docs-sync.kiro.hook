@@ -1,0 +1,21 @@
+{
+  "enabled": true,
+  "name": "Python Documentation Sync",
+  "description": "Monitors all Python source files in the repository and triggers documentation updates in README.md when changes are detected",
+  "version": "1",
+  "when": {
+    "type": "fileEdited",
+    "patterns": [
+      "*.py",
+      "Components/**/*.py",
+      "Models/**/*.py",
+      "invocationAML-TFT/**/*.py",
+      "requirements.txt",
+      "host.json"
+    ]
+  },
+  "then": {
+    "type": "askAgent",
+    "prompt": "Python source files have been modified in this financial trading system. Please review the changes and update the documentation in README.md to reflect any new functionality, API changes, configuration updates, or architectural modifications. Focus on keeping the setup instructions, component descriptions, and usage examples current with the codebase changes."
+  }
+}
