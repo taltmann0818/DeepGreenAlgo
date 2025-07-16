@@ -5,7 +5,7 @@ from zoneinfo import ZoneInfo
 
 import azure.functions as func
 import pandas as pd
-from azure.identity import DefaultAzureCredential
+from azure.identity import ManagedIdentityCredential
 from azure.ai.ml import MLClient
 from azure.storage.blob import BlobServiceClient, ContentSettings
 
@@ -63,9 +63,7 @@ def main(mytimer: func.TimerRequest) -> None:          # Azure Functions entry�
 
     try:
         # 1️⃣ Connect to Azure ML & download model artifacts -------------
-        cred = DefaultAzureCredential(
-            managed_identity_client_id=os.environ.get("AZURE_CLIENT_ID")  # None for system‑MI
-        )
+        cred = ManagedIdentityCredential()
         ml_client = MLClient(
             cred,
             subscription_id=SUB_ID,
