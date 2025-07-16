@@ -86,7 +86,7 @@ def main(mytimer: func.TimerRequest) -> None:          # Azure Functions entry�
             for f in files:
                 logging.info("%s└── %s", indent, f)
 
-        cfg_path = model_tmp / f"{TFT_MODEL_NAME}/onnx_bundle/config.yaml"
+        cfg_path = model_tmp / f"{MODEL_NAME}/onnx_bundle/config.yaml"
         if not cfg_path.exists():
             raise FileNotFoundError(f"{cfg_path} missing in model artefacts.")
         with open(cfg_path, "r", encoding="utf-8") as fh:
