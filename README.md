@@ -145,6 +145,7 @@ The project includes a Dockerfile for easy containerization and deployment:
       - Volume indicators: OBV, MFI, CMF, Dollar Volume Z-Score
       - Pattern recognition: Engulfing patterns, trend analysis
       - Custom indicators: Realized volatility, Keltner channels, momentum signals
+      - Enhanced data indexing: Improved multi-column indicator processing with robust index mapping
     - **sector_analysis.py**: Sector classification and relative performance indicators
     - **calendar_earnings.py**: Earnings calendar and corporate event data
     - **market_news.py**: News sentiment analysis and market impact scoring
