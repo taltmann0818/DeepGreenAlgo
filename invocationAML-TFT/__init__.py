@@ -24,7 +24,7 @@ BATCH_ENDPOINT  = os.environ.get("TFT_BATCH_ENDPOINT", "tft-batch-endpoint")
 BLOB_NAME       = os.environ["BLOB_NAME"]
 BLOB_KEY        = os.environ["BLOB_KEY"]
 BLOB_CONTAINER  = os.environ.get("BLOB_CONTAINER", "batchinputs")
-BLOB_PREFIX     = "tft_batch-inputs"
+BLOB_PREFIX     = "tft-batch-inputs"
 
 # Settings for the DataModule
 DAYS            = int(os.environ.get("DATA_DAYS", 252))
@@ -125,11 +125,13 @@ def main(mytimer: func.TimerRequest) -> None:          # Azure Functions entryâ€
         job_info = ml_client.batch_endpoints.invoke(
             endpoint_name=BATCH_ENDPOINT,
             job_name=f"batch_{t_start.date()}",
-            input_data=Input(
-                type="uri_folder",
-                path=f"azureml://datastores/workspaceblobstore/paths/{blob_path}",
-                description="Batch input data",
-            ),
+            inputs={
+                "input_data": Input(
+                    type="uri_folder",
+                    path=f"azureml://datastores/workspaceblobstore/paths/{blob_path}",
+                    description="Batch input data",
+                )
+            },
         )
         logging.info("Batch job submitted â†’ %s", job_info["name"])
 
