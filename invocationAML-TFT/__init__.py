@@ -7,6 +7,7 @@ import azure.functions as func
 import pandas as pd
 from azure.identity import ManagedIdentityCredential
 from azure.ai.ml import MLClient
+from azure.ai.ml.entities._inputs_outputs import Input
 from azure.storage.blob import BlobServiceClient, ContentSettings
 
 from Models.Tempus_tft.datamodule import DataModule
@@ -23,7 +24,7 @@ BATCH_ENDPOINT  = os.environ.get("TFT_BATCH_ENDPOINT", "tft-batch-endpoint")
 BLOB_NAME       = os.environ["BLOB_NAME"]
 BLOB_KEY        = os.environ["BLOB_KEY"]
 BLOB_CONTAINER  = os.environ.get("BLOB_CONTAINER", "batchinputs")
-BLOB_PREFIX     = "paths/tft_batch-inputs"
+BLOB_PREFIX     = "tft_batch-inputs"
 
 # Settings for the DataModule
 DAYS            = int(os.environ.get("DATA_DAYS", 252))
@@ -121,13 +122,14 @@ def main(mytimer: func.TimerRequest) -> None:          # Azure Functions entry�
         logging.info("Parquet uploaded to blob: %s", blob_path)
 
         # 4️⃣ Kick off the batch endpoint -------------------------------
-        input_uri = (
-            f"azureml://datastores/workspaceblobstore/paths/{blob_path}"
-        )
-
         job_info = ml_client.batch_endpoints.invoke(
             endpoint_name=BATCH_ENDPOINT,
-            inputs={"input1": input_uri},
+            job_name=f"batch_{t_start.date()}",
+            input_data=Input(
+                type="uri_folder",
+                path=f"azureml://datastores/workspaceblobstore/paths/{blob_path}",
+                description="Batch input data",
+            ),
         )
         logging.info("Batch job submitted → %s", job_info["name"])
 
