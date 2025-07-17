@@ -133,7 +133,7 @@ def main(mytimer: func.TimerRequest) -> None:          # Azure Functions entryâ€
                 )
             },
         )
-        logging.info("Batch job submitted â†’ %s", job_info["name"])
+        logging.info("Batch job submitted")
 
     except Exception as exc:
         logging.exception("Daily batch failed: %s", exc)
