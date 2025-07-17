@@ -110,7 +110,8 @@ def main(mytimer: func.TimerRequest) -> None:          # Azure Functions entryâ€
         # 3ï¸âƒ£ Upload to blob storage ------------------------------------
         blob_service = BlobServiceClient(account_url=f"https://{BLOB_NAME}.blob.core.windows.net", credential=BLOB_KEY)
         container = blob_service.get_container_client(BLOB_CONTAINER)
-        blob_path = f"{BLOB_PREFIX}/{file_name}"
+        folder_name = f"batch_{t_start.date()}"
+        blob_path = f"{BLOB_PREFIX}/{folder_name}/{file_name}"
 
         with open(local_parquet, "rb") as fh:
             container.upload_blob(
@@ -128,7 +129,7 @@ def main(mytimer: func.TimerRequest) -> None:          # Azure Functions entryâ€
             inputs={
                 "input_data": Input(
                     type="uri_folder",
-                    path=f"azureml://datastores/workspaceblobstore/paths/{blob_path}",
+                    path=f"azureml://datastores/workspaceblobstore/paths/{BLOB_PREFIX}/{folder_name}",
                     description="Batch input data",
                 )
             },
