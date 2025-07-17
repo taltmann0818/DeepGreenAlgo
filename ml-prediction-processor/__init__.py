@@ -11,7 +11,7 @@ logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
 
 
-def main(eventGridEvent: func.EventGridEvent) -> func.HttpResponse:
+def main(eventGridEvent: func.EventGridEvent):
     """
     Main entry point for EventGrid-triggered ML Prediction Trading Function
     
