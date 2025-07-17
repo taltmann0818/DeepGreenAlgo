@@ -107,7 +107,7 @@ def main(mytimer: func.TimerRequest) -> None:          # Azure Functions entry�
         batch_df.to_parquet(local_parquet, index=False)
 
         # 3️⃣ Upload to blob storage ------------------------------------
-        blob_service = BlobServiceClient(account_url=f"https://{BLOB_NAME}.blob.core.windows.net", credential=cred)
+        blob_service = BlobServiceClient(account_url=f"https://{BLOB_NAME}.blob.core.windows.net", credential=BLOB_KEY)
         container = blob_service.get_container_client(BLOB_CONTAINER)
         blob_path = f"{BLOB_PREFIX}/{file_name}"
 
