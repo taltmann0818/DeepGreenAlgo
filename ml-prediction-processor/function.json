@@ -1,0 +1,13 @@
+{
+  "scriptFile": "__init__.py",
+  "entryPoint": "main",
+  "bindings": [
+    {
+      "type": "eventGridTrigger",
+      "name": "eventGridEvent",
+      "direction": "in",
+      "source": "EventGrid",
+      "eventTypeFilter": ["Microsoft.MachineLearningServices.RunCompleted"]
+    }
+  ]
+}
