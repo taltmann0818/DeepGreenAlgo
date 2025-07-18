@@ -1,30 +1,81 @@
-name: Deploy Python project to Azure Function App
+name: Deploy DeepGreenAlgo Function App
 
 on:
-  [push]
+  push:
+    branches: [ main, develop ]
+  pull_request:
+    branches: [ main ]
 
 # CONFIGURATION
 # For help, go to https://github.com/Azure/Actions
 #
-# 1. Set up the following secrets in your repository:
+# Required secrets in repository:
 #   AZURE_FUNCTIONAPP_PUBLISH_PROFILE
-#
-# 2. Change these variables for your configuration:
+#   AZUREAPPSERVICE_CLIENTID_*
+#   AZUREAPPSERVICE_TENANTID_*
+#   AZUREAPPSERVICE_SUBSCRIPTIONID_*
 env:
-  AZURE_FUNCTIONAPP_NAME: 'DeepGreenAlgo'   # set this to your function app name on Azure
-  AZURE_FUNCTIONAPP_PACKAGE_PATH: '.'       # set this to the path to your function app project, defaults to the repository root
-  PYTHON_VERSION: '3.11'                     # set this to the python version to use (e.g. '3.6', '3.7', '3.8')
+  AZURE_FUNCTIONAPP_NAME: 'DeepGreenAlgo'   # Azure Function App name
+  AZURE_FUNCTIONAPP_PACKAGE_PATH: '.'       # Path to function app project
+  PYTHON_VERSION: '3.11'                    # Python version
 
 jobs:
-  build-and-deploy:
+  test:
     runs-on: ubuntu-latest
+    steps:
+    - name: 'Checkout GitHub Action'
+      uses: actions/checkout@v4
+
+    - name: Setup Python ${{ env.PYTHON_VERSION }} Environment
+      uses: actions/setup-python@v4
+      with:
+        python-version: ${{ env.PYTHON_VERSION }}
+
+    - name: 'Install Dependencies'
+      shell: bash
+      run: |
+        python -m pip install --upgrade pip
+        pip install -r requirements.txt
+        pip install pytest pytest-cov
+
+    - name: 'Validate Function Configuration'
+      shell: bash
+      run: |
+        echo "Running comprehensive deployment validation..."
+        python validate_deployment.py
+
+    - name: 'Run Unit Tests'
+      shell: bash
+      run: |
+        echo "Running unit tests..."
+        
+        # Run tests for ML prediction processor if test files exist
+        if [ -d "ml-prediction-processor" ] && ls ml-prediction-processor/test_*.py 1> /dev/null 2>&1; then
+          echo "Running ML prediction processor tests..."
+          python -m pytest ml-prediction-processor/test_*.py -v --tb=short
+        else
+          echo "No ML prediction processor tests found, skipping..."
+        fi
+        
+        # Run any other tests in the project
+        if ls test_*.py 1> /dev/null 2>&1; then
+          echo "Running project tests..."
+          python -m pytest test_*.py -v --tb=short
+        else
+          echo "No project tests found, skipping..."
+        fi
+
+  build-and-deploy:
+    needs: test
+    runs-on: ubuntu-latest
+    if: github.ref == 'refs/heads/main' || github.ref == 'refs/heads/develop'
     permissions:
       id-token: write #This is required for requesting the JWT
       contents: read #This is required for actions/checkout
 
     steps:
     - name: 'Checkout GitHub Action'
-      uses: actions/checkout@v3
+      uses: actions/checkout@v4
 
     - name: Setup Python ${{ env.PYTHON_VERSION }} Environment
       uses: actions/setup-python@v4
@@ -39,6 +90,24 @@ jobs:
         pip install -r requirements.txt --target=".python_packages/lib/site-packages"
         popd
 
+    - name: 'Prepare Function Package'
+      shell: bash
+      run: |
+        echo "Preparing function package..."
+        
+        # Ensure all required files are present
+        echo "Checking function structure..."
+        ls -la invocationAML-TFT/
+        ls -la ml-prediction-processor/
+        
+        # Validate function.json files
+        echo "Validating function configurations..."
+        python -c "import json; json.load(open('invocationAML-TFT/function.json'))"
+        python -c "import json; json.load(open('ml-prediction-processor/function.json'))"
+        python -c "import json; json.load(open('host.json'))"
+        
+        echo "Function package prepared successfully"
+
     - name: Login to Azure
       uses: azure/login@v2
       with:
@@ -46,7 +115,7 @@ jobs:
         tenant-id: ${{ secrets.AZUREAPPSERVICE_TENANTID_0C266AEC3A65410099625F6011622379 }}
         subscription-id: ${{ secrets.AZUREAPPSERVICE_SUBSCRIPTIONID_3DB04BB5DF964F6ABF207BAEC84BB889 }}
 
-    - name: 'Run Azure Functions Action'
+    - name: 'Deploy to Azure Functions'
       uses: Azure/functions-action@v1
       id: fa
       with:
@@ -54,5 +123,36 @@ jobs:
         package: ${{ env.AZURE_FUNCTIONAPP_PACKAGE_PATH }}
         publish-profile: ${{ secrets.AZURE_FUNCTIONAPP_PUBLISH_PROFILE }}
         remote-build: 'true'
+
+    - name: 'Post-Deployment Validation'
+      shell: bash
+      run: |
+        echo "Performing post-deployment validation..."
+        
+        # Wait for deployment to complete
+        sleep 30
+        
+        # Check function app health (requires Azure CLI)
+        echo "Checking function app health..."
+        az functionapp show --name ${{ env.AZURE_FUNCTIONAPP_NAME }} --resource-group DeepGreenAlgo-RG --query "state" -o tsv || echo "Could not verify function app state"
+        
+        # List deployed functions
+        echo "Listing deployed functions..."
+        az functionapp function list --name ${{ env.AZURE_FUNCTIONAPP_NAME }} --resource-group DeepGreenAlgo-RG --query "[].name" -o tsv || echo "Could not list functions"
+        
+        echo "Deployment validation completed"
+
+    - name: 'Create Deployment Summary'
+      shell: bash
+      run: |
+        echo "## Deployment Summary" >> $GITHUB_STEP_SUMMARY
+        echo "- **Function App**: ${{ env.AZURE_FUNCTIONAPP_NAME }}" >> $GITHUB_STEP_SUMMARY
+        echo "- **Python Version**: ${{ env.PYTHON_VERSION }}" >> $GITHUB_STEP_SUMMARY
+        echo "- **Branch**: ${{ github.ref_name }}" >> $GITHUB_STEP_SUMMARY
+        echo "- **Commit**: ${{ github.sha }}" >> $GITHUB_STEP_SUMMARY
+        echo "- **Deployed Functions**:" >> $GITHUB_STEP_SUMMARY
+        echo "  - invocationAML-TFT (Timer Trigger)" >> $GITHUB_STEP_SUMMARY
+        echo "  - ml-prediction-processor (EventGrid Trigger)" >> $GITHUB_STEP_SUMMARY
+        echo "- **Deployment Time**: $(date -u)" >> $GITHUB_STEP_SUMMARY
 
 # For more samples to get started with GitHub Action workflows to deploy to Azure, refer to https://github.com/Azure/actions-workflow-samples

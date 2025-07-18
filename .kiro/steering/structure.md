@@ -7,10 +7,23 @@
 - `.funcignore`: Files to exclude from function deployment
 - `.gitignore`: Git ignore patterns
 
-## Azure Function
-- `invocationAML-TFT/`: Main Azure Function directory
+## Azure Functions
+- `invocationAML-TFT/`: Timer-triggered function for daily ML execution
   - `__init__.py`: Function entry point and orchestration logic
   - `function.json`: Function binding configuration (timer trigger)
+
+- `ml-prediction-processor/`: EventGrid-triggered function for ML prediction processing
+  - `__init__.py`: Main function entry point with comprehensive error handling
+  - `function.json`: EventGrid trigger configuration for ML completion events
+  - `blob_storage_manager.py`: Azure Blob Storage operations for prediction files
+  - `prediction_processor.py`: Orchestrates ML predictions through alpha pipeline
+  - `trade_logger.py`: Comprehensive trade and audit logging to Azure SQL
+  - `structured_logger.py`: Structured logging with correlation IDs and business metrics
+  - `monitoring_alerts.py`: Error categorization and alerting system
+  - `health_check.py`: Function health monitoring and diagnostics
+  - `requirements.txt`: Additional dependencies for ML prediction processing
+  - `ENVIRONMENT_VARIABLES.md`: Comprehensive environment variable documentation
+  - `FUNCTION_CONFIGURATION.md`: Function configuration and deployment guide
 
 ## Core Components (`Components/`)
 Modular architecture with separation of concerns:
@@ -45,11 +58,22 @@ Specialized data fetching and processing modules:
 - Orchestration through main `TickerData` class
 
 ### Data Flow
+
+#### Timer-Triggered Daily Flow
 1. **Data Fetching**: `DataModules/` classes fetch raw data from APIs
 2. **Processing**: Technical indicators and features added via specialized modules
-3. **Signal Generation**: `alpha_pipeline.py` creates risk-adjusted alpha signals
-4. **Portfolio Construction**: `porfolio_manager.py` optimizes positions
-5. **Execution**: Trades executed via Alpaca API
+3. **ML Model Execution**: TFT model generates predictions via Azure ML batch endpoint
+4. **Blob Storage**: Predictions stored in Azure Blob Storage
+
+#### EventGrid-Triggered Processing Flow
+1. **Event Reception**: EventGrid triggers on ML batch completion
+2. **Prediction Download**: Blob storage manager retrieves prediction files
+3. **Alpha Processing**: Predictions processed through existing alpha pipeline
+4. **Signal Generation**: `alpha_pipeline.py` creates risk-adjusted alpha signals
+5. **Portfolio Construction**: `porfolio_manager.py` optimizes positions
+6. **Trade Execution**: Trades executed via Alpaca API
+7. **Audit Logging**: Comprehensive logging to Azure SQL Database
+8. **Cleanup**: Temporary files removed from blob storage
 
 ### Configuration Management
 - Environment variables for API keys and secrets

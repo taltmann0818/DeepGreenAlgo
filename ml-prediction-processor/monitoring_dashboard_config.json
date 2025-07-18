@@ -1,0 +1,319 @@
+{
+  "dashboard_name": "ML Prediction Trading Function Monitoring",
+  "description": "Comprehensive monitoring dashboard for the ML prediction trading function",
+  "version": "1.0.0",
+  "refresh_interval_seconds": 30,
+  "alert_thresholds": {
+    "error_rate_percent": {
+      "warning": 5.0,
+      "critical": 10.0,
+      "window_minutes": 5
+    },
+    "execution_time_seconds": {
+      "warning": 180.0,
+      "critical": 300.0,
+      "window_minutes": 1
+    },
+    "trades_executed_per_hour": {
+      "warning_min": 1,
+      "critical_min": 0,
+      "window_minutes": 60
+    },
+    "trade_success_rate_percent": {
+      "warning_min": 90.0,
+      "critical_min": 80.0,
+      "window_minutes": 60
+    },
+    "external_api_failures": {
+      "warning": 3,
+      "critical": 5,
+      "window_minutes": 10
+    }
+  },
+  "metrics": {
+    "business_metrics": [
+      {
+        "name": "function_executions_started",
+        "type": "counter",
+        "description": "Total number of function executions started",
+        "unit": "count",
+        "aggregation": "sum"
+      },
+      {
+        "name": "function_executions_completed",
+        "type": "counter",
+        "description": "Total number of function executions completed",
+        "unit": "count",
+        "aggregation": "sum",
+        "dimensions": ["status", "execution_time_bucket"]
+      },
+      {
+        "name": "function_executions_failed",
+        "type": "counter",
+        "description": "Total number of function execution failures",
+        "unit": "count",
+        "aggregation": "sum",
+        "dimensions": ["error_type", "execution_time_bucket"]
+      },
+      {
+        "name": "predictions_processed_total",
+        "type": "counter",
+        "description": "Total number of ML predictions processed",
+        "unit": "count",
+        "aggregation": "sum"
+      },
+      {
+        "name": "prediction_processing_duration_seconds",
+        "type": "gauge",
+        "description": "Time taken to process ML predictions",
+        "unit": "seconds",
+        "aggregation": "average"
+      },
+      {
+        "name": "trades_executed_total",
+        "type": "counter",
+        "description": "Total number of trades executed",
+        "unit": "count",
+        "aggregation": "sum"
+      },
+      {
+        "name": "trade_value_total_usd",
+        "type": "gauge",
+        "description": "Total value of trades executed",
+        "unit": "USD",
+        "aggregation": "sum"
+      },
+      {
+        "name": "trade_success_rate_percent",
+        "type": "gauge",
+        "description": "Percentage of successful trades",
+        "unit": "percent",
+        "aggregation": "average"
+      },
+      {
+        "name": "alpha_signals_generated_total",
+        "type": "counter",
+        "description": "Total number of alpha signals generated",
+        "unit": "count",
+        "aggregation": "sum"
+      },
+      {
+        "name": "alpha_quality_score",
+        "type": "gauge",
+        "description": "Quality score of generated alpha signals",
+        "unit": "score",
+        "aggregation": "average"
+      },
+      {
+        "name": "alpha_generation_duration_seconds",
+        "type": "gauge",
+        "description": "Time taken to generate alpha signals",
+        "unit": "seconds",
+        "aggregation": "average"
+      }
+    ],
+    "system_metrics": [
+      {
+        "name": "memory_usage_mb",
+        "type": "gauge",
+        "description": "Memory usage during function execution",
+        "unit": "MB",
+        "aggregation": "average"
+      },
+      {
+        "name": "cpu_usage_percent",
+        "type": "gauge",
+        "description": "CPU usage during function execution",
+        "unit": "percent",
+        "aggregation": "average"
+      },
+      {
+        "name": "external_api_response_time_ms",
+        "type": "gauge",
+        "description": "Response time for external API calls",
+        "unit": "milliseconds",
+        "aggregation": "average",
+        "dimensions": ["api_name"]
+      },
+      {
+        "name": "external_api_failures",
+        "type": "counter",
+        "description": "Number of external API call failures",
+        "unit": "count",
+        "aggregation": "sum",
+        "dimensions": ["api_name", "error_type"]
+      }
+    ]
+  },
+  "dashboard_panels": [
+    {
+      "title": "Function Execution Overview",
+      "type": "stat",
+      "metrics": [
+        "function_executions_started",
+        "function_executions_completed",
+        "function_executions_failed"
+      ],
+      "time_range": "1h"
+    },
+    {
+      "title": "Execution Time Distribution",
+      "type": "histogram",
+      "metrics": ["function_executions_completed"],
+      "dimensions": ["execution_time_bucket"],
+      "time_range": "24h"
+    },
+    {
+      "title": "Error Rate Trend",
+      "type": "line_chart",
+      "metrics": ["function_executions_failed"],
+      "dimensions": ["error_type"],
+      "time_range": "24h"
+    },
+    {
+      "title": "Trading Performance",
+      "type": "stat",
+      "metrics": [
+        "trades_executed_total",
+        "trade_value_total_usd",
+        "trade_success_rate_percent"
+      ],
+      "time_range": "1h"
+    },
+    {
+      "title": "ML Processing Metrics",
+      "type": "stat",
+      "metrics": [
+        "predictions_processed_total",
+        "prediction_processing_duration_seconds",
+        "alpha_signals_generated_total",
+        "alpha_quality_score"
+      ],
+      "time_range": "1h"
+    },
+    {
+      "title": "System Health",
+      "type": "status",
+      "health_checks": [
+        "environment",
+        "external_apis",
+        "database",
+        "storage",
+        "error_rates",
+        "performance"
+      ]
+    },
+    {
+      "title": "External API Performance",
+      "type": "line_chart",
+      "metrics": [
+        "external_api_response_time_ms",
+        "external_api_failures"
+      ],
+      "dimensions": ["api_name"],
+      "time_range": "4h"
+    },
+    {
+      "title": "Active Alerts",
+      "type": "table",
+      "data_source": "active_alerts",
+      "columns": [
+        "alert_type",
+        "severity",
+        "title",
+        "timestamp",
+        "correlation_id"
+      ]
+    }
+  ],
+  "alert_rules": [
+    {
+      "name": "High Error Rate",
+      "condition": "error_rate_percent > 10",
+      "severity": "critical",
+      "notification_channels": ["email", "slack"],
+      "description": "Function error rate exceeded 10% in the last 5 minutes"
+    },
+    {
+      "name": "Long Execution Time",
+      "condition": "execution_time_seconds > 300",
+      "severity": "warning",
+      "notification_channels": ["slack"],
+      "description": "Function execution time exceeded 5 minutes"
+    },
+    {
+      "name": "No Trades Executed",
+      "condition": "trades_executed_total == 0 for 60 minutes",
+      "severity": "warning",
+      "notification_channels": ["email"],
+      "description": "No trades have been executed in the last hour"
+    },
+    {
+      "name": "Low Trade Success Rate",
+      "condition": "trade_success_rate_percent < 80",
+      "severity": "critical",
+      "notification_channels": ["email", "slack", "pagerduty"],
+      "description": "Trade success rate dropped below 80%"
+    },
+    {
+      "name": "External API Failures",
+      "condition": "external_api_failures > 5 in 10 minutes",
+      "severity": "warning",
+      "notification_channels": ["slack"],
+      "description": "Multiple external API failures detected"
+    },
+    {
+      "name": "Health Check Failure",
+      "condition": "health_check_status == 'unhealthy'",
+      "severity": "critical",
+      "notification_channels": ["email", "slack", "pagerduty"],
+      "description": "System health check failed"
+    }
+  ],
+  "notification_channels": {
+    "email": {
+      "type": "email",
+      "recipients": ["devops@company.com", "trading-team@company.com"],
+      "subject_template": "[ALERT] ML Trading Function: {alert_title}",
+      "body_template": "Alert: {alert_title}\nSeverity: {severity}\nDescription: {description}\nCorrelation ID: {correlation_id}\nTimestamp: {timestamp}"
+    },
+    "slack": {
+      "type": "slack",
+      "webhook_url": "${SLACK_WEBHOOK_URL}",
+      "channel": "#trading-alerts",
+      "username": "ML Trading Monitor",
+      "message_template": ":warning: *{alert_title}* ({severity})\n{description}\nCorrelation ID: `{correlation_id}`"
+    },
+    "pagerduty": {
+      "type": "pagerduty",
+      "integration_key": "${PAGERDUTY_INTEGRATION_KEY}",
+      "service_name": "ML Trading Function"
+    }
+  },
+  "retention_policies": {
+    "metrics": {
+      "high_frequency": {
+        "resolution": "1m",
+        "retention": "7d"
+      },
+      "medium_frequency": {
+        "resolution": "5m",
+        "retention": "30d"
+      },
+      "low_frequency": {
+        "resolution": "1h",
+        "retention": "1y"
+      }
+    },
+    "logs": {
+      "debug": "1d",
+      "info": "30d",
+      "warning": "90d",
+      "error": "1y"
+    },
+    "alerts": {
+      "active": "indefinite",
+      "resolved": "90d"
+    }
+  }
+}
