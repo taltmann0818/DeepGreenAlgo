@@ -6,7 +6,9 @@
     {
       "type": "eventGridTrigger",
       "name": "eventGridEvent",
-      "direction": "in"
+      "direction": "in",
+      "source": "EventGrid",
+      "eventTypeFilter": ["Microsoft.MachineLearningServices.RunCompleted"]
     }
   ]
 }

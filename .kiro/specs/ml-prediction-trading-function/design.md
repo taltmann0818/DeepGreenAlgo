@@ -194,7 +194,7 @@ REQUIRED_ENV_VARS = {
     'POLYGON_API_KEY': 'Market data access',
     'ALPACA_API_KEY': 'Trading API access',
     'ALPACA_API_SECRET': 'Trading API secret',
-    'ML_STORAGE_CONTAINER': 'ML output container name',
+    'BLOB_CONTAINER': 'ML output container name',
     'FUNCTION_TIMEOUT_MINUTES': 'Maximum execution time'
 }
 ```

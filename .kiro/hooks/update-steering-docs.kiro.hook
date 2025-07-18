@@ -1,0 +1,21 @@
+{
+  "enabled": true,
+  "name": "Update Agent Steering Documents",
+  "description": "Automatically updates the agent steering documents (tech.md, structure.md, product.md) whenever Kiro makes changes to any files in the codebase to ensure documentation stays current with code changes",
+  "version": "1",
+  "when": {
+    "type": "fileEdited",
+    "patterns": [
+      "**/*.py",
+      "**/*.json",
+      "**/*.md",
+      "**/*.txt",
+      "**/*.yml",
+      "**/*.yaml"
+    ]
+  },
+  "then": {
+    "type": "askAgent",
+    "prompt": "Kiro has made changes to files in the codebase. Please review the recent changes and update the agent steering documents (tech.md, structure.md, and product.md) to reflect any modifications to the technology stack, project structure, or product functionality. Focus on keeping the documentation accurate and current with the actual implementation."
+  }
+}
