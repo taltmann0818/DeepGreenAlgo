@@ -90,10 +90,16 @@ This function provides a production-ready, event-driven trading system with ente
    ```
 3. **Run Tests** (recommended before development):
    ```bash
-   # Test ML Prediction Trading Function
+   # Run comprehensive test suite for ML Prediction Trading Function
    cd ml-prediction-processor
-   python3 run_tests.py
-   python3 test_blob_storage_simple.py
+   python3 test_all.py
+   
+   # Or run individual test categories
+   python3 run_tests.py                    # EventGrid processing tests
+   python3 test_blob_storage_simple.py     # Blob storage tests
+   python3 test_monitoring_simple.py       # Monitoring tests
+   python3 test_runner_simple.py           # Test runner validation
+   python3 test_import_validation.py       # Import and dependency validation
    ```
 4. Create a `local.settings.json` file with the following content:
    ```json
@@ -142,27 +148,41 @@ This function provides a production-ready, event-driven trading system with ente
    - DEEPGREEN_SQL_ODBC (for ML Prediction Trading Function)
 3. **Pre-deployment Testing** (recommended):
    ```bash
-   # Validate ML Prediction Trading Function
+   # Run comprehensive validation of ML Prediction Trading Function
    cd ml-prediction-processor
+   python3 test_all.py
+   
+   # Quick validation for CI/CD
    python3 run_tests.py
    ```
 4. Deploy the function app using GitHub Actions (already configured in `.github/workflows/main_deepgreenalgo.yml`)
 
 #### CI/CD Integration
 
-The testing infrastructure is designed for seamless CI/CD integration:
+The testing infrastructure is designed for seamless CI/CD integration with multiple execution modes:
 
 **GitHub Actions Compatibility**:
-- Tests run without external Azure dependencies
-- Simple test runners provide quick validation
-- Comprehensive tests validate full functionality
-- Test results are clearly reported for build status
+- **Master Test Runner**: `test_all.py` provides comprehensive validation with detailed reporting
+- **Pytest Integration**: All tests are compatible with pytest for CI/CD environments
+- **Azure Functions Mocking**: Complete runtime simulation without external dependencies
+- **Automated Validation**: Function structure, syntax, and dependency checking
+- **Clear Exit Codes**: Proper success/failure reporting for build pipeline integration
 
 **Deployment Validation**:
-- Run tests before deployment to catch issues early
-- Validate environment configuration
-- Ensure all components are properly integrated
-- Test both timer-triggered and EventGrid-triggered functions
+- **Pre-deployment Testing**: `test_all.py` provides comprehensive validation before deployment
+- **Environment Validation**: Automatic checking of required configuration and dependencies
+- **Structure Integrity**: Validates all function files exist with correct syntax
+- **Integration Testing**: End-to-end pipeline testing with mocking
+- **Deployment Readiness**: Clear go/no-go decision with detailed failure analysis
+
+**CI/CD Pipeline Integration**:
+```bash
+# In GitHub Actions or other CI/CD systems
+cd ml-prediction-processor
+python3 test_all.py  # Comprehensive validation with exit codes
+# OR
+python -m pytest test_*.py -v  # Pytest integration for existing pipelines
+```
 
 ### Docker Deployment
 
@@ -228,12 +248,23 @@ The project includes a Dockerfile for easy containerization and deployment:
     - Validates data integrity before logging
   - **sql_schema.sql**: Database schema for trade execution and audit logging tables
   - **requirements.txt**: Additional dependencies for the ML prediction function
-  - **Testing Infrastructure**: Comprehensive unit tests for production reliability
+  - **Testing Infrastructure**: Comprehensive unit and integration tests for production reliability
+    - **test_all.py**: Master test runner with Azure Functions mocking, structure validation, and comprehensive reporting
     - **test_eventgrid_processing.py**: Complete EventGrid event processing tests with Azure Functions mocking
     - **test_blob_storage.py**: Comprehensive blob storage operations tests with Azure SDK mocking
+    - **test_integration_pipeline.py**: End-to-end pipeline integration tests
+    - **test_external_service_integration.py**: External service integration validation
+    - **test_monitoring_alerts.py**: Monitoring and alerting system tests
     - **run_tests.py**: Simplified EventGrid test runner for CI/CD environments
     - **test_blob_storage_simple.py**: Simplified blob storage tests without external dependencies
-    - **TEST_SUMMARY.md**: Detailed test coverage documentation and results
+    - **test_monitoring_simple.py**: Basic monitoring functionality tests
+    - **test_runner_simple.py**: Test runner validation and structure checks
+    - **test_import_validation.py**: Import and dependency validation tests
+      - Module import testing with comprehensive Azure Functions mocking
+      - Function structure validation for essential components
+      - Configuration file validation (function.json syntax and structure)
+      - Dependency availability checking for both required and optional packages
+      - Pre-deployment readiness assessment with detailed failure analysis
 - **Components**: Core functionality modules
   - **TickerData.py**: Main orchestration class with streamlined architecture
     - Coordinates data fetching through specialized DataModules
@@ -424,6 +455,64 @@ final_df = ticker_data.process_all()
 summary = ticker_data.get_data_summary()
 ```
 
+## Monitoring and Observability
+
+### Comprehensive Monitoring Infrastructure
+
+The ML Prediction Trading Function includes enterprise-grade monitoring and observability features:
+
+#### Health Check Endpoint
+- **HTTP-triggered health check** (`health_check.py`) for monitoring systems
+- **Comprehensive dependency validation**: Tests all external services and configurations
+- **Detailed health status reporting**: JSON response with component-level health status
+- **Integration ready**: Compatible with Azure Monitor, Application Insights, and third-party monitoring
+
+#### Monitoring and Alerting System
+- **Error categorization and alerting** (`monitoring_alerts.py`) with severity levels
+- **Business metrics tracking**: Predictions processed, trades executed, success rates
+- **Performance degradation detection**: Automatic detection of execution time increases
+- **Alert routing and notification management**: Configurable alert destinations
+- **Real-time metrics collection**: Continuous monitoring of system performance
+
+#### Monitoring Dashboard Configuration
+- **Pre-configured dashboard** (`monitoring_dashboard_config.json`) for Azure Monitor
+- **Alert thresholds**: Configurable warning and critical thresholds for key metrics
+- **Business metrics**: Function executions, trade success rates, API failure rates
+- **Performance metrics**: Execution times, error rates, resource utilization
+- **Automated alerting**: Integration with Azure Monitor alerts and notifications
+
+#### Key Monitoring Metrics
+
+**Function Performance**:
+- Execution success/failure rates
+- Processing time per pipeline stage
+- Memory usage and resource consumption
+- Concurrent execution tracking
+
+**Business Metrics**:
+- ML predictions processed per day
+- Trades executed successfully
+- Alpha signal quality metrics
+- Portfolio performance tracking
+
+**External Service Health**:
+- Azure Blob Storage connectivity
+- SQL Database connection status
+- Alpaca API response times
+- Polygon API rate limit monitoring
+
+**Error Tracking**:
+- Categorized error rates by type
+- Error recovery success rates
+- Fallback strategy utilization
+- Critical failure notifications
+
+#### Structured Logging
+- **JSON-formatted logs** with correlation IDs for request tracking
+- **Performance metrics logging** for each pipeline stage
+- **Business event logging** for audit and compliance
+- **Error context preservation** with full stack traces and system state
+
 ## Configuration
 
 ### Environment Variables
@@ -577,11 +666,71 @@ CREATE TABLE ExecutionAuditLog (
 - **Performance Metrics**: Tracks processing times and execution statistics
 - **Compliance Ready**: Comprehensive audit trail for regulatory requirements
 
+### EventGrid Configuration
+
+#### EventGrid Event Schema
+The ML Prediction Trading Function expects EventGrid events with the following structure:
+
+```json
+{
+  "id": "unique-event-id",
+  "eventType": "Microsoft.MachineLearningServices.RunCompleted",
+  "subject": "/subscriptions/{sub}/resourceGroups/{rg}/providers/Microsoft.MachineLearningServices/workspaces/{ws}/runs/{run-id}",
+  "eventTime": "2025-01-17T10:30:00.000Z",
+  "data": {
+    "runId": "batch-endpoint-run-20250117-103000",
+    "runStatus": "Completed",
+    "outputLocation": "https://storage.blob.core.windows.net/ml-predictions/path/to/predictions.parquet",
+    "experimentName": "ml-prediction-batch",
+    "runType": "BatchInference"
+  }
+}
+```
+
+#### Testing EventGrid Integration
+A sample EventGrid event is provided for testing:
+
+```bash
+# Test EventGrid processing with sample event
+cd ml-prediction-processor
+python3 -c "
+import json
+with open('sample-eventgrid-event.json', 'r') as f:
+    sample_event = json.load(f)
+    print('Sample EventGrid event loaded successfully')
+    print(f'Event Type: {sample_event[0][\"eventType\"]}')
+    print(f'Run ID: {sample_event[0][\"data\"][\"runId\"]}')
+"
+```
+
+#### EventGrid Subscription Configuration
+Configure your EventGrid subscription to filter for ML completion events:
+
+- **Event Type Filter**: `Microsoft.MachineLearningServices.RunCompleted`
+- **Subject Filter**: `/subscriptions/.../workspaces/{your-workspace}/runs/`
+- **Endpoint**: Your Azure Function EventGrid trigger endpoint
+- **Retry Policy**: Configure appropriate retry settings for reliability
+
 ## Testing
 
-### Unit Tests for ML Prediction Trading Function
+### Comprehensive Testing Infrastructure for ML Prediction Trading Function
 
-The ML Prediction Trading Function includes comprehensive unit tests covering all core functionality:
+The ML Prediction Trading Function includes a robust testing infrastructure with multiple test categories and execution modes:
+
+#### Master Test Runner (`test_all.py`)
+
+The comprehensive test runner provides:
+- **Azure Functions Mocking**: Complete Azure Functions runtime simulation
+- **Dependency Checking**: Validates all required and optional dependencies
+- **Structure Validation**: Ensures all required files exist with valid syntax
+- **Test Categorization**: Separates simple and complex tests for different environments
+- **Detailed Reporting**: Comprehensive test results with success rates and deployment readiness
+
+```bash
+# Run complete test suite with detailed reporting
+cd ml-prediction-processor
+python3 test_all.py
+```
 
 #### Test Coverage Areas
 
@@ -599,51 +748,87 @@ The ML Prediction Trading Function includes comprehensive unit tests covering al
 - Blob metadata retrieval and validation
 - URL parsing and storage location handling
 
+**Integration Pipeline Tests** (`test_integration_pipeline.py`):
+- End-to-end pipeline execution simulation
+- Error recovery and fallback strategy testing
+- Performance metrics validation
+- Data flow integrity checks
+
+**External Service Integration Tests** (`test_external_service_integration.py`):
+- Alpha pipeline integration validation
+- Portfolio manager integration testing
+- SQL logging functionality verification
+- API integration error handling
+
+**Monitoring and Alerting Tests** (`test_monitoring_alerts.py`):
+- Error categorization and alerting logic
+- Business metrics tracking validation
+- Health check functionality testing
+- Monitoring integration verification
+
+**Import and Dependency Validation Tests** (`test_import_validation.py`):
+- Module import testing with comprehensive Azure Functions mocking
+- Function structure validation for essential components
+- Configuration file validation (function.json syntax and structure)
+- Dependency availability checking for both required and optional packages
+- Pre-deployment readiness assessment with detailed failure analysis
+
 #### Running Tests
 
-**Simple Test Runners** (no external dependencies):
+**Comprehensive Test Suite** (recommended):
 ```bash
-# EventGrid processing tests
 cd ml-prediction-processor
-python3 run_tests.py
-
-# Blob storage tests
-python3 test_blob_storage_simple.py
+python3 test_all.py  # Master test runner with full reporting
 ```
 
-**Comprehensive Test Suite** (with full mocking):
+**Individual Test Categories**:
 ```bash
-# Run all tests with unittest
-cd ml-prediction-processor
+# Simple tests (no external dependencies)
+python3 run_tests.py                    # EventGrid processing
+python3 test_blob_storage_simple.py     # Blob storage operations
+python3 test_monitoring_simple.py       # Monitoring functionality
+python3 test_runner_simple.py           # Test runner validation
+python3 test_import_validation.py       # Import and dependency validation
+
+# Complex tests (with mocking)
 python3 -m unittest test_eventgrid_processing.py
-python3 -m unittest test_blob_storage.py
+python3 -m unittest test_integration_pipeline.py
+python3 -m unittest test_external_service_integration.py
 ```
 
 #### Test Architecture Features
 
-**Robust Import Handling**: Tests include intelligent import fallback mechanisms:
-- Attempts to import actual function modules for integration testing
-- Falls back to mock implementations if imports fail
-- Ensures tests can run in various environments (CI/CD, local development)
-- Provides meaningful error messages for debugging import issues
+**Intelligent Azure Functions Mocking**: 
+- Complete EventGrid event simulation with realistic data structures
+- HTTP response mocking for Azure Functions runtime
+- Automatic fallback when Azure SDK is not available locally
 
-**Flexible Test Execution**: Multiple test execution options:
-- **Simple runners**: Basic logic testing without external dependencies
-- **Comprehensive suites**: Full mocking with Azure SDK integration
-- **CI/CD compatible**: Tests run reliably in automated environments
-- **Local development**: Easy debugging with detailed output
+**Multi-Environment Compatibility**:
+- **CI/CD Environments**: Tests run without external Azure dependencies
+- **Local Development**: Full integration testing with detailed debugging
+- **Production Validation**: Comprehensive structure and dependency validation
 
-#### Test Results
-All tests pass successfully and provide robust coverage of:
-- ✅ EventGrid event processing and validation
-- ✅ Blob storage operations and error handling
-- ✅ Idempotency and concurrency control
-- ✅ Environment variable validation
-- ✅ Error categorization and HTTP response codes
-- ✅ End-to-end workflow simulation
-- ✅ Import fallback and environment compatibility
+**Robust Error Handling**:
+- Graceful handling of missing dependencies
+- Clear error messages for debugging
+- Automatic test categorization (passed/failed/skipped)
+- Detailed failure analysis and reporting
 
-See `ml-prediction-processor/TEST_SUMMARY.md` for detailed test documentation and results.
+#### Test Results and Reporting
+
+The master test runner (`test_all.py`) provides comprehensive reporting:
+- **Test Execution Summary**: Total tests, passed, failed, and skipped counts
+- **Success Rate Calculation**: Percentage-based success metrics
+- **Structure Validation**: File existence and syntax validation
+- **Dependency Analysis**: Local and optional dependency availability
+- **Deployment Readiness**: Clear indication of deployment readiness status
+
+Example output:
+```
+🎉 ALL TESTS PASSED! The codebase is ready for deployment.
+✅ Tests passed with some skipped. Codebase appears ready for deployment.
+⚠️  Some tests failed. Review the failures above before deployment.
+```
 
 ## Troubleshooting
 
@@ -670,27 +855,70 @@ To enable detailed logging during development, check the console output when run
 
 ### ML Prediction Trading Function Debugging
 
-The ML Prediction Trading Function includes structured logging and error handling:
+The ML Prediction Trading Function includes comprehensive debugging and diagnostic capabilities:
+
+#### Comprehensive Test Diagnostics
+Run the master test suite for complete system validation:
+
+```bash
+cd ml-prediction-processor
+python3 test_all.py
+```
+
+This provides:
+- **Function Structure Validation**: Ensures all required files exist with valid syntax
+- **Dependency Checking**: Validates all required and optional dependencies
+- **Azure Functions Mocking**: Tests EventGrid processing without external dependencies
+- **Integration Testing**: End-to-end pipeline validation
+- **Detailed Reporting**: Clear success/failure analysis with deployment readiness status
+
+#### Common Issues and Solutions
 
 **EventGrid Event Issues**:
 - Check event type matches `Microsoft.MachineLearningServices.RunCompleted`
 - Verify event contains required fields: `runId`, `runStatus`, `outputLocation`
 - Ensure run status is `Completed` before processing
+- Use `sample-eventgrid-event.json` for testing event structure
 
 **Blob Storage Issues**:
 - Verify Azure Storage connection string is valid
 - Check blob container and path exist in storage account
 - Ensure predictions.parquet file is valid and not empty
+- Test blob operations with `test_blob_storage_simple.py`
 
 **Environment Configuration Issues**:
-- Run environment validation to check all required variables
+- Run `test_all.py` for comprehensive environment validation
 - Verify SQL connection string format for audit logging
 - Check API keys meet minimum length requirements
+- Validate all required environment variables are set
 
-**Testing Issues**:
-- Use simple test runners (`run_tests.py`) for basic validation
-- Run comprehensive tests for full coverage validation
-- Check test output for specific failure details
+**Testing and Validation Issues**:
+- **Quick Validation**: Use `run_tests.py` for basic EventGrid processing tests
+- **Import Validation**: Use `test_import_validation.py` for dependency and structure validation
+- **Comprehensive Testing**: Use `test_all.py` for full system validation
+- **Individual Components**: Run specific test files for targeted debugging
+- **CI/CD Integration**: All tests are pytest-compatible for automated pipelines
+
+#### Health Check Endpoint
+Use the built-in health check for system diagnostics:
+
+```bash
+# Call health check endpoint (when deployed)
+curl -X GET https://your-function-app.azurewebsites.net/api/health-check
+```
+
+The health check validates:
+- Environment configuration
+- External service connectivity
+- Database connections
+- Function dependencies
+- System resource availability
+
+#### Monitoring and Alerts
+- Check Azure Monitor for function execution metrics
+- Review structured logs for detailed error context
+- Monitor business metrics for trade execution success rates
+- Set up alerts based on `monitoring_dashboard_config.json` thresholds
 
 ## License
 
