@@ -23,9 +23,9 @@ from collections import defaultdict, deque
 import statistics
 
 try:
-    from structured_logger import StructuredLogger, ErrorCategory, BusinessMetrics, get_logger
+    from ml_prediction_processor.structured_logger import StructuredLogger, ErrorCategory, BusinessMetrics, get_logger
 except ImportError:
-    from structured_logger import StructuredLogger, ErrorCategory, BusinessMetrics, get_logger
+    from ml_prediction_processor.structured_logger import StructuredLogger, ErrorCategory, BusinessMetrics, get_logger
 
 
 class AlertSeverity(Enum):
@@ -1202,7 +1202,7 @@ def track_prediction_metrics(
     alert_manager = get_alert_manager(correlation_id=correlation_id, run_id=run_id)
     
     # Track predictions processed
-    from .structured_logger import BusinessMetrics
+    from ml_prediction_processor.structured_logger import BusinessMetrics
     
     predictions_metric = BusinessMetrics(
         metric_name="predictions_processed_total",
@@ -1242,7 +1242,7 @@ def track_trade_execution_metrics(
     """Track trade execution metrics"""
     alert_manager = get_alert_manager(correlation_id=correlation_id, run_id=run_id)
     
-    from .structured_logger import BusinessMetrics
+    from ml_prediction_processor.structured_logger import BusinessMetrics
     
     # Track total trades
     trades_metric = BusinessMetrics(
@@ -1295,7 +1295,7 @@ def track_alpha_generation_metrics(
     """Track alpha generation metrics"""
     alert_manager = get_alert_manager(correlation_id=correlation_id, run_id=run_id)
     
-    from .structured_logger import BusinessMetrics
+    from ml_prediction_processor.structured_logger import BusinessMetrics
     
     # Track alpha signals generated
     signals_metric = BusinessMetrics(

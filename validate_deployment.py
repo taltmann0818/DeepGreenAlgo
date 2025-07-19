@@ -19,8 +19,8 @@ def validate_function_structure():
         "requirements.txt",
         "invocationAML-TFT/__init__.py",
         "invocationAML-TFT/function.json",
-        "ml-prediction-processor/__init__.py",
-        "ml-prediction-processor/function.json",
+        "ml_prediction_processor/__init__.py",
+        "ml_prediction_processor/function.json",
     ]
     
     missing_files = []
@@ -43,7 +43,7 @@ def validate_json_files():
     json_files = [
         "host.json",
         "invocationAML-TFT/function.json",
-        "ml-prediction-processor/function.json",
+        "ml_prediction_processor/function.json",
     ]
     
     for json_file in json_files:
@@ -120,7 +120,7 @@ def validate_function_bindings():
     
     # Validate EventGrid function
     try:
-        with open("ml-prediction-processor/function.json", 'r') as f:
+        with open("ml_prediction_processor/function.json", 'r') as f:
             eventgrid_config = json.load(f)
         
         bindings = eventgrid_config.get("bindings", [])
@@ -181,7 +181,7 @@ def validate_environment_documentation():
     """Validate that environment variables are documented."""
     print("Validating environment documentation...")
     
-    env_doc_file = "ml-prediction-processor/ENVIRONMENT_VARIABLES.md"
+    env_doc_file = "ml_prediction_processor/ENVIRONMENT_VARIABLES.md"
     if not Path(env_doc_file).exists():
         print(f"ERROR: Environment variables documentation missing: {env_doc_file}")
         return False

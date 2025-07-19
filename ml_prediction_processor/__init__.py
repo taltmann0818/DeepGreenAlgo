@@ -11,13 +11,13 @@ from typing import Dict, Any, Optional, Tuple
 from urllib.parse import urlparse
 
 # Import pipeline components
-from blob_storage_manager import BlobStorageManager
-from prediction_processor import PredictionProcessor
-from trade_logger import TradeLogger
+from ml_prediction_processor.blob_storage_manager import BlobStorageManager
+from ml_prediction_processor.prediction_processor import PredictionProcessor
+from ml_prediction_processor.trade_logger import TradeLogger
 
 # Import structured logging and monitoring
-from structured_logger import get_logger, ErrorCategory, LogLevel, BusinessMetrics
-from monitoring_alerts import AlertManager, AlertSeverity, AlertType
+from ml_prediction_processor.structured_logger import get_logger, ErrorCategory, LogLevel, BusinessMetrics
+from ml_prediction_processor.monitoring_alerts import AlertManager, AlertSeverity, AlertType
 
 # Make classes available at module level for testing
 __all__ = [

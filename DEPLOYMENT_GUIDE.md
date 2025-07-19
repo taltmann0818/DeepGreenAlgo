@@ -218,10 +218,10 @@ az eventgrid topic create \
 
 # Create EventGrid subscription
 az eventgrid event-subscription create \
-  --name ml-prediction-processor-subscription \
+  --name ml_prediction_processor-subscription \
   --source-resource-id /subscriptions/{subscription-id}/resourceGroups/{ml-rg}/providers/Microsoft.MachineLearningServices/workspaces/{workspace} \
   --endpoint-type azurefunction \
-  --endpoint /subscriptions/{subscription-id}/resourceGroups/DeepGreenAlgo-RG/providers/Microsoft.Web/sites/DeepGreenAlgo/functions/ml-prediction-processor \
+  --endpoint /subscriptions/{subscription-id}/resourceGroups/DeepGreenAlgo-RG/providers/Microsoft.Web/sites/DeepGreenAlgo/functions/ml_prediction_processor \
   --event-type Microsoft.MachineLearningServices.RunCompleted
 ```
 
@@ -230,7 +230,7 @@ az eventgrid event-subscription create \
 ```bash
 # Test EventGrid subscription
 az eventgrid event-subscription show \
-  --name ml-prediction-processor-subscription \
+  --name ml_prediction_processor-subscription \
   --source-resource-id /subscriptions/{subscription-id}/resourceGroups/{ml-rg}/providers/Microsoft.MachineLearningServices/workspaces/{workspace}
 ```
 
@@ -354,10 +354,10 @@ az monitor metrics alert create \
 2. **EventGrid Events Not Received**
    ```bash
    # Check EventGrid subscription
-   az eventgrid event-subscription show --name ml-prediction-processor-subscription
+   az eventgrid event-subscription show --name ml_prediction_processor-subscription
    
    # Verify function binding
-   cat ml-prediction-processor/function.json
+   cat ml_prediction_processor/function.json
    ```
 
 3. **Database Connection Issues**

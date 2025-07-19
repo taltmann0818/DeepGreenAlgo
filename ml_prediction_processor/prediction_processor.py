@@ -26,8 +26,8 @@ from Components.porfolio_manager import PortfolioManagerAgent
 from Components.TickerData import TickerData
 
 # Import structured logging and monitoring
-from structured_logger import StructuredLogger, ErrorCategory, get_logger
-from monitoring_alerts import get_alert_manager, AlertManager
+from ml_prediction_processor.structured_logger import StructuredLogger, ErrorCategory, get_logger
+from ml_prediction_processor.monitoring_alerts import get_alert_manager, AlertManager
 
 
 class PredictionProcessor:

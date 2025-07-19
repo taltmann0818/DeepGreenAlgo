@@ -91,7 +91,7 @@ This function provides a production-ready, event-driven trading system with ente
 3. **Run Tests** (recommended before development):
    ```bash
    # Run comprehensive test suite for ML Prediction Trading Function
-   cd ml-prediction-processor
+   cd ml_prediction_processor
    python3 test_all.py
    
    # Or run individual test categories
@@ -148,7 +148,7 @@ This function provides a production-ready, event-driven trading system with ente
 3. **Pre-deployment Testing** (recommended):
    ```bash
    # Run comprehensive validation of ML Prediction Trading Function
-   cd ml-prediction-processor
+   cd ml_prediction_processor
    python3 test_all.py
    
    # Quick validation for CI/CD
@@ -177,7 +177,7 @@ The testing infrastructure is designed for seamless CI/CD integration with multi
 **CI/CD Pipeline Integration**:
 ```bash
 # In GitHub Actions or other CI/CD systems
-cd ml-prediction-processor
+cd ml_prediction_processor
 python3 test_all.py  # Comprehensive validation with exit codes
 # OR
 python -m pytest test_*.py -v  # Pytest integration for existing pipelines
@@ -691,7 +691,7 @@ A sample EventGrid event is provided for testing:
 
 ```bash
 # Test EventGrid processing with sample event
-cd ml-prediction-processor
+cd ml_prediction_processor
 python3 -c "
 import json
 with open('sample-eventgrid-event.json', 'r') as f:
@@ -727,7 +727,7 @@ The comprehensive test runner provides:
 
 ```bash
 # Run complete test suite with detailed reporting
-cd ml-prediction-processor
+cd ml_prediction_processor
 python3 test_all.py
 ```
 
@@ -776,7 +776,7 @@ python3 test_all.py
 
 **Comprehensive Test Suite** (recommended):
 ```bash
-cd ml-prediction-processor
+cd ml_prediction_processor
 python3 test_all.py  # Master test runner with full reporting
 ```
 
@@ -859,7 +859,7 @@ The ML Prediction Trading Function includes comprehensive debugging and diagnost
 Run the master test suite for complete system validation:
 
 ```bash
-cd ml-prediction-processor
+cd ml_prediction_processor
 python3 test_all.py
 ```
 
