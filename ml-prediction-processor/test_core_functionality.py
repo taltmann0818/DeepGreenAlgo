@@ -304,6 +304,8 @@ class TestFileStructureValidation(unittest.TestCase):
     
     def test_required_files_exist(self):
         """Test that all required files exist."""
+        test_dir = os.path.dirname(__file__)
+
         required_files = [
             '__init__.py',
             'function.json',
@@ -317,10 +319,13 @@ class TestFileStructureValidation(unittest.TestCase):
         
         for file_name in required_files:
             with self.subTest(file=file_name):
-                self.assertTrue(os.path.exists(file_name), f"Required file {file_name} is missing")
-    
+                file_path = os.path.join(test_dir, file_name)
+                self.assertTrue(os.path.exists(file_path), f"Required file {file_name} is missing")
+
     def test_python_files_syntax(self):
         """Test that Python files have valid syntax."""
+        test_dir = os.path.dirname(__file__)
+
         python_files = [
             '__init__.py',
             'blob_storage_manager.py',
@@ -330,29 +335,32 @@ class TestFileStructureValidation(unittest.TestCase):
             'monitoring_alerts.py',
             'health_check.py'
         ]
-        
+
         for file_name in python_files:
-            if os.path.exists(file_name):
+            file_path = os.path.join(test_dir, file_name)
+            if os.path.exists(file_path):
                 with self.subTest(file=file_name):
                     try:
-                        with open(file_name, 'r') as f:
+                        with open(file_path, 'r') as f:
                             compile(f.read(), file_name, 'exec')
                     except SyntaxError as e:
                         self.fail(f"Syntax error in {file_name}: {e}")
-    
+
     def test_json_files_valid(self):
         """Test that JSON files are valid."""
+        test_dir = os.path.dirname(__file__)
+
         json_files = ['function.json']
-        
+
         for file_name in json_files:
-            if os.path.exists(file_name):
+            file_path = os.path.join(test_dir, file_name)
+            if os.path.exists(file_path):
                 with self.subTest(file=file_name):
                     try:
-                        with open(file_name, 'r') as f:
+                        with open(file_path, 'r') as f:
                             json.load(f)
                     except json.JSONDecodeError as e:
                         self.fail(f"JSON error in {file_name}: {e}")
-
 
 def run_core_tests():
     """Run all core functionality tests."""

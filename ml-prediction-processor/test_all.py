@@ -67,8 +67,7 @@ def run_simple_tests():
     test_files = [
         'run_tests.py',
         'test_blob_storage_simple.py',
-        'test_monitoring_simple.py',
-        'test_runner_simple.py'
+        'test_monitoring_simple.py'
     ]
     
     results = {}

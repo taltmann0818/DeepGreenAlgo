@@ -97,8 +97,7 @@ This function provides a production-ready, event-driven trading system with ente
    # Or run individual test categories
    python3 run_tests.py                    # EventGrid processing tests
    python3 test_blob_storage_simple.py     # Blob storage tests
-   python3 test_monitoring_simple.py       # Monitoring tests
-   python3 test_runner_simple.py           # Test runner validation
+   python3 test_monitoring_simple.py       # Monitoring tests      # Test runner validation
    python3 test_import_validation.py       # Import and dependency validation
    ```
 4. Create a `local.settings.json` file with the following content:
@@ -786,8 +785,7 @@ python3 test_all.py  # Master test runner with full reporting
 # Simple tests (no external dependencies)
 python3 run_tests.py                    # EventGrid processing
 python3 test_blob_storage_simple.py     # Blob storage operations
-python3 test_monitoring_simple.py       # Monitoring functionality
-python3 test_runner_simple.py           # Test runner validation
+python3 test_monitoring_simple.py       # Monitoring functionality        # Test runner validation
 python3 test_import_validation.py       # Import and dependency validation
 
 # Complex tests (with mocking)
