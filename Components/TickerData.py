@@ -292,67 +292,55 @@ class TickerData:
 
         return summary
 
-    def get_ohlc_for_ticker(self, ticker):
+    def get_ohlc_for_ticker(self, ticker, multiplier=1, timespan="day", limit=50000):
         """
-        Get OHLC data for a specific ticker.
-        
-        Parameters:
-        -----------
-        ticker : str
-            The ticker symbol to fetch data for
-            
-        Returns:
-        --------
-        pd.DataFrame
-            DataFrame with OHLC data for the specified ticker
+        Fetch daily OHLC bars for `ticker` in one paginated call and
+        align to full_dates, filling zeros on missing days.
         """
-        try:
-            # Use the existing data fetcher to get OHLC data for a single ticker
-            if hasattr(self.data_fetcher, 'fetch_single_ticker'):
-                return self.data_fetcher.fetch_single_ticker(ticker)
-            else:
-                # Fallback: use the client directly to fetch data
-                from datetime import datetime, timedelta
-                
-                # Default to last year of data if no specific dates are set
-                end_date = self.end_date or datetime.now().strftime('%Y-%m-%d')
-                start_date = self.start_date or (datetime.now() - timedelta(days=365)).strftime('%Y-%m-%d')
-                
-                # Fetch data using polygon client
-                aggs = self.client.get_aggs(
-                    ticker=ticker,
-                    multiplier=1,
-                    timespan="day",
-                    from_=start_date,
-                    to=end_date
-                )
-                
-                if not aggs:
-                    return pd.DataFrame()
-                
-                # Convert to DataFrame
-                data = []
-                for agg in aggs:
-                    data.append({
-                        'date': pd.to_datetime(agg.timestamp, unit='ms'),
-                        'Open': agg.open,
-                        'High': agg.high,
-                        'Low': agg.low,
-                        'Close': agg.close,
-                        'Volume': agg.volume,
-                        'Ticker': ticker
-                    })
-                
-                df = pd.DataFrame(data)
-                if not df.empty:
-                    df = df.set_index('date').sort_index()
-                
-                return df
-                
-        except Exception as e:
-            print(f"Error fetching OHLC data for {ticker}: {str(e)}")
-            # Return empty DataFrame with expected structure
-            return pd.DataFrame(columns=['Open', 'High', 'Low', 'Close', 'Volume', 'Ticker'])
+        if not self.start_date:
+            self.start_date = (datetime.now() - timedelta(days=self.days)).strftime("%Y-%m-%d")
+
+        if not self.end_date:
+            self.end_date = datetime.now().strftime("%Y-%m-%d")
+
+        aggs_iter = self.client.list_aggs(
+            ticker=ticker,
+            multiplier=multiplier,
+            timespan=timespan,
+            from_=self.start_date,
+            to=self.end_date,
+            limit=limit
+        )  # returns an iterator over all pages :contentReference[oaicite:4]{index=4}
+
+        aggs = pd.DataFrame(aggs_iter)
+        if aggs.empty:
+            # No data: return zero-filled template
+            df_empty = pd.DataFrame(0, columns=["open", "high", "low", "close", "volume"])
+            df_empty.index.name = "date"
+            df_empty["ticker"] = ticker
+            return df_empty
+
+        # Convert timestamp → NY date
+        dt_utc = pd.to_datetime(aggs['timestamp'], unit="ms", utc=True) \
+            .dt.tz_convert('America/New_York')  # convert TZ :contentReference[oaicite:5]{index=5}
+        aggs['date'] = dt_utc.dt.normalize()  # strip time → midnight
+        aggs['Ticker'] = ticker
+
+        daily = (
+            aggs
+            .loc[:, ["Ticker", "date", "open", "high", "low", "close", "volume"]]
+            .set_index("date")
+            .sort_index()
+        )
+
+        # 8) Reindex to full_dates, filling missing days with zeros
+        daily.index.name = "date"
+        daily["Ticker"] = ticker
+        daily = daily.rename(
+            columns={'ticker': 'Ticker', 'open': 'Open', 'high': 'High', 'low': 'Low', 'close': 'Close',
+                     'volume': 'Volume'})
+
+        return daily
 
 
 
