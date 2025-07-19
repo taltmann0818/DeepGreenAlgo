@@ -7,7 +7,7 @@ An Azure Function app that runs daily trading operations using financial data an
 This application consists of two main Azure Functions:
 
 ### Daily Trading Function (Timer-triggered)
-Performs the following operations every day at 5:00 AM:
+Performs the following operations every day at 9:00 AM UTC (5:00 AM EST):
 
 1. Pulls financial data for a list of tickers using Polygon API
 2. Analyzes the data with various agent models to select the top 10 tickers
@@ -18,7 +18,7 @@ Performs the following operations every day at 5:00 AM:
 7. Executes trades via Alpaca Paper trading API
 
 ### ML Prediction Trading Function (EventGrid-triggered)
-A fully implemented event-driven trading system that responds to Azure ML Batch endpoint completion events and executes the complete ML-to-trade pipeline:
+A fully implemented event-driven trading system that responds to Azure ML Batch endpoint completion events and executes the complete ML-to-trade pipeline. This function returns None as per EventGrid function requirements and uses exception handling for retry control:
 
 #### Core Pipeline Stages
 1. **Event Validation & Processing**: 
@@ -66,10 +66,11 @@ A fully implemented event-driven trading system that responds to Azure ML Batch 
    - Business metrics (predictions processed, trades executed)
 
 #### Enhanced Error Handling
-- **Categorized Error Responses**: Client errors (4xx) vs server errors (5xx) for EventGrid retry control
+- **Exception-Based Retry Control**: Uses exceptions for server errors (retryable) and returns None for client errors (non-retryable)
 - **Graceful Degradation**: Pipeline continues even if non-critical steps fail
 - **Comprehensive Logging**: Structured logging with correlation IDs and full context, including raw event data for debugging
 - **Robust Event Processing**: Enhanced EventGrid event parsing with multiple format support, nested data extraction, and detailed error logging
+- **Intelligent Status Code Handling**: Non-completed ML runs return status 200 to prevent unnecessary EventGrid retries, improving system efficiency
 - **Fallback Execution**: Multiple execution strategies ensure trades can complete under various conditions
 
 This function provides a production-ready, event-driven trading system with enterprise-grade reliability, comprehensive audit trails, and intelligent error handling for regulatory compliance and operational monitoring.
@@ -234,7 +235,7 @@ The project includes a Dockerfile for easy containerization and deployment:
 
 ## Components
 
-- **invocationAML-TFT**: The main timer-triggered Azure Function that runs at 5:00 AM
+- **invocationAML-TFT**: The main timer-triggered Azure Function that runs at 9:00 AM UTC (5:00 AM EST)
 - **ml-prediction-processor**: EventGrid-triggered Azure Function for processing ML batch predictions
   - **__init__.py**: Main function entry point with EventGrid trigger
   - **function.json**: EventGrid trigger configuration for Azure ML events
@@ -313,7 +314,7 @@ graph TB
 
     %% Azure Infrastructure
     subgraph "Azure Infrastructure"
-        TIMER[Timer Trigger<br/>5:00 AM EST]
+        TIMER[Timer Trigger<br/>9:00 AM UTC]
         EVENTGRID[EventGrid Trigger<br/>ML Completion Events]
         BLOB[Azure Blob Storage<br/>ML Predictions & Models]
         SQL[Azure SQL Database<br/>Audit Logging]

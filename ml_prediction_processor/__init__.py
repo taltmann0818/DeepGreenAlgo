@@ -39,7 +39,7 @@ def main(eventGridEvent: func.EventGridEvent):
         eventGridEvent: EventGrid event containing ML run completion data
         
     Returns:
-        HTTP response indicating success/failure for EventGrid retry logic
+        None (EventGrid functions should not return values)
     """
     start_time = datetime.utcnow()
     correlation_id = eventGridEvent.id
@@ -88,10 +88,17 @@ def main(eventGridEvent: func.EventGridEvent):
         # Validate EventGrid event and extract data
         validation_result = _validate_and_extract_event_data(eventGridEvent, logger)
         if not validation_result['is_valid']:
-            return func.HttpResponse(
-                validation_result['error_message'],
-                status_code=validation_result['status_code']
-            )
+            logger.error(f"[{correlation_id}] Event validation failed: {validation_result['error_message']}")
+            
+            # For EventGrid functions, we should raise an exception for retryable errors
+            # or log and return for non-retryable errors
+            if validation_result['status_code'] >= 500:
+                # Server error - let EventGrid retry
+                raise RuntimeError(f"Event validation failed: {validation_result['error_message']}")
+            else:
+                # Client error - log and return (don't retry)
+                logger.warning(f"[{correlation_id}] Non-retryable validation error, skipping event")
+                return
         
         event_data = validation_result['data']
         run_id = event_data['run_id']
@@ -101,16 +108,8 @@ def main(eventGridEvent: func.EventGridEvent):
         idempotency_result = _check_idempotency(run_id, correlation_id, logger)
         if not idempotency_result['should_process']:
             logger.info(f"[{correlation_id}] Skipping duplicate processing for run: {run_id}")
-            return func.HttpResponse(
-                json.dumps({
-                    "status": "duplicate",
-                    "message": idempotency_result['message'],
-                    "correlation_id": correlation_id,
-                    "run_id": run_id
-                }),
-                status_code=200,  # Return 200 to prevent EventGrid retries
-                mimetype="application/json"
-            )
+            logger.info(f"[{correlation_id}] Duplicate processing result: {idempotency_result['message']}")
+            return  # EventGrid functions should return None for successful completion
         
         logger.info(f"[{correlation_id}] Processing ML run: {run_id}", extra_fields={
             'run_id': run_id,
@@ -189,17 +188,11 @@ def main(eventGridEvent: func.EventGridEvent):
                 }
             )
             
-            return func.HttpResponse(
-                json.dumps({
-                    "status": "success",
-                    "correlation_id": correlation_id,
-                    "run_id": run_id,
-                    "execution_time_seconds": execution_time,
-                    "pipeline_summary": pipeline_result['summary']
-                }),
-                status_code=200,
-                mimetype="application/json"
-            )
+            logger.info(f"[{correlation_id}] Function execution completed successfully", extra_fields={
+                "execution_time_seconds": execution_time,
+                "pipeline_summary": pipeline_result['summary']
+            })
+            return  # EventGrid functions should return None for successful completion
         else:
             logger.error(f"[{correlation_id}] Pipeline failed: {pipeline_result['error']}")
             
@@ -231,18 +224,13 @@ def main(eventGridEvent: func.EventGridEvent):
                 }
             )
             
-            return func.HttpResponse(
-                json.dumps({
-                    "status": "pipeline_failed",
-                    "correlation_id": correlation_id,
-                    "run_id": run_id,
-                    "execution_time_seconds": execution_time,
-                    "error": pipeline_result['error'],
-                    "pipeline_summary": pipeline_result.get('summary', {})
-                }),
-                status_code=500,
-                mimetype="application/json"
-            )
+            # For pipeline failures, raise an exception so EventGrid can retry if appropriate
+            pipeline_error_msg = f"Pipeline execution failed: {pipeline_result['error']}"
+            logger.error(f"[{correlation_id}] {pipeline_error_msg}", extra_fields={
+                "execution_time_seconds": execution_time,
+                "pipeline_summary": pipeline_result.get('summary', {})
+            })
+            raise RuntimeError(pipeline_error_msg)
         
     except Exception as e:
         execution_time = (datetime.utcnow() - start_time).total_seconds()
@@ -287,8 +275,18 @@ def main(eventGridEvent: func.EventGridEvent):
         if run_id_for_error:
             _mark_processing_complete(run_id_for_error, correlation_id, success=False, logger=logger)
         
-        # Use comprehensive error handling
-        return _handle_processing_error(e, correlation_id, run_id_for_error, alert_manager, logger)
+        # Use comprehensive error handling for EventGrid functions
+        _handle_processing_error(e, correlation_id, run_id_for_error, alert_manager, logger)
+        
+        # For EventGrid functions, we should raise the exception to trigger retries for server errors
+        # or return None for client errors that shouldn't be retried
+        if isinstance(e, (ConnectionError, TimeoutError, OSError, IOError)):
+            # Server errors - let EventGrid retry
+            raise e
+        else:
+            # Client errors or unknown errors - log and return (don't retry)
+            logger.warning(f"[{correlation_id}] Non-retryable error, function will complete without retry")
+            return
 
 
 def _validate_environment(logger=None) -> Dict[str, Any]:
@@ -617,7 +615,7 @@ def _validate_and_extract_event_data(event: func.EventGridEvent, logger=None) ->
                 'is_valid': False,
                 'data': None,
                 'error_message': f"Run not completed. Status: {run_status}. Only completed runs are processed.",
-                'status_code': 200  # Return 200 to prevent EventGrid retries for non-completed runs
+                'status_code': 200  # Non-retryable - this is expected behavior for non-completed runs
             }
         
         # Extract run ID
@@ -1147,12 +1145,13 @@ def _get_execution_time_bucket(execution_time: float) -> str:
 
 
 def _handle_processing_error(error: Exception, correlation_id: str, run_id: str = None,
-                             alert_manager: AlertManager = None, logger=None) -> func.HttpResponse:
+                             alert_manager: AlertManager = None, logger=None) -> None:
     """
-    Comprehensive error handling with appropriate HTTP status codes for EventGrid retry logic
+    Comprehensive error handling for EventGrid-triggered functions
 
-    This function categorizes errors and returns appropriate HTTP status codes to control
-    EventGrid retry behavior. Client errors (4xx) won't be retried, server errors (5xx) will be.
+    This function categorizes errors and logs them appropriately. For EventGrid functions,
+    we don't return HTTP responses but instead raise exceptions for retryable errors
+    or log and return for non-retryable errors.
 
     Args:
         error: The exception that occurred
@@ -1162,7 +1161,7 @@ def _handle_processing_error(error: Exception, correlation_id: str, run_id: str 
         logger: Structured logger instance (optional)
 
     Returns:
-        HTTP response with appropriate status code and error message
+        None
     """
     if not logger:
         logger = get_logger("error_handler", correlation_id=correlation_id, run_id=run_id)
@@ -1172,43 +1171,38 @@ def _handle_processing_error(error: Exception, correlation_id: str, run_id: str 
     client_errors = (ValueError, KeyError, TypeError, AttributeError)
     server_errors = (ConnectionError, TimeoutError, OSError, IOError)
 
-    # Determine status code based on error type
+    # Determine retry behavior based on error type
     if isinstance(error, client_errors):
-        status_code = 400  # Client error - don't retry
-        retry_message = "This error will not be retried by EventGrid"
+        retry_message = "This error will not be retried by EventGrid (client error)"
+        should_retry = False
     elif isinstance(error, server_errors):
-        status_code = 500  # Server error - EventGrid will retry
-        retry_message = "EventGrid will retry this request"
+        retry_message = "EventGrid will retry this request (server error)"
+        should_retry = True
     else:
         # Unknown error type - treat as server error to be safe
-        status_code = 500
         retry_message = "EventGrid will retry this request (unknown error type)"
-
-    # Create comprehensive error response
-    error_response = {
-        "status": "error",
-        "error_type": error_type,
-        "error_message": error_msg,
-        "correlation_id": correlation_id,
-        "retry_info": retry_message,
-        "timestamp": datetime.utcnow().isoformat()
-    }
-
-    if run_id:
-        error_response["run_id"] = run_id
+        should_retry = True
 
     # Log error with full context
     logger.error(f"[{correlation_id}] Processing failed with {error_type}: {error_msg}", extra_fields={
         'correlation_id': correlation_id,
         'error_type': error_type,
         'error_message': error_msg,
-        'status_code': status_code,
+        'should_retry': should_retry,
+        'retry_info': retry_message,
         'run_id': run_id,
-        'traceback': traceback.format_exc()
+        'traceback': traceback.format_exc(),
+        'timestamp': datetime.utcnow().isoformat()
     })
 
-    return func.HttpResponse(
-        json.dumps(error_response),
-        status_code=status_code,
-        mimetype="application/json"
-    )
+    # Log business metric for error tracking
+    if logger:
+        logger.log_business_metric(
+            "function_error_handled",
+            metric_value=1,
+            metric_type="counter",
+            tags={
+                "error_type": error_type,
+                "should_retry": str(should_retry).lower()
+            }
+        )
