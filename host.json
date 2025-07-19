@@ -6,47 +6,10 @@
         "isEnabled": true,
         "excludedTypes": "Request"
       }
-    },
-    "logLevel": {
-      "default": "Information",
-      "Host.Results": "Information",
-      "Function": "Information",
-      "Host.Aggregator": "Information"
     }
   },
   "extensionBundle": {
     "id": "Microsoft.Azure.Functions.ExtensionBundle",
     "version": "[3.*, 4.0.0)"
-  },
-  "functionTimeout": "00:10:00",
-  "maxConcurrentRequests": 5,
-  "retry": {
-    "strategy": "exponentialBackoff",
-    "maxRetryCount": 3,
-    "minimumInterval": "00:00:04",
-    "maximumInterval": "00:00:15"
-  },
-  "healthMonitor": {
-    "enabled": true,
-    "healthCheckInterval": "00:00:10",
-    "healthCheckWindow": "00:02:00",
-    "healthCheckThreshold": 6,
-    "counterThreshold": 0.80
-  },
-  "eventGrid": {
-    "maxEventsPerBatch": 1,
-    "preferredBatchSizeInKilobytes": 64,
-    "maxBatchWaitTime": "00:00:30"
-  },
-  "concurrency": {
-    "dynamicConcurrencyEnabled": true,
-    "snapshotPersistenceEnabled": true
-  },
-  "customHandler": {
-    "description": {
-      "defaultExecutablePath": "python",
-      "workingDirectory": "",
-      "arguments": []
-    }
   }
 }
