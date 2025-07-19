@@ -1,3 +1,5 @@
+import logging
+
 import azure.functions as func
 import json
 import os
@@ -9,13 +11,20 @@ from typing import Dict, Any, Optional, Tuple
 from urllib.parse import urlparse
 
 # Import pipeline components
-from .blob_storage_manager import BlobStorageManager
-from .prediction_processor import PredictionProcessor
-from .trade_logger import TradeLogger
+from blob_storage_manager import BlobStorageManager
+from prediction_processor import PredictionProcessor
+from trade_logger import TradeLogger
 
 # Import structured logging and monitoring
-from .structured_logger import get_logger, ErrorCategory, LogLevel, BusinessMetrics
-from .monitoring_alerts import AlertManager, AlertSeverity, AlertType
+from structured_logger import get_logger, ErrorCategory, LogLevel, BusinessMetrics
+from monitoring_alerts import AlertManager, AlertSeverity, AlertType
+
+# Make classes available at module level for testing
+__all__ = [
+    'main', 'BlobStorageManager', 'PredictionProcessor', 'TradeLogger',
+    'get_logger', 'ErrorCategory', 'LogLevel', 'BusinessMetrics',
+    'AlertManager', 'AlertSeverity', 'AlertType'
+]
 
 
 def main(eventGridEvent: func.EventGridEvent):
@@ -74,7 +83,7 @@ def main(eventGridEvent: func.EventGridEvent):
         config = _validate_environment()
         
         # Validate EventGrid event and extract data
-        validation_result = _validate_and_extract_event_data(eventGridEvent)
+        validation_result = _validate_and_extract_event_data(eventGridEvent, logger)
         if not validation_result['is_valid']:
             return func.HttpResponse(
                 validation_result['error_message'],
@@ -86,7 +95,7 @@ def main(eventGridEvent: func.EventGridEvent):
         storage_location = event_data['storage_location']
         
         # Check for idempotency - prevent duplicate processing
-        idempotency_result = _check_idempotency(run_id, correlation_id)
+        idempotency_result = _check_idempotency(run_id, correlation_id, logger)
         if not idempotency_result['should_process']:
             logger.info(f"[{correlation_id}] Skipping duplicate processing for run: {run_id}")
             return func.HttpResponse(
@@ -100,7 +109,7 @@ def main(eventGridEvent: func.EventGridEvent):
                 mimetype="application/json"
             )
         
-        logger.info(f"[{correlation_id}] Processing ML run: {run_id}", extra={
+        logger.info(f"[{correlation_id}] Processing ML run: {run_id}", extra_fields={
             'run_id': run_id,
             'storage_location': storage_location,
             'container_name': event_data['container_name'],
@@ -114,13 +123,14 @@ def main(eventGridEvent: func.EventGridEvent):
             container_name=event_data['container_name'],
             blob_path=event_data['blob_path'],
             correlation_id=correlation_id,
-            config=config
+            config=config,
+            logger=logger
         )
         
         execution_time = (datetime.utcnow() - start_time).total_seconds()
         
         # Mark processing as complete for idempotency
-        _mark_processing_complete(run_id, correlation_id, success=pipeline_result['success'])
+        _mark_processing_complete(run_id, correlation_id, success=pipeline_result['success'], logger=logger)
         
         if pipeline_result['success']:
             logger.info(f"[{correlation_id}] Function completed successfully in {execution_time:.2f}s")
@@ -272,10 +282,10 @@ def main(eventGridEvent: func.EventGridEvent):
         
         # Mark processing as failed for idempotency (if we have a run_id)
         if run_id_for_error:
-            _mark_processing_complete(run_id_for_error, correlation_id, success=False)
+            _mark_processing_complete(run_id_for_error, correlation_id, success=False, logger=logger)
         
         # Use comprehensive error handling
-        return _handle_processing_error(e, correlation_id, run_id_for_error, alert_manager)
+        return _handle_processing_error(e, correlation_id, run_id_for_error, alert_manager, logger)
 
 
 def _validate_environment(logger=None) -> Dict[str, Any]:
@@ -487,7 +497,7 @@ def _validate_sql_connection_string(connection_string: str) -> bool:
         return False
 
 
-def _validate_and_extract_event_data(event: func.EventGridEvent) -> Dict[str, Any]:
+def _validate_and_extract_event_data(event: func.EventGridEvent, logger=None) -> Dict[str, Any]:
     """
     Comprehensive validation of EventGrid event schema and extraction of required data
     
@@ -496,6 +506,7 @@ def _validate_and_extract_event_data(event: func.EventGridEvent) -> Dict[str, An
     
     Args:
         event: EventGrid event from Azure ML
+        logger: Structured logger instance (optional)
         
     Returns:
         Dict with validation result:
@@ -506,6 +517,8 @@ def _validate_and_extract_event_data(event: func.EventGridEvent) -> Dict[str, An
             'status_code': int
         }
     """
+    if not logger:
+        logger = get_logger("event_validation")
     try:
         # Validate event type - only process ML run completion events
         if event.event_type != "Microsoft.MachineLearningServices.RunCompleted":
@@ -600,7 +613,7 @@ def _validate_and_extract_event_data(event: func.EventGridEvent) -> Dict[str, An
         run_type = event_data.get('runType', 'unknown')
         
         # Log additional event metadata for debugging
-        logger.info(f"Event validation successful", extra={
+        logger.info(f"Event validation successful", extra_fields={
             'run_id': run_id,
             'experiment_name': experiment_name,
             'run_type': run_type,
@@ -628,7 +641,7 @@ def _validate_and_extract_event_data(event: func.EventGridEvent) -> Dict[str, An
         }
         
     except Exception as e:
-        logger.error(f"Unexpected error during event validation: {str(e)}", extra={
+        logger.error(f"Unexpected error during event validation: {str(e)}", extra_fields={
             'error': str(e),
             'traceback': traceback.format_exc()
         })
@@ -640,7 +653,7 @@ def _validate_and_extract_event_data(event: func.EventGridEvent) -> Dict[str, An
         }
 
 
-def _check_idempotency(run_id: str, correlation_id: str) -> Dict[str, Any]:
+def _check_idempotency(run_id: str, correlation_id: str, logger=None) -> Dict[str, Any]:
     """
     Check if this run has already been processed to prevent duplicate processing
     
@@ -651,6 +664,7 @@ def _check_idempotency(run_id: str, correlation_id: str) -> Dict[str, Any]:
     Args:
         run_id: The ML run ID to check
         correlation_id: The correlation ID for logging
+        logger: Structured logger instance (optional)
         
     Returns:
         Dict with idempotency check result:
@@ -660,6 +674,8 @@ def _check_idempotency(run_id: str, correlation_id: str) -> Dict[str, Any]:
             'previous_processing_time': datetime or None
         }
     """
+    if not logger:
+        logger = get_logger("idempotency_check", correlation_id=correlation_id)
     try:
         # Create a unique processing marker based on run_id
         processing_marker = f"processing_{run_id}"
@@ -708,7 +724,7 @@ def _check_idempotency(run_id: str, correlation_id: str) -> Dict[str, Any]:
         }
         
     except Exception as e:
-        logger.error(f"[{correlation_id}] Error during idempotency check: {str(e)}", extra={
+        logger.error(f"[{correlation_id}] Error during idempotency check: {str(e)}", extra_fields={
             'error': str(e),
             'traceback': traceback.format_exc(),
             'run_id': run_id
@@ -723,7 +739,7 @@ def _check_idempotency(run_id: str, correlation_id: str) -> Dict[str, Any]:
         }
 
 
-def _mark_processing_complete(run_id: str, correlation_id: str, success: bool) -> None:
+def _mark_processing_complete(run_id: str, correlation_id: str, success: bool, logger=None) -> None:
     """
     Mark a run as completed (successfully or with failure) for idempotency tracking
     
@@ -731,7 +747,10 @@ def _mark_processing_complete(run_id: str, correlation_id: str, success: bool) -
         run_id: The ML run ID that was processed
         correlation_id: The correlation ID for logging
         success: Whether the processing was successful
+        logger: Structured logger instance (optional)
     """
+    if not logger:
+        logger = get_logger("processing_complete", correlation_id=correlation_id)
     try:
         # Remove from current processing list
         current_processing_env = os.environ.get('CURRENT_PROCESSING', '')
@@ -751,7 +770,7 @@ def _mark_processing_complete(run_id: str, correlation_id: str, success: bool) -
             logger.info(f"[{correlation_id}] Marked run {run_id} as failed (removed from processing list)")
             
     except Exception as e:
-        logger.error(f"[{correlation_id}] Error marking processing complete: {str(e)}", extra={
+        logger.error(f"[{correlation_id}] Error marking processing complete: {str(e)}", extra_fields={
             'error': str(e),
             'run_id': run_id,
             'success': success
@@ -764,7 +783,8 @@ def _execute_full_pipeline(
     container_name: str, 
     blob_path: str, 
     correlation_id: str,
-    config: Dict[str, Any]
+    config: Dict[str, Any],
+    logger=None
 ) -> Dict[str, Any]:
     """
     Execute the complete ML prediction to trade execution pipeline.
@@ -791,6 +811,9 @@ def _execute_full_pipeline(
             'error': str (if failed)
         }
     """
+    if not logger:
+        logger = get_logger("pipeline_execution", correlation_id=correlation_id, run_id=run_id)
+    
     pipeline_start = datetime.utcnow()
     pipeline_metrics = {
         'run_id': run_id,
@@ -1039,28 +1062,32 @@ def _get_execution_time_bucket(execution_time: float) -> str:
         return "very_slow"  # > 5 minutes
 
 
-def _handle_processing_error(error: Exception, correlation_id: str, run_id: str = None, alert_manager: AlertManager = None) -> func.HttpResponse:
+def _handle_processing_error(error: Exception, correlation_id: str, run_id: str = None,
+                             alert_manager: AlertManager = None, logger=None) -> func.HttpResponse:
     """
     Comprehensive error handling with appropriate HTTP status codes for EventGrid retry logic
-    
+
     This function categorizes errors and returns appropriate HTTP status codes to control
     EventGrid retry behavior. Client errors (4xx) won't be retried, server errors (5xx) will be.
-    
+
     Args:
         error: The exception that occurred
         correlation_id: The correlation ID for logging
         run_id: The ML run ID if available
-        
+        alert_manager: Alert manager instance (optional)
+        logger: Structured logger instance (optional)
+
     Returns:
         HTTP response with appropriate status code and error message
     """
+    if not logger:
+        logger = get_logger("error_handler", correlation_id=correlation_id, run_id=run_id)
     error_msg = str(error)
     error_type = type(error).__name__
-    
-    # Categorize errors for appropriate HTTP status codes
+
     client_errors = (ValueError, KeyError, TypeError, AttributeError)
     server_errors = (ConnectionError, TimeoutError, OSError, IOError)
-    
+
     # Determine status code based on error type
     if isinstance(error, client_errors):
         status_code = 400  # Client error - don't retry
@@ -1072,7 +1099,7 @@ def _handle_processing_error(error: Exception, correlation_id: str, run_id: str 
         # Unknown error type - treat as server error to be safe
         status_code = 500
         retry_message = "EventGrid will retry this request (unknown error type)"
-    
+
     # Create comprehensive error response
     error_response = {
         "status": "error",
@@ -1082,12 +1109,12 @@ def _handle_processing_error(error: Exception, correlation_id: str, run_id: str 
         "retry_info": retry_message,
         "timestamp": datetime.utcnow().isoformat()
     }
-    
+
     if run_id:
         error_response["run_id"] = run_id
-    
+
     # Log error with full context
-    logger.error(f"[{correlation_id}] Processing failed with {error_type}: {error_msg}", extra={
+    logger.error(f"[{correlation_id}] Processing failed with {error_type}: {error_msg}", extra_fields={
         'correlation_id': correlation_id,
         'error_type': error_type,
         'error_message': error_msg,
@@ -1095,7 +1122,7 @@ def _handle_processing_error(error: Exception, correlation_id: str, run_id: str 
         'run_id': run_id,
         'traceback': traceback.format_exc()
     })
-    
+
     return func.HttpResponse(
         json.dumps(error_response),
         status_code=status_code,

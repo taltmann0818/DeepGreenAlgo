@@ -23,7 +23,7 @@ from collections import defaultdict, deque
 import statistics
 
 try:
-    from .structured_logger import StructuredLogger, ErrorCategory, BusinessMetrics, get_logger
+    from structured_logger import StructuredLogger, ErrorCategory, BusinessMetrics, get_logger
 except ImportError:
     from structured_logger import StructuredLogger, ErrorCategory, BusinessMetrics, get_logger
 
@@ -47,6 +47,7 @@ class AlertType(Enum):
     RESOURCE_EXHAUSTION = "resource_exhaustion"
     CONFIGURATION_ERROR = "configuration_error"
     HEALTH_CHECK_FAILURE = "health_check_failure"
+    SYSTEM_ERROR = "system_error"
 
 
 @dataclass
@@ -348,6 +349,18 @@ class AlertManager:
                 'severity': AlertSeverity.MEDIUM,
                 'title': 'Operation Timeout',
                 'description': f'Operation timed out: {str(error)}'
+            },
+            ErrorCategory.SYSTEM_ERROR: {
+                'alert_type': AlertType.SYSTEM_ERROR,
+                'severity': AlertSeverity.MEDIUM,
+                'title': 'System Error',
+                'description': f'System error occurred: {str(error)}'
+            },
+            ErrorCategory.STORAGE_ERROR: {
+                'alert_type': AlertType.EXTERNAL_SERVICE_FAILURE,
+                'severity': AlertSeverity.MEDIUM,
+                'title': 'Storage Error',
+                'description': f'Storage operation failed: {str(error)}'
             }
         }
         

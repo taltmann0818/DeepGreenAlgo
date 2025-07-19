@@ -152,9 +152,9 @@ class TestEndToEndPipelineExecution(unittest.TestCase):
         os.environ.clear()
         os.environ.update(self.original_env)
     
-    @patch('ml_prediction_processor.BlobStorageManager')
-    @patch('ml_prediction_processor.PredictionProcessor')
-    @patch('ml_prediction_processor.TradeLogger')
+    @patch('blob_storage_manager.BlobStorageManager')
+    @patch('prediction_processor.PredictionProcessor')
+    @patch('trade_logger.TradeLogger')
     def test_complete_pipeline_success(self, mock_trade_logger_class, mock_prediction_processor_class, mock_blob_manager_class):
         """Test successful execution of the complete pipeline from EventGrid to trade logging."""
         # Set up mocks for successful pipeline execution
@@ -233,9 +233,9 @@ class TestEndToEndPipelineExecution(unittest.TestCase):
         self.assertIsInstance(trade_call_args[0], dict)
         self.assertIn(datetime(2025, 1, 15), trade_call_args[0])
     
-    @patch('ml_prediction_processor.BlobStorageManager')
-    @patch('ml_prediction_processor.PredictionProcessor')
-    @patch('ml_prediction_processor.TradeLogger')
+    @patch('blob_storage_manager.BlobStorageManager')
+    @patch('prediction_processor.PredictionProcessor')
+    @patch('trade_logger.TradeLogger')
     def test_pipeline_with_large_dataset(self, mock_trade_logger_class, mock_prediction_processor_class, mock_blob_manager_class):
         """Test pipeline execution with large prediction dataset."""
         # Create large dataset (1000 predictions across 50 tickers)
@@ -287,9 +287,9 @@ class TestEndToEndPipelineExecution(unittest.TestCase):
         self.assertIn('execution_time_seconds', response_data)
         # In a real test, we might assert execution_time < some_threshold
     
-    @patch('ml_prediction_processor.BlobStorageManager')
-    @patch('ml_prediction_processor.PredictionProcessor')
-    @patch('ml_prediction_processor.TradeLogger')
+    @patch('blob_storage_manager.BlobStorageManager')
+    @patch('prediction_processor.PredictionProcessor')
+    @patch('trade_logger.TradeLogger')
     def test_pipeline_timing_and_performance(self, mock_trade_logger_class, mock_prediction_processor_class, mock_blob_manager_class):
         """Test pipeline execution timing and performance metrics."""
         # Set up mocks with realistic delays
@@ -365,9 +365,9 @@ class TestPipelineErrorRecovery(unittest.TestCase):
         os.environ.clear()
         os.environ.update(self.original_env)
     
-    @patch('ml_prediction_processor.BlobStorageManager')
-    @patch('ml_prediction_processor.PredictionProcessor')
-    @patch('ml_prediction_processor.TradeLogger')
+    @patch('blob_storage_manager.BlobStorageManager')
+    @patch('prediction_processor.PredictionProcessor')
+    @patch('trade_logger.TradeLogger')
     def test_blob_download_failure_recovery(self, mock_trade_logger_class, mock_prediction_processor_class, mock_blob_manager_class):
         """Test recovery when blob download fails."""
         # Set up blob manager to fail
@@ -388,9 +388,9 @@ class TestPipelineErrorRecovery(unittest.TestCase):
         mock_prediction_processor_class.assert_not_called()
         mock_trade_logger_class.assert_not_called()
     
-    @patch('ml_prediction_processor.BlobStorageManager')
-    @patch('ml_prediction_processor.PredictionProcessor')
-    @patch('ml_prediction_processor.TradeLogger')
+    @patch('blob_storage_manager.BlobStorageManager')
+    @patch('prediction_processor.PredictionProcessor')
+    @patch('trade_logger.TradeLogger')
     def test_alpha_generation_failure_recovery(self, mock_trade_logger_class, mock_prediction_processor_class, mock_blob_manager_class):
         """Test recovery when alpha signal generation fails."""
         # Set up successful blob download
@@ -429,9 +429,9 @@ class TestPipelineErrorRecovery(unittest.TestCase):
         # Verify trade execution was not attempted
         mock_processor.execute_trades.assert_not_called()
     
-    @patch('ml_prediction_processor.BlobStorageManager')
-    @patch('ml_prediction_processor.PredictionProcessor')
-    @patch('ml_prediction_processor.TradeLogger')
+    @patch('blob_storage_manager.BlobStorageManager')
+    @patch('prediction_processor.PredictionProcessor')
+    @patch('trade_logger.TradeLogger')
     def test_trade_execution_failure_recovery(self, mock_trade_logger_class, mock_prediction_processor_class, mock_blob_manager_class):
         """Test recovery when trade execution fails."""
         # Set up successful components up to trade execution
@@ -450,10 +450,9 @@ class TestPipelineErrorRecovery(unittest.TestCase):
         
         mock_processor = Mock()
         mock_prediction_processor_class.return_value = mock_processor
-        mock_processor.generate_alpha_signals.return_value = ({datetime(2025, 1, 15): {'AAPL': 0.05}}, sample_predictions)
         
-        # Set up trade execution to fail
-        mock_processor.execute_trades.side_effect = Exception("Trade execution failed")
+        # Mock process_predictions to fail at trade execution
+        mock_processor.process_predictions.side_effect = Exception("Trade execution failed")
         
         # Execute pipeline
         response = main(self.mock_event)
@@ -465,15 +464,14 @@ class TestPipelineErrorRecovery(unittest.TestCase):
         
         # Verify components were called in order
         mock_blob_manager.download_predictions.assert_called_once()
-        mock_processor.generate_alpha_signals.assert_called_once()
-        mock_processor.execute_trades.assert_called_once()
+        mock_processor.process_predictions.assert_called_once()
         
         # Verify trade logging was not attempted
         mock_trade_logger_class.assert_not_called()
     
-    @patch('ml_prediction_processor.BlobStorageManager')
-    @patch('ml_prediction_processor.PredictionProcessor')
-    @patch('ml_prediction_processor.TradeLogger')
+    @patch('blob_storage_manager.BlobStorageManager')
+    @patch('prediction_processor.PredictionProcessor')
+    @patch('trade_logger.TradeLogger')
     def test_logging_failure_recovery(self, mock_trade_logger_class, mock_prediction_processor_class, mock_blob_manager_class):
         """Test recovery when trade logging fails."""
         # Set up successful components up to logging
@@ -518,9 +516,9 @@ class TestPipelineErrorRecovery(unittest.TestCase):
         mock_processor.execute_trades.assert_called_once()
         mock_logger.log_trade_execution.assert_called_once()
     
-    @patch('ml_prediction_processor.BlobStorageManager')
-    @patch('ml_prediction_processor.PredictionProcessor')
-    @patch('ml_prediction_processor.TradeLogger')
+    @patch('blob_storage_manager.BlobStorageManager')
+    @patch('prediction_processor.PredictionProcessor')
+    @patch('trade_logger.TradeLogger')
     def test_partial_failure_with_cleanup(self, mock_trade_logger_class, mock_prediction_processor_class, mock_blob_manager_class):
         """Test that cleanup still occurs even when pipeline fails."""
         # Set up blob manager with successful download but failed cleanup
@@ -591,9 +589,9 @@ class TestPipelineDataValidation(unittest.TestCase):
         os.environ.clear()
         os.environ.update(self.original_env)
     
-    @patch('ml_prediction_processor.BlobStorageManager')
-    @patch('ml_prediction_processor.PredictionProcessor')
-    @patch('ml_prediction_processor.TradeLogger')
+    @patch('blob_storage_manager.BlobStorageManager')
+    @patch('prediction_processor.PredictionProcessor')
+    @patch('trade_logger.TradeLogger')
     def test_invalid_predictions_data_handling(self, mock_trade_logger_class, mock_prediction_processor_class, mock_blob_manager_class):
         """Test handling of invalid predictions data."""
         # Create invalid predictions data (missing required columns)
@@ -623,9 +621,9 @@ class TestPipelineDataValidation(unittest.TestCase):
         # Verify validation was attempted
         mock_processor.generate_alpha_signals.assert_called_once()
     
-    @patch('ml_prediction_processor.BlobStorageManager')
-    @patch('ml_prediction_processor.PredictionProcessor')
-    @patch('ml_prediction_processor.TradeLogger')
+    @patch('blob_storage_manager.BlobStorageManager')
+    @patch('prediction_processor.PredictionProcessor')
+    @patch('trade_logger.TradeLogger')
     def test_empty_predictions_data_handling(self, mock_trade_logger_class, mock_prediction_processor_class, mock_blob_manager_class):
         """Test handling of empty predictions data."""
         # Create empty predictions DataFrame
@@ -657,9 +655,9 @@ class TestPipelineDataValidation(unittest.TestCase):
         mock_processor.generate_alpha_signals.assert_called_once()
         mock_processor.execute_trades.assert_called_once()
     
-    @patch('ml_prediction_processor.BlobStorageManager')
-    @patch('ml_prediction_processor.PredictionProcessor')
-    @patch('ml_prediction_processor.TradeLogger')
+    @patch('blob_storage_manager.BlobStorageManager')
+    @patch('prediction_processor.PredictionProcessor')
+    @patch('trade_logger.TradeLogger')
     def test_data_quality_validation(self, mock_trade_logger_class, mock_prediction_processor_class, mock_blob_manager_class):
         """Test validation of data quality throughout the pipeline."""
         # Create predictions with some data quality issues

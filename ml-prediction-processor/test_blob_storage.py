@@ -44,9 +44,9 @@ except ImportError as e:
     
     # Create a mock BlobStorageManager for testing if import fails
     class BlobStorageManager:
-        def __init__(self, connection_string=None):
-            self.connection_string = connection_string or os.environ.get('AzureWebJobsStorage')
-            if not self.connection_string:
+        def __init__(self, blob_key=None):
+            self.blob_key = blob_key or os.environ.get('AzureWebJobsStorage')
+            if not self.blob_key:
                 raise ValueError("Azure Storage connection string is required")
         
         def download_predictions(self, run_id, container_name, blob_path=None):
@@ -107,18 +107,18 @@ class TestBlobStorageManagerInitialization(unittest.TestCase):
     @patch('blob_storage_manager.BlobServiceClient.from_connection_string')
     def test_initialization_with_environment_variable(self, mock_blob_service):
         """Test initialization using environment variable."""
-        connection_string = "DefaultEndpointsProtocol=https;AccountName=test;AccountKey=dGVzdGtleQ==;"
-        os.environ['AzureWebJobsStorage'] = connection_string
+        blob_key = "DefaultEndpointsProtocol=https;AccountName=test;AccountKey=dGVzdGtleQ==;"
+        os.environ['AzureWebJobsStorage'] = blob_key
         mock_client = Mock()
         mock_blob_service.return_value = mock_client
         
         manager = BlobStorageManager()
         
-        self.assertEqual(manager.connection_string, connection_string)
+        self.assertEqual(manager.blob_key, blob_key)
         self.assertEqual(manager.blob_service_client, mock_client)
-        mock_blob_service.assert_called_once_with(connection_string)
+        mock_blob_service.assert_called_once_with(blob_key)
     
-    def test_initialization_without_connection_string(self):
+    def test_initialization_without_blob_key(self):
         """Test initialization failure when no connection string is available."""
         # Clear environment variable
         if 'AzureWebJobsStorage' in os.environ:
@@ -130,12 +130,12 @@ class TestBlobStorageManagerInitialization(unittest.TestCase):
         self.assertIn("Azure Storage connection string is required", str(context.exception))
     
     @patch('blob_storage_manager.BlobServiceClient.from_connection_string')
-    def test_initialization_with_invalid_connection_string(self, mock_blob_service):
+    def test_initialization_with_invalid_blob_key(self, mock_blob_service):
         """Test initialization failure with invalid connection string."""
         mock_blob_service.side_effect = Exception("Invalid connection string")
         
         with self.assertRaises(Exception) as context:
-            BlobStorageManager(connection_string="invalid-connection-string")
+            BlobStorageManager(blob_key="invalid-connection-string")
         
         self.assertIn("Failed to initialize BlobStorageManager", str(context.exception))
 
@@ -145,7 +145,7 @@ class TestPredictionsDownload(unittest.TestCase):
     
     def setUp(self):
         """Set up test fixtures before each test method."""
-        self.connection_string = "DefaultEndpointsProtocol=https;AccountName=test;AccountKey=dGVzdGtleQ==;"
+        self.blob_key = "DefaultEndpointsProtocol=https;AccountName=test;AccountKey=dGVzdGtleQ==;"
         self.run_id = "test-run-12345"
         self.container_name = "ml-outputs"
         
@@ -180,7 +180,7 @@ class TestPredictionsDownload(unittest.TestCase):
         mock_blob_client.download_blob.return_value = mock_blob_data
         
         # Test download
-        manager = BlobStorageManager(connection_string=self.connection_string)
+        manager = BlobStorageManager(blob_key=self.blob_key)
         blob_path = "predictions/test-run-12345/predictions.parquet"
         
         result_df = manager.download_predictions(
@@ -220,7 +220,7 @@ class TestPredictionsDownload(unittest.TestCase):
         mock_blob_client.download_blob.return_value = mock_blob_data
         
         # Test download with path that needs predictions.parquet appended
-        manager = BlobStorageManager(connection_string=self.connection_string)
+        manager = BlobStorageManager(blob_key=self.blob_key)
         blob_path = "predictions/test-run-12345"  # No filename
         
         result_df = manager.download_predictions(
@@ -260,7 +260,7 @@ class TestPredictionsDownload(unittest.TestCase):
             mock_blob_client.download_blob.return_value = mock_blob_data
             
             # Test download without blob path (auto-discovery)
-            manager = BlobStorageManager(connection_string=self.connection_string)
+            manager = BlobStorageManager(blob_key=self.blob_key)
             
             result_df = manager.download_predictions(
                 run_id=self.run_id,
@@ -289,7 +289,7 @@ class TestPredictionsDownload(unittest.TestCase):
         mock_blob_client.exists.return_value = False
         
         # Test download with non-existent blob
-        manager = BlobStorageManager(connection_string=self.connection_string)
+        manager = BlobStorageManager(blob_key=self.blob_key)
         blob_path = "predictions/non-existent-run/predictions.parquet"
         
         with self.assertRaises(ResourceNotFoundError) as context:
@@ -320,7 +320,7 @@ class TestPredictionsDownload(unittest.TestCase):
         mock_blob_client.download_blob.return_value = mock_blob_data
         
         # Test download with empty blob
-        manager = BlobStorageManager(connection_string=self.connection_string)
+        manager = BlobStorageManager(blob_key=self.blob_key)
         blob_path = "predictions/test-run-12345/predictions.parquet"
         
         with self.assertRaises(ValueError) as context:
@@ -351,7 +351,7 @@ class TestPredictionsDownload(unittest.TestCase):
         mock_blob_client.download_blob.return_value = mock_blob_data
         
         # Test download with invalid parquet data
-        manager = BlobStorageManager(connection_string=self.connection_string)
+        manager = BlobStorageManager(blob_key=self.blob_key)
         blob_path = "predictions/test-run-12345/predictions.parquet"
         
         with self.assertRaises(ValueError) as context:
@@ -388,7 +388,7 @@ class TestPredictionsDownload(unittest.TestCase):
         mock_blob_client.download_blob.return_value = mock_blob_data
         
         # Test download with empty DataFrame
-        manager = BlobStorageManager(connection_string=self.connection_string)
+        manager = BlobStorageManager(blob_key=self.blob_key)
         blob_path = "predictions/test-run-12345/predictions.parquet"
         
         with self.assertRaises(ValueError) as context:
@@ -416,7 +416,7 @@ class TestPredictionsDownload(unittest.TestCase):
         mock_blob_client.download_blob.side_effect = ClientAuthenticationError("Authentication failed")
         
         # Test download with authentication error
-        manager = BlobStorageManager(connection_string=self.connection_string)
+        manager = BlobStorageManager(blob_key=self.blob_key)
         blob_path = "predictions/test-run-12345/predictions.parquet"
         
         with self.assertRaises(ClientAuthenticationError):
@@ -432,7 +432,7 @@ class TestPredictionsFileDiscovery(unittest.TestCase):
     
     def setUp(self):
         """Set up test fixtures before each test method."""
-        self.connection_string = "DefaultEndpointsProtocol=https;AccountName=test;AccountKey=dGVzdGtleQ==;"
+        self.blob_key = "DefaultEndpointsProtocol=https;AccountName=test;AccountKey=dGVzdGtleQ==;"
         self.run_id = "test-run-12345"
     
     @patch('blob_storage_manager.BlobServiceClient.from_connection_string')
@@ -464,7 +464,7 @@ class TestPredictionsFileDiscovery(unittest.TestCase):
                 
                 mock_container_client.get_blob_client.side_effect = mock_get_blob_client
                 
-                manager = BlobStorageManager(connection_string=self.connection_string)
+                manager = BlobStorageManager(blob_key=self.blob_key)
                 result = manager._find_predictions_file(mock_container_client, self.run_id)
                 
                 self.assertEqual(result, pattern)
@@ -493,7 +493,7 @@ class TestPredictionsFileDiscovery(unittest.TestCase):
         
         mock_container_client.list_blobs.return_value = [mock_blob1, mock_blob2, mock_blob3]
         
-        manager = BlobStorageManager(connection_string=self.connection_string)
+        manager = BlobStorageManager(blob_key=self.blob_key)
         result = manager._find_predictions_file(mock_container_client, self.run_id)
         
         self.assertEqual(result, f"{self.run_id}/model_outputs/predictions.parquet")
@@ -516,7 +516,7 @@ class TestPredictionsFileDiscovery(unittest.TestCase):
         # Mock empty blob listing
         mock_container_client.list_blobs.return_value = []
         
-        manager = BlobStorageManager(connection_string=self.connection_string)
+        manager = BlobStorageManager(blob_key=self.blob_key)
         
         with self.assertRaises(ResourceNotFoundError) as context:
             manager._find_predictions_file(mock_container_client, self.run_id)
@@ -541,7 +541,7 @@ class TestPredictionsFileDiscovery(unittest.TestCase):
         # Mock error during blob listing
         mock_container_client.list_blobs.side_effect = Exception("Access denied")
         
-        manager = BlobStorageManager(connection_string=self.connection_string)
+        manager = BlobStorageManager(blob_key=self.blob_key)
         
         with self.assertRaises(ResourceNotFoundError):
             manager._find_predictions_file(mock_container_client, self.run_id)
@@ -552,7 +552,7 @@ class TestFileListingAndCleanup(unittest.TestCase):
     
     def setUp(self):
         """Set up test fixtures before each test method."""
-        self.connection_string = "DefaultEndpointsProtocol=https;AccountName=test;AccountKey=dGVzdGtleQ==;"
+        self.blob_key = "DefaultEndpointsProtocol=https;AccountName=test;AccountKey=dGVzdGtleQ==;"
         self.run_id = "test-run-12345"
         self.container_name = "ml-outputs"
     
@@ -576,7 +576,7 @@ class TestFileListingAndCleanup(unittest.TestCase):
         
         mock_container_client.list_blobs.return_value = [mock_blob1, mock_blob2, mock_blob3]
         
-        manager = BlobStorageManager(connection_string=self.connection_string)
+        manager = BlobStorageManager(blob_key=self.blob_key)
         result = manager.list_run_files(self.run_id, self.container_name)
         
         expected_files = [
@@ -621,7 +621,7 @@ class TestFileListingAndCleanup(unittest.TestCase):
         
         mock_container_client.list_blobs.side_effect = mock_list_blobs
         
-        manager = BlobStorageManager(connection_string=self.connection_string)
+        manager = BlobStorageManager(blob_key=self.blob_key)
         result = manager.list_run_files(self.run_id, self.container_name)
         
         expected_files = [
@@ -661,7 +661,7 @@ class TestFileListingAndCleanup(unittest.TestCase):
             mock_blob1, mock_blob2, mock_blob3, mock_blob4, mock_blob5, mock_blob6, mock_blob7
         ]
         
-        manager = BlobStorageManager(connection_string=self.connection_string)
+        manager = BlobStorageManager(blob_key=self.blob_key)
         result = manager.list_run_files(self.run_id, self.container_name)
         
         expected_files = [
@@ -701,7 +701,7 @@ class TestFileListingAndCleanup(unittest.TestCase):
         
         mock_container_client.get_blob_client.side_effect = mock_get_blob_client
         
-        manager = BlobStorageManager(connection_string=self.connection_string)
+        manager = BlobStorageManager(blob_key=self.blob_key)
         result = manager.cleanup_run_files(self.run_id, self.container_name, files_to_delete)
         
         # Verify results
@@ -740,7 +740,7 @@ class TestFileListingAndCleanup(unittest.TestCase):
         
         mock_container_client.get_blob_client.side_effect = mock_get_blob_client
         
-        manager = BlobStorageManager(connection_string=self.connection_string)
+        manager = BlobStorageManager(blob_key=self.blob_key)
         result = manager.cleanup_run_files(self.run_id, self.container_name)  # No file_list provided
         
         # Verify that auto-discovery was used
@@ -777,7 +777,7 @@ class TestFileListingAndCleanup(unittest.TestCase):
         
         mock_container_client.get_blob_client.side_effect = mock_get_blob_client
         
-        manager = BlobStorageManager(connection_string=self.connection_string)
+        manager = BlobStorageManager(blob_key=self.blob_key)
         result = manager.cleanup_run_files(self.run_id, self.container_name, files_to_delete)
         
         # Verify results
@@ -820,7 +820,7 @@ class TestFileListingAndCleanup(unittest.TestCase):
         
         mock_container_client.get_blob_client.side_effect = mock_get_blob_client
         
-        manager = BlobStorageManager(connection_string=self.connection_string)
+        manager = BlobStorageManager(blob_key=self.blob_key)
         result = manager.cleanup_run_files(self.run_id, self.container_name, files_to_delete)
         
         # Verify results
@@ -843,7 +843,7 @@ class TestFileListingAndCleanup(unittest.TestCase):
         mock_client = Mock()
         mock_blob_service.return_value = mock_client
         
-        manager = BlobStorageManager(connection_string=self.connection_string)
+        manager = BlobStorageManager(blob_key=self.blob_key)
         result = manager.cleanup_run_files(self.run_id, self.container_name, [])  # Empty file list
         
         # Verify results
@@ -859,7 +859,7 @@ class TestBlobMetadata(unittest.TestCase):
     
     def setUp(self):
         """Set up test fixtures before each test method."""
-        self.connection_string = "DefaultEndpointsProtocol=https;AccountName=test;AccountKey=dGVzdGtleQ==;"
+        self.blob_key = "DefaultEndpointsProtocol=https;AccountName=test;AccountKey=dGVzdGtleQ==;"
         self.container_name = "ml-outputs"
         self.blob_path = "test-run-12345/predictions.parquet"
     
@@ -890,7 +890,7 @@ class TestBlobMetadata(unittest.TestCase):
         
         mock_blob_client.get_blob_properties.return_value = mock_properties
         
-        manager = BlobStorageManager(connection_string=self.connection_string)
+        manager = BlobStorageManager(blob_key=self.blob_key)
         result = manager.get_blob_metadata(self.blob_path, self.container_name)
         
         # Verify results
@@ -922,7 +922,7 @@ class TestBlobMetadata(unittest.TestCase):
         mock_container_client.get_blob_client.return_value = mock_blob_client
         mock_blob_client.exists.return_value = False
         
-        manager = BlobStorageManager(connection_string=self.connection_string)
+        manager = BlobStorageManager(blob_key=self.blob_key)
         
         with self.assertRaises(ResourceNotFoundError) as context:
             manager.get_blob_metadata(self.blob_path, self.container_name)
@@ -953,7 +953,7 @@ class TestBlobMetadata(unittest.TestCase):
         
         mock_blob_client.get_blob_properties.return_value = mock_properties
         
-        manager = BlobStorageManager(connection_string=self.connection_string)
+        manager = BlobStorageManager(blob_key=self.blob_key)
         result = manager.get_blob_metadata(self.blob_path, self.container_name)
         
         # Verify results handle None values
