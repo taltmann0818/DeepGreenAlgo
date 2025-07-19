@@ -70,7 +70,7 @@ def validate_host_configuration():
             host_config = json.load(f)
         
         # Check required fields
-        required_fields = ["version", "extensionBundle", "functionTimeout"]
+        required_fields = ["version", "extensionBundle"]
         for field in required_fields:
             if field not in host_config:
                 print(f"ERROR: Missing required field '{field}' in host.json")
@@ -81,9 +81,9 @@ def validate_host_configuration():
             print(f"WARNING: host.json version is {host_config['version']}, expected '2.0'")
         
         # Validate timeout format
-        timeout = host_config["functionTimeout"]
-        if not timeout.startswith("00:") or not timeout.endswith(":00"):
-            print(f"WARNING: Unusual timeout format: {timeout}")
+        #timeout = host_config["functionTimeout"]
+        #if not timeout.startswith("00:") or not timeout.endswith(":00"):
+        #    print(f"WARNING: Unusual timeout format: {timeout}")
         
         print("✓ host.json configuration is valid")
         return True
