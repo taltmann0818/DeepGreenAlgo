@@ -50,9 +50,9 @@ jobs:
         echo "Running unit tests..."
         
         # Run tests for ML prediction processor if test files exist
-        if [ -d "ml-prediction-processor" ] && ls ml-prediction-processor/test_*.py 1> /dev/null 2>&1; then
+        if [ -d "ml_prediction_processor" ] && ls ml_prediction_processor/test_*.py 1> /dev/null 2>&1; then
           echo "Running ML prediction processor tests..."
-          python -m pytest ml-prediction-processor/test_*.py -v --tb=short
+          python -m pytest ml_prediction_processor/test_*.py -v --tb=short
         else
           echo "No ML prediction processor tests found, skipping..."
         fi
@@ -98,12 +98,12 @@ jobs:
         # Ensure all required files are present
         echo "Checking function structure..."
         ls -la invocationAML-TFT/
-        ls -la ml-prediction-processor/
+        ls -la ml_prediction_processor/
         
         # Validate function.json files
         echo "Validating function configurations..."
         python -c "import json; json.load(open('invocationAML-TFT/function.json'))"
-        python -c "import json; json.load(open('ml-prediction-processor/function.json'))"
+        python -c "import json; json.load(open('ml_prediction_processor/function.json'))"
         python -c "import json; json.load(open('host.json'))"
         
         echo "Function package prepared successfully"
@@ -152,7 +152,7 @@ jobs:
         echo "- **Commit**: ${{ github.sha }}" >> $GITHUB_STEP_SUMMARY
         echo "- **Deployed Functions**:" >> $GITHUB_STEP_SUMMARY
         echo "  - invocationAML-TFT (Timer Trigger)" >> $GITHUB_STEP_SUMMARY
-        echo "  - ml-prediction-processor (EventGrid Trigger)" >> $GITHUB_STEP_SUMMARY
+        echo "  - ml_prediction_processor (EventGrid Trigger)" >> $GITHUB_STEP_SUMMARY
         echo "- **Deployment Time**: $(date -u)" >> $GITHUB_STEP_SUMMARY
 
 # For more samples to get started with GitHub Action workflows to deploy to Azure, refer to https://github.com/Azure/actions-workflow-samples

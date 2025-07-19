@@ -13,8 +13,8 @@ import os
 from datetime import datetime, timezone
 from typing import Dict, Any
 
-from monitoring_alerts import AlertManager
-from structured_logger import get_logger, LogLevel
+from ml_prediction_processor.monitoring_alerts import AlertManager
+from ml_prediction_processor.structured_logger import get_logger, LogLevel
 
 
 def main(req: func.HttpRequest) -> func.HttpResponse:

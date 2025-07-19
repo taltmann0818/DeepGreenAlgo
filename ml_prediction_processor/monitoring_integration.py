@@ -13,17 +13,17 @@ from typing import Dict, Any, Optional, Callable
 from contextlib import contextmanager
 
 try:
-    from monitoring_alerts import (
+    from ml_prediction_processor.monitoring_alerts import (
         get_alert_manager, track_prediction_metrics, track_trade_execution_metrics,
         track_alpha_generation_metrics, AlertManager
     )
-    from structured_logger import get_logger, LogLevel, ErrorCategory
+    from ml_prediction_processor.structured_logger import get_logger, LogLevel, ErrorCategory
 except ImportError:
-    from monitoring_alerts import (
+    from ml_prediction_processor.monitoring_alerts import (
         get_alert_manager, track_prediction_metrics, track_trade_execution_metrics,
         track_alpha_generation_metrics, AlertManager
     )
-    from structured_logger import get_logger, LogLevel, ErrorCategory
+    from ml_prediction_processor.structured_logger import get_logger, LogLevel, ErrorCategory
 
 
 class MonitoringContext:

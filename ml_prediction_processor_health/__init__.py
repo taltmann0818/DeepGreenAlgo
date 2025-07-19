@@ -14,12 +14,12 @@ import sys
 from datetime import datetime, timezone
 from typing import Dict, Any
 
-# Add the parent directory to the path to import from ml-prediction-processor
-sys.path.append(os.path.join(os.path.dirname(__file__), '..', 'ml-prediction-processor'))
+# Add the parent directory to the path to import from ml_prediction_processor
+sys.path.append(os.path.join(os.path.dirname(__file__), '..', 'ml_prediction_processor'))
 
 try:
-    from monitoring_alerts import AlertManager
-    from structured_logger import get_logger, LogLevel
+    from ml_prediction_processor.monitoring_alerts import AlertManager
+    from ml_prediction_processor.structured_logger import get_logger, LogLevel
 except ImportError:
     # Fallback if imports fail
     AlertManager = None
