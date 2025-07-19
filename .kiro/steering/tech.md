@@ -119,3 +119,9 @@ func azure functionapp publish DeepGreenAlgo --python
 - **Event Type**: `Microsoft.MachineLearningServices.RunCompleted`
 - **Purpose**: Process ML predictions into trades automatically
 - **Runtime**: Python 3.11
+- **Entry Point**: Uses default `main` function (no explicit entryPoint configuration needed)
+
+#### Function Configuration Best Practices
+- Use minimal `function.json` configurations - Azure Functions automatically detects entry points
+- Avoid explicit `entryPoint` declarations unless using non-standard function names
+- Keep function configurations simple and rely on Azure Functions conventions

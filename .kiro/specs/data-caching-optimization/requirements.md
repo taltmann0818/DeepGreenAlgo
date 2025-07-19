@@ -89,3 +89,27 @@ This feature implements a data caching system that stores raw stock data from th
 3. WHEN cache reads timeout THEN the system SHALL immediately fall back to API calls
 4. WHEN cache is unavailable THEN the system SHALL operate normally using direct API access
 5. WHEN cache operations complete THEN the system SHALL not introduce additional latency to trading decisions
+
+### Requirement 8
+
+**User Story:** As a system administrator, I want the invocationAML-TFT function to have the same comprehensive health monitoring and structured logging capabilities as ml-prediction-processor, so that I can monitor and troubleshoot both functions consistently.
+
+#### Acceptance Criteria
+
+1. WHEN invocationAML-TFT function executes THEN the system SHALL use structured logging with correlation IDs and performance metrics
+2. WHEN invocationAML-TFT function encounters errors THEN the system SHALL categorize errors and generate appropriate alerts
+3. WHEN invocationAML-TFT function completes operations THEN the system SHALL track business metrics and performance data
+4. WHEN health checks are requested THEN invocationAML-TFT SHALL provide comprehensive health status including dependencies
+5. WHEN monitoring systems query the function THEN invocationAML-TFT SHALL provide the same monitoring capabilities as ml-prediction-processor
+
+### Requirement 9
+
+**User Story:** As a developer, I want consistent error handling and alerting across both Azure functions, so that I can maintain and troubleshoot the system effectively.
+
+#### Acceptance Criteria
+
+1. WHEN errors occur in invocationAML-TFT THEN the system SHALL use the same error categorization as ml-prediction-processor
+2. WHEN performance issues arise THEN both functions SHALL generate comparable performance alerts and metrics
+3. WHEN external dependencies fail THEN both functions SHALL handle failures consistently with proper fallback mechanisms
+4. WHEN system health is monitored THEN both functions SHALL provide standardized health check endpoints
+5. WHEN alerts are generated THEN both functions SHALL use the same alert severity levels and notification mechanisms

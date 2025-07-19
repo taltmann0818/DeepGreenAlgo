@@ -81,50 +81,65 @@ class CacheManager:
 - Provide unified interface for all cache operations
 - Handle cache cleanup and maintenance
 
-### Enhanced DataFetcher
+### Enhanced DataModule
 
-**Purpose**: Extend existing DataFetcher with cache-first logic
+**Purpose**: Extend existing DataModule (used by invocationAML-TFT) with cache-first logic
 **Interface**:
 ```python
-class DataFetcher:
-    def __init__(self, client, cache_manager: CacheManager = None, ...)
+class DataModule:
+    def __init__(self, config, days=252, sample_size=100, cache_manager: CacheManager = None, ...)
     
-    def fetch_stock_data(self, tickers, workers=20, use_cache=True) -> pd.DataFrame
+    def prepare_data(self, use_cache=True) -> pd.DataFrame
     
-    def _fetch_from_cache_first(self, tickers: List[str], date: str) -> Tuple[pd.DataFrame, List[str]]
+    def _fetch_from_cache_first(self, date: str) -> Optional[pd.DataFrame]
     
     def _merge_cached_and_fresh_data(self, cached_data: pd.DataFrame, 
                                    fresh_data: pd.DataFrame) -> pd.DataFrame
 ```
 
 **Key Responsibilities**:
-- Check cache before making API calls
+- Check cache before making API calls through TickerData components
 - Merge cached and fresh data seamlessly
-- Maintain existing API compatibility
+- Maintain existing API compatibility with prepare_data method
 - Log cache hit/miss statistics
+- Integrate with existing DataModules architecture (technical_indicators, sector_analysis, etc.)
 
 ### Enhanced invocationAML-TFT
 
-**Purpose**: Extend main function to cache raw data alongside processed data
+**Purpose**: Extend main function to cache raw data alongside processed data and add comprehensive health/logging functionality
 **Interface**:
 ```python
 def main(mytimer: func.TimerRequest) -> None:
-    # Existing logic...
+    # NEW: Initialize structured logging and monitoring
+    correlation_id = f"batch-{int(datetime.now(timezone.utc).timestamp())}"
+    logger = get_logger("invocationAML-TFT", correlation_id=correlation_id)
+    alert_manager = AlertManager(correlation_id=correlation_id)
     
-    # NEW: Cache raw data
-    cache_manager = CacheManager(connection_string, "raw-data-cache")
-    cache_manager.store_raw_data(
-        date=t_start.date().isoformat(),
-        market_data=raw_market_data,
-        metadata=cache_metadata
-    )
+    with logger.operation_context("daily_batch_execution"):
+        # Existing logic with enhanced error handling...
+        
+        # NEW: Cache raw data
+        cache_manager = CacheManager(connection_string, "raw-data-cache")
+        cache_manager.store_raw_data(
+            date=t_start.date().isoformat(),
+            market_data=raw_market_data,
+            metadata=cache_metadata
+        )
+        
+        # NEW: Track business metrics
+        logger.log_business_metric("batch_job_executed", 1, "counter")
+        logger.log_business_metric("data_records_processed", len(batch_df), "gauge")
 ```
 
 **Key Responsibilities**:
-- Store raw market data after fetching
+- Store raw market data after fetching with comprehensive error handling
 - Include cache metadata (timestamp, data source, ticker count)
 - Continue normal processing if caching fails
 - Log cache operations for monitoring
+- **NEW**: Implement structured logging with correlation IDs and performance tracking
+- **NEW**: Categorize and alert on errors using the same system as ml-prediction-processor
+- **NEW**: Track business metrics for batch job execution and data processing
+- **NEW**: Provide health check capabilities for monitoring systems
 
 ### Cache Metadata Schema
 
@@ -363,25 +378,68 @@ Expected performance improvements:
 3. **Performance Degradation**: Alert on significant cache performance issues
 4. **Data Quality**: Alert on cache data validation failures
 
+## Health Monitoring and Logging Integration
+
+### Structured Logging Enhancement
+
+The invocationAML-TFT function will be enhanced with the same structured logging capabilities as ml-prediction-processor:
+
+1. **Correlation ID Tracking**: Each batch execution gets a unique correlation ID for request tracing
+2. **Performance Metrics**: Track operation durations, data processing volumes, and throughput
+3. **Business Metrics**: Monitor batch job success rates, data quality metrics, and processing volumes
+4. **Error Categorization**: Categorize errors using the same ErrorCategory enum as ml-prediction-processor
+5. **Context Management**: Use operation contexts for nested operation tracking
+
+### Health Check Integration
+
+```python
+# New health check endpoint for invocationAML-TFT
+def health_check(req: func.HttpRequest) -> func.HttpResponse:
+    """HTTP-triggered health check for batch processing function"""
+    alert_manager = AlertManager(enable_notifications=False)
+    health_results = alert_manager.perform_health_checks()
+    
+    # Additional checks specific to batch processing:
+    # - Azure ML workspace connectivity
+    # - Model availability and version
+    # - Blob storage write permissions
+    # - Data source API connectivity
+    
+    return create_health_response(health_results)
+```
+
+### Alert Management Integration
+
+The same AlertManager from ml-prediction-processor will be integrated to provide:
+
+1. **Error Rate Monitoring**: Track and alert on batch job failure rates
+2. **Performance Degradation**: Alert when batch processing takes longer than expected
+3. **Data Quality Issues**: Alert on data validation failures or incomplete data sets
+4. **External Service Failures**: Monitor Azure ML, Blob Storage, and API connectivity
+5. **Business Metric Thresholds**: Alert when batch jobs fail to process expected data volumes
+
 ## Deployment Considerations
 
 ### Rollout Strategy
 
-1. **Phase 1**: Deploy cache storage in invocationAML-TFT (write-only)
-2. **Phase 2**: Enable cache reading in alpha_pipeline.py with fallback
-3. **Phase 3**: Extend caching to other downstream functions
-4. **Phase 4**: Enable automatic cleanup and monitoring
+1. **Phase 1**: Deploy health/logging enhancements to invocationAML-TFT
+2. **Phase 2**: Deploy cache storage in invocationAML-TFT (write-only)
+3. **Phase 3**: Enable cache reading in alpha_pipeline.py with fallback
+4. **Phase 4**: Extend caching to other downstream functions
+5. **Phase 5**: Enable automatic cleanup and monitoring
 
 ### Configuration Management
 
 1. **Environment Variables**: Add cache configuration to existing environment setup
-2. **Feature Flags**: Use configuration flags to enable/disable caching
+2. **Feature Flags**: Use configuration flags to enable/disable caching and monitoring features
 3. **Backward Compatibility**: Ensure existing functionality works without caching
 4. **Gradual Rollout**: Enable caching incrementally across functions
+5. **Monitoring Configuration**: Standardize monitoring thresholds across both functions
 
 ### Resource Requirements
 
 1. **Storage**: Additional blob storage for raw data cache (estimated 100-500MB per day)
-2. **Compute**: Minimal additional compute overhead for cache operations
+2. **Compute**: Minimal additional compute overhead for cache operations and enhanced logging
 3. **Network**: Reduced network usage due to fewer API calls
-4. **Monitoring**: Additional monitoring for cache operations and metrics
+4. **Monitoring**: Additional monitoring for cache operations, health checks, and metrics
+5. **Logging**: Increased log volume due to structured logging and performance tracking

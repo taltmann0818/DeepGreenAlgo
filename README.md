@@ -22,9 +22,12 @@ A fully implemented event-driven trading system that responds to Azure ML Batch 
 
 #### Core Pipeline Stages
 1. **Event Validation & Processing**: 
-   - Validates EventGrid events from Azure ML batch endpoints
-   - Extracts run metadata and storage locations
-   - Implements comprehensive event schema validation
+   - Validates EventGrid events from Azure ML batch endpoints with enhanced parsing
+   - Supports multiple event data formats (JSON objects, JSON strings, direct properties)
+   - Handles nested EventGrid wrapper formats with automatic data extraction
+   - Extracts run metadata and storage locations with robust fallback handling
+   - Implements comprehensive event schema validation with detailed error logging
+   - Enhanced debugging capabilities with raw event data logging for troubleshooting
 
 2. **Idempotency & Concurrency Control**: 
    - Prevents duplicate processing of the same ML run
@@ -65,7 +68,8 @@ A fully implemented event-driven trading system that responds to Azure ML Batch 
 #### Enhanced Error Handling
 - **Categorized Error Responses**: Client errors (4xx) vs server errors (5xx) for EventGrid retry control
 - **Graceful Degradation**: Pipeline continues even if non-critical steps fail
-- **Comprehensive Logging**: Structured logging with correlation IDs and full context
+- **Comprehensive Logging**: Structured logging with correlation IDs and full context, including raw event data for debugging
+- **Robust Event Processing**: Enhanced EventGrid event parsing with multiple format support, nested data extraction, and detailed error logging
 - **Fallback Execution**: Multiple execution strategies ensure trades can complete under various conditions
 
 This function provides a production-ready, event-driven trading system with enterprise-grade reliability, comprehensive audit trails, and intelligent error handling for regulatory compliance and operational monitoring.
@@ -685,6 +689,19 @@ The ML Prediction Trading Function expects EventGrid events with the following s
   }
 }
 ```
+
+#### Enhanced Event Data Parsing
+The function includes robust event data parsing that handles multiple EventGrid event formats:
+
+- **Multiple Access Methods**: Supports both `get_json()` method and direct `data` property access
+- **String JSON Parsing**: Automatically detects and parses JSON strings in event data
+- **Nested Data Extraction**: Automatically detects and extracts data from EventGrid wrapper formats
+- **EventGrid Format Detection**: Identifies EventGrid wrapper structures (eventType, subject, eventTime) and extracts nested payload data
+- **Fallback Handling**: Gracefully handles missing or malformed event data with multiple parsing strategies
+- **Comprehensive Error Logging**: Logs raw event data and event object structure for debugging when parsing fails
+- **Format Flexibility**: Compatible with different EventGrid event delivery formats and Azure ML event structures
+
+This enhanced parsing ensures reliable processing across different Azure EventGrid configurations, event delivery methods, and Azure ML service event formats.
 
 #### Testing EventGrid Integration
 A sample EventGrid event is provided for testing:

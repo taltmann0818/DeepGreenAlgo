@@ -13,8 +13,8 @@
   - `function.json`: Function binding configuration (timer trigger)
 
 - `ml-prediction-processor/`: EventGrid-triggered function for ML prediction processing
-  - `__init__.py`: Main function entry point with comprehensive error handling
-  - `function.json`: EventGrid trigger configuration for ML completion events
+  - `__init__.py`: Main function entry point with comprehensive error handling (uses default `main` function)
+  - `function.json`: EventGrid trigger configuration for ML completion events (simplified configuration)
   - `blob_storage_manager.py`: Azure Blob Storage operations for prediction files
   - `prediction_processor.py`: Orchestrates ML predictions through alpha pipeline
   - `trade_logger.py`: Comprehensive trade and audit logging to Azure SQL

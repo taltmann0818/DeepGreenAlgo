@@ -57,13 +57,16 @@ def main(eventGridEvent: func.EventGridEvent):
         enable_notifications=True
     )
     
+    # Log raw event data for debugging
     logger.info(
         "ML Prediction Trading Function started",
         extra_fields={
-            'event_type': eventGridEvent.event_type,
-            'event_time': str(eventGridEvent.event_time),
-            'subject': eventGridEvent.subject,
-            'function_start_time': start_time.isoformat()
+            'event_type': getattr(eventGridEvent, 'event_type', 'unknown'),
+            'event_time': str(getattr(eventGridEvent, 'event_time', 'unknown')),
+            'subject': getattr(eventGridEvent, 'subject', 'unknown'),
+            'event_id': getattr(eventGridEvent, 'id', 'unknown'),
+            'function_start_time': start_time.isoformat(),
+            'raw_event_data': str(eventGridEvent)[:500]  # First 500 chars for debugging
         }
     )
     
@@ -529,10 +532,36 @@ def _validate_and_extract_event_data(event: func.EventGridEvent, logger=None) ->
                 'status_code': 400
             }
         
-        # Parse event data
+        # Parse event data - handle both direct data and nested data structures
         try:
-            event_data = event.get_json()
+            # First try to get the data directly
+            if hasattr(event, 'get_json'):
+                event_data = event.get_json()
+            else:
+                # Fallback to accessing data property directly
+                event_data = event.data if hasattr(event, 'data') else {}
+            
+            # If event_data is a string, try to parse it as JSON
+            if isinstance(event_data, str):
+                import json
+                event_data = json.loads(event_data)
+            
+            # Check if the actual ML data is nested under a 'data' key
+            # This is common with EventGrid events where the payload is in event.data
+            if isinstance(event_data, dict) and 'data' in event_data:
+                # Check if this looks like an EventGrid wrapper
+                if any(key in event_data for key in ['eventType', 'subject', 'eventTime']):
+                    logger.info("Detected EventGrid wrapper format, extracting nested data")
+                    event_data = event_data['data']
+                
         except Exception as e:
+            # Log the raw event for debugging
+            logger.error(f"Failed to parse event data. Raw event: {event}", extra_fields={
+                'event_type': getattr(event, 'event_type', 'unknown'),
+                'event_subject': getattr(event, 'subject', 'unknown'),
+                'parse_error': str(e),
+                'event_dir': dir(event) if hasattr(event, '__dict__') else 'no_dict'
+            })
             return {
                 'is_valid': False,
                 'data': None,
@@ -540,29 +569,59 @@ def _validate_and_extract_event_data(event: func.EventGridEvent, logger=None) ->
                 'status_code': 400
             }
         
-        # Validate required fields in event data
-        required_fields = ['runId', 'runStatus']
-        missing_fields = [field for field in required_fields if field not in event_data]
-        if missing_fields:
+        # Log the parsed event data structure for debugging
+        logger.info(f"Parsed event data structure", extra_fields={
+            'event_data_keys': list(event_data.keys()) if isinstance(event_data, dict) else 'not_dict',
+            'event_data_type': type(event_data).__name__,
+            'event_data_sample': str(event_data)[:200]
+        })
+        
+        # Validate required fields in event data - try multiple possible field names
+        run_id_field = None
+        run_status_field = None
+        
+        # Check for runId variations
+        for field in ['runId', 'run_id', 'id', 'runIdentifier']:
+            if field in event_data:
+                run_id_field = field
+                break
+        
+        # Check for runStatus variations  
+        for field in ['runStatus', 'run_status', 'status', 'state']:
+            if field in event_data:
+                run_status_field = field
+                break
+        
+        if not run_id_field:
             return {
                 'is_valid': False,
                 'data': None,
-                'error_message': f"Missing required fields in event data: {missing_fields}",
+                'error_message': f"Missing run ID field in event data. Available fields: {list(event_data.keys())}",
+                'status_code': 400
+            }
+            
+        if not run_status_field:
+            return {
+                'is_valid': False,
+                'data': None,
+                'error_message': f"Missing run status field in event data. Available fields: {list(event_data.keys())}",
                 'status_code': 400
             }
         
         # Check run status - only process completed runs
-        run_status = event_data.get('runStatus')
-        if run_status != 'Completed':
+        run_status = event_data.get(run_status_field)
+        completed_statuses = ['Completed', 'completed', 'SUCCESS', 'success', 'SUCCEEDED', 'succeeded']
+        
+        if run_status not in completed_statuses:
             return {
                 'is_valid': False,
                 'data': None,
-                'error_message': f"Run not completed. Status: {run_status}. Only 'Completed' runs are processed.",
+                'error_message': f"Run not completed. Status: {run_status}. Only completed runs are processed.",
                 'status_code': 200  # Return 200 to prevent EventGrid retries for non-completed runs
             }
         
         # Extract run ID
-        run_id = event_data.get('runId')
+        run_id = event_data.get(run_id_field)
         if not run_id or not isinstance(run_id, str) or len(run_id.strip()) == 0:
             return {
                 'is_valid': False,
@@ -571,17 +630,42 @@ def _validate_and_extract_event_data(event: func.EventGridEvent, logger=None) ->
                 'status_code': 400
             }
         
-        # Extract and validate storage location
-        storage_location = event_data.get('outputLocation')
-        if not storage_location:
-            # Try alternative field names that might be used
-            storage_location = event_data.get('storageLocation') or event_data.get('outputPath')
+        # Extract and validate storage location - try multiple possible field names and nested structures
+        storage_location = None
+        storage_location_fields = [
+            'outputLocation', 'storageLocation', 'outputPath', 'output_location', 
+            'storage_location', 'output_path', 'dataPath', 'data_path',
+            'artifactLocation', 'artifact_location'
+        ]
+        
+        for field in storage_location_fields:
+            if field in event_data:
+                storage_location = event_data[field]
+                break
+        
+        # Also check nested structures like outputs.outputLocation
+        if not storage_location and 'outputs' in event_data:
+            outputs = event_data['outputs']
+            if isinstance(outputs, dict):
+                for field in storage_location_fields:
+                    if field in outputs:
+                        storage_location = outputs[field]
+                        break
+        
+        # Check properties nested structure
+        if not storage_location and 'properties' in event_data:
+            properties = event_data['properties']
+            if isinstance(properties, dict):
+                for field in storage_location_fields:
+                    if field in properties:
+                        storage_location = properties[field]
+                        break
         
         if not storage_location:
             return {
                 'is_valid': False,
                 'data': None,
-                'error_message': "Missing storage location in event data. Expected 'outputLocation', 'storageLocation', or 'outputPath' field.",
+                'error_message': f"Missing storage location in event data. Available fields: {list(event_data.keys())}. Checked fields: {storage_location_fields}",
                 'status_code': 400
             }
         

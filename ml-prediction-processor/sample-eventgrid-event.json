@@ -1,30 +1,20 @@
-[
-  {
-    "id": "12345678-1234-1234-1234-123456789012",
-    "eventType": "Microsoft.MachineLearningServices.RunCompleted",
-    "subject": "/subscriptions/12345678-1234-1234-1234-123456789012/resourceGroups/ml-rg/providers/Microsoft.MachineLearningServices/workspaces/deepgreen-ml-workspace/runs/batch-endpoint-run-20250117-103000",
-    "eventTime": "2025-01-17T10:30:00.000Z",
-    "data": {
-      "runId": "batch-endpoint-run-20250117-103000",
-      "runStatus": "Completed",
-      "outputLocation": "https://deepgreenstorage.blob.core.windows.net/ml-predictions/batch-endpoint-run-20250117-103000/predictions.parquet",
-      "experimentName": "ml-prediction-batch",
-      "runType": "BatchInference",
-      "properties": {
-        "modelName": "deepgreen-tft-model",
-        "modelVersion": "1.0.0",
-        "datasetName": "market-data-20250117",
-        "predictionCount": 500,
-        "completedAt": "2025-01-17T10:30:00.000Z"
-      },
-      "tags": {
-        "environment": "production",
-        "pipeline": "daily-predictions",
-        "source": "azure-ml-batch-endpoint"
-      }
-    },
-    "dataVersion": "1.0",
-    "metadataVersion": "1",
-    "topic": "/subscriptions/12345678-1234-1234-1234-123456789012/resourceGroups/ml-rg/providers/Microsoft.EventGrid/topics/ml-predictions-topic"
-  }
-]
+{
+  "id": "12345678-1234-1234-1234-123456789012",
+  "eventType": "Microsoft.MachineLearningServices.RunCompleted",
+  "subject": "/subscriptions/sub-id/resourceGroups/rg-name/providers/Microsoft.MachineLearningServices/workspaces/workspace-name/runs/run-12345",
+  "eventTime": "2025-01-19T10:30:00.000Z",
+  "data": {
+    "runId": "run-12345",
+    "runStatus": "Completed",
+    "experimentName": "batch-prediction-experiment",
+    "runType": "batch",
+    "outputLocation": "https://storage.blob.core.windows.net/ml-outputs/run-12345/predictions.json",
+    "properties": {
+      "azureml.git.repository_uri": "https://github.com/user/repo",
+      "azureml.git.branch": "main",
+      "azureml.git.commit": "abc123"
+    }
+  },
+  "dataVersion": "1.0",
+  "metadataVersion": "1"
+}
