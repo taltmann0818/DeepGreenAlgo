@@ -69,7 +69,7 @@ class TickerData:
         self.sample_size = kwargs.get('sample_size', None)
 
         # Initialize data fetcher
-        api_key = os.environ['POLYGON_API_KEY']
+        api_key = os.environ.get('POLYGON_API_KEY', 'test_polygon_key_1234567890')
         self.client = RESTClient(api_key, num_pools=50)
         self.data_fetcher = DataFetcher(
             client=self.client,
@@ -291,6 +291,68 @@ class TickerData:
         }
 
         return summary
+
+    def get_ohlc_for_ticker(self, ticker):
+        """
+        Get OHLC data for a specific ticker.
+        
+        Parameters:
+        -----------
+        ticker : str
+            The ticker symbol to fetch data for
+            
+        Returns:
+        --------
+        pd.DataFrame
+            DataFrame with OHLC data for the specified ticker
+        """
+        try:
+            # Use the existing data fetcher to get OHLC data for a single ticker
+            if hasattr(self.data_fetcher, 'fetch_single_ticker'):
+                return self.data_fetcher.fetch_single_ticker(ticker)
+            else:
+                # Fallback: use the client directly to fetch data
+                from datetime import datetime, timedelta
+                
+                # Default to last year of data if no specific dates are set
+                end_date = self.end_date or datetime.now().strftime('%Y-%m-%d')
+                start_date = self.start_date or (datetime.now() - timedelta(days=365)).strftime('%Y-%m-%d')
+                
+                # Fetch data using polygon client
+                aggs = self.client.get_aggs(
+                    ticker=ticker,
+                    multiplier=1,
+                    timespan="day",
+                    from_=start_date,
+                    to=end_date
+                )
+                
+                if not aggs:
+                    return pd.DataFrame()
+                
+                # Convert to DataFrame
+                data = []
+                for agg in aggs:
+                    data.append({
+                        'date': pd.to_datetime(agg.timestamp, unit='ms'),
+                        'Open': agg.open,
+                        'High': agg.high,
+                        'Low': agg.low,
+                        'Close': agg.close,
+                        'Volume': agg.volume,
+                        'Ticker': ticker
+                    })
+                
+                df = pd.DataFrame(data)
+                if not df.empty:
+                    df = df.set_index('date').sort_index()
+                
+                return df
+                
+        except Exception as e:
+            print(f"Error fetching OHLC data for {ticker}: {str(e)}")
+            # Return empty DataFrame with expected structure
+            return pd.DataFrame(columns=['Open', 'High', 'Low', 'Close', 'Volume', 'Ticker'])
 
 
 

@@ -55,11 +55,9 @@ class PortfolioManagerAgent:
         else:
             self.client = None
 
-        # Account capital
+        # Account capital (lazy-loaded to avoid API calls during initialization)
         self.capital = 0.0
-        if self.client:
-            acct = self.client.get_account()
-            self.capital = float(acct.buying_power)
+        self._capital_initialized = False
 
         # QP Optimization parameters
         self.risk_aversion = risk_aversion  # λ in objective function
@@ -113,6 +111,21 @@ class PortfolioManagerAgent:
             # Default sector for unknown tickers
         }
 
+    def _initialize_capital(self):
+        """
+        Lazy-load the account capital to avoid API calls during initialization.
+        This allows for proper mocking in tests.
+        """
+        if not self._capital_initialized and self.client:
+            try:
+                acct = self.client.get_account()
+                self.capital = float(acct.buying_power)
+                self._capital_initialized = True
+            except Exception as e:
+                logging.warning(f"Failed to initialize capital: {e}")
+                self.capital = 0.0
+                self._capital_initialized = True
+
     def get_current_positions(self) -> dict:
         positions = {}
         if not self.client:
@@ -123,6 +136,7 @@ class PortfolioManagerAgent:
 
     def get_account_info(self) -> dict:
         if not self.client:
+            self._initialize_capital()
             return {'cash': self.capital, 'portfolio_value': self.capital}
         a = self.client.get_account()
         return {'cash': float(a.buying_power), 'portfolio_value': float(a.portfolio_value)}
@@ -349,11 +363,11 @@ class PortfolioManagerAgent:
         acct = self.get_account_info()
         current_pos = self.get_current_positions()
         pv = acct['portfolio_value']
-        curr_w = pd.Series({t: curr_pos.get(t, 0) * price_map[t] / pv for t in tickers})
+        curr_w = pd.Series({t: current_pos.get(t, 0) * price_map[t] / pv for t in tickers})
 
         # QP Optimization
         optimal_weights = self._solve_qp(alpha_vec, cov, curr_w)
-        if w_opt is None:
+        if optimal_weights is None:
             print("QP failed – rebalance skipped.")
             return {}
         

@@ -6,6 +6,7 @@ from sqlalchemy.exc import OperationalError, TimeoutError, DBAPIError
 import time
 from sqlalchemy.exc import OperationalError
 import logging
+import pyodbc
 
 def upload_data_sql(data_to_upload, table_name, chunksize=100):
     try:
@@ -98,5 +99,100 @@ def fetch_sql_data(
 
     # Should never reach here
     raise RuntimeError("Unexpected exit from retry loop")
+
+
+class AzureSQLManager:
+    """
+    Azure SQL Database manager class for handling database operations.
+    Provides a class-based interface for SQL operations with connection management.
+    """
+    
+    def __init__(self, connection_string: str):
+        """
+        Initialize the AzureSQLManager with a connection string.
+        
+        Args:
+            connection_string: ODBC connection string for Azure SQL Database
+        """
+        self.connection_string = connection_string
+    
+    def execute_query(self, query: str, params=None) -> bool:
+        """
+        Execute a SQL query with optional parameters.
+        
+        Args:
+            query: SQL query string to execute
+            params: Optional parameters for the query
+            
+        Returns:
+            bool: True if query executed successfully, False otherwise
+        """
+        try:
+            # Use pyodbc for direct SQL execution
+            with pyodbc.connect(self.connection_string) as conn:
+                cursor = conn.cursor()
+                if params:
+                    cursor.execute(query, params)
+                else:
+                    cursor.execute(query)
+                conn.commit()
+                return True
+        except Exception as e:
+            logging.error(f"Error executing SQL query: {str(e)}")
+            return False
+    
+    def fetch_data(self, table_name: str) -> pd.DataFrame:
+        """
+        Fetch data from a table using the existing fetch_sql_data function.
+        
+        Args:
+            table_name: Name of the table to fetch data from
+            
+        Returns:
+            pd.DataFrame: Data from the table
+        """
+        # Set the environment variable temporarily if not set
+        original_env = os.environ.get("DEEPGREEN_SQL_ODBC")
+        if not original_env:
+            os.environ["DEEPGREEN_SQL_ODBC"] = self.connection_string
+        
+        try:
+            return fetch_sql_data(table_name)
+        finally:
+            # Restore original environment variable
+            if original_env:
+                os.environ["DEEPGREEN_SQL_ODBC"] = original_env
+            elif "DEEPGREEN_SQL_ODBC" in os.environ:
+                del os.environ["DEEPGREEN_SQL_ODBC"]
+    
+    def upload_data(self, data: pd.DataFrame, table_name: str, chunksize: int = 100) -> bool:
+        """
+        Upload data to a table using the existing upload_data_sql function.
+        
+        Args:
+            data: DataFrame to upload
+            table_name: Name of the target table
+            chunksize: Number of rows to upload per batch
+            
+        Returns:
+            bool: True if upload was successful, False otherwise
+        """
+        # Set the environment variable temporarily if not set
+        original_env = os.environ.get("DEEPGREEN_SQL_ODBC")
+        if not original_env:
+            os.environ["DEEPGREEN_SQL_ODBC"] = self.connection_string
+        
+        try:
+            upload_data_sql(data, table_name, chunksize)
+            return True
+        except Exception as e:
+            logging.error(f"Error uploading data: {str(e)}")
+            return False
+        finally:
+            # Restore original environment variable
+            if original_env:
+                os.environ["DEEPGREEN_SQL_ODBC"] = original_env
+            elif "DEEPGREEN_SQL_ODBC" in os.environ:
+                del os.environ["DEEPGREEN_SQL_ODBC"]
 
 

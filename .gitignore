@@ -121,3 +121,7 @@ local.settings.json
 
 # Jupyter
 *.ipynb
+
+# Coding LLM Agents
+.junie
+.kiro
