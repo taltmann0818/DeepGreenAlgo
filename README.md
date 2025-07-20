@@ -25,7 +25,7 @@ A fully implemented event-driven trading system that responds to Azure ML Batch 
    - Validates EventGrid events from Azure ML batch endpoints with enhanced parsing
    - Supports multiple event data formats (JSON objects, JSON strings, direct properties)
    - Handles nested EventGrid wrapper formats with automatic data extraction
-   - Extracts run metadata and storage locations with robust fallback handling
+   - **Standardized Storage Path**: Uses consistent `azureml/{run_id}/score/predictions.parquet` path format
    - Implements comprehensive event schema validation with detailed error logging
    - **Intelligent Status Validation**: Run status field is optional - assumes completion based on event type when status field is missing
    - Enhanced debugging capabilities with raw event data logging for troubleshooting
@@ -36,9 +36,10 @@ A fully implemented event-driven trading system that responds to Azure ML Batch 
    - Uses correlation IDs for request tracking
 
 3. **Blob Storage Management**: 
-   - Downloads ML prediction files (parquet format) from Azure Blob Storage
-   - Validates prediction data structure and quality
-   - Implements cleanup operations for temporary files
+   - Downloads ML prediction files (parquet format) from standardized Azure ML paths
+   - **Simplified Path Resolution**: Uses consistent `azureml/{run_id}/score/predictions.parquet` format
+   - Validates prediction data structure and quality with comprehensive error handling
+   - Implements cleanup operations for temporary files with intelligent file discovery
 
 4. **Alpha Pipeline Processing**: 
    - Processes predictions through the existing alpha pipeline
@@ -685,18 +686,26 @@ The ML Prediction Trading Function expects EventGrid events with the following s
   "data": {
     "runId": "batch-endpoint-run-20250117-103000",
     "runStatus": "Completed",  // Optional - assumes "Completed" if missing based on event type
-    "outputLocation": "https://storage.blob.core.windows.net/ml-predictions/path/to/predictions.parquet",
     "experimentName": "ml-prediction-batch",
     "runType": "BatchInference"
   }
 }
 ```
 
+#### Standardized Storage Path Architecture
+The system now uses a **standardized Azure ML blob storage path** instead of parsing dynamic storage locations from EventGrid events:
+
+- **Standard Path Format**: `azureml/{run_id}/score/predictions.parquet`
+- **Default Container**: `ml-outputs` (configurable via `BLOB_CONTAINER` environment variable)
+- **Simplified Configuration**: No need to parse complex storage URLs from event data
+- **Consistent File Location**: All Azure ML batch endpoints store predictions at the standard path
+
 #### Event Validation Logic
-- **Required Fields**: Only `runId` and `outputLocation` are strictly required
+- **Required Fields**: Only `runId` is strictly required - storage location is automatically determined
 - **Optional Status Field**: `runStatus` is optional - when missing, the function assumes "Completed" status based on the `Microsoft.MachineLearningServices.RunCompleted` event type
 - **Status Validation**: When present, status must be one of: `Completed`, `completed`, `SUCCESS`, `success`, `SUCCEEDED`, `succeeded`
 - **Flexible Field Names**: Supports multiple field name variations (e.g., `runId`, `run_id`, `id`, `runIdentifier`)
+- **Automatic Path Generation**: Blob path is automatically generated as `azureml/{run_id}/score/predictions.parquet`
 ```
 
 #### Enhanced Event Data Parsing
