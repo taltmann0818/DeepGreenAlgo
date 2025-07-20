@@ -317,6 +317,11 @@ class PredictionProcessor:
             self.logger.info(f"Retrieved price data for {len(current_prices)} tickers")
             self.logger.info(f"Price history shape: {price_history.shape}")
             
+            # Log data quality metrics
+            if not price_history.empty:
+                missing_data_pct = (price_history.isnull().sum() / len(price_history) * 100).round(1)
+                self.logger.info(f"Missing data percentage by ticker: {missing_data_pct.to_dict()}")
+            
             return current_prices, price_history
             
         except Exception as e:

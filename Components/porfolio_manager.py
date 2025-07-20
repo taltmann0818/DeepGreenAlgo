@@ -324,7 +324,7 @@ class PortfolioManagerAgent:
         alpha_vec = pd.Series(pruned_alpha, index=tickers)
 
         # Estimate risk model
-        price_hist_subset = price_history[tickers].dropna()
+        price_hist_subset = price_history[tickers]
         if len(price_hist_subset) < 30:
             self.logger.info("Insufficient price history for risk estimation")
             return {}
