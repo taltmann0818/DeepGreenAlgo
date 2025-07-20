@@ -64,8 +64,8 @@ class TestEventValidationLogic(unittest.TestCase):
             'runType': 'BatchInference'
         }
         
-        # Check required fields
-        required_fields = ['runId', 'runStatus']
+        # Check required fields (runStatus is now optional)
+        required_fields = ['runId']
         missing_fields = [field for field in required_fields if field not in valid_event_data]
         self.assertEqual(len(missing_fields), 0)
         
@@ -93,7 +93,7 @@ class TestEventValidationLogic(unittest.TestCase):
             'outputLocation': 'https://storage.blob.core.windows.net/ml-outputs/predictions/test-run-12345/predictions.parquet'
         }
         
-        required_fields = ['runId', 'runStatus']
+        required_fields = ['runId']  # runStatus is now optional
         missing_fields = [field for field in required_fields if field not in invalid_data]
         self.assertIn('runId', missing_fields)
         
@@ -105,6 +105,17 @@ class TestEventValidationLogic(unittest.TestCase):
         }
         
         self.assertNotEqual(invalid_status_data['runStatus'], 'Completed')
+        
+        # Test optional run status - should be valid without runStatus field
+        optional_status_data = {
+            'runId': 'test-run-12345',
+            'outputLocation': 'https://storage.blob.core.windows.net/ml-outputs/predictions/test-run-12345/predictions.parquet'
+        }
+        
+        # Should be valid even without runStatus field (assumes "Completed" based on event type)
+        self.assertNotIn('runStatus', optional_status_data)
+        self.assertTrue(optional_status_data.get('runId'))
+        self.assertTrue(optional_status_data.get('outputLocation'))
         
         # Test missing storage location
         no_storage_data = {

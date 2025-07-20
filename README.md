@@ -27,6 +27,7 @@ A fully implemented event-driven trading system that responds to Azure ML Batch 
    - Handles nested EventGrid wrapper formats with automatic data extraction
    - Extracts run metadata and storage locations with robust fallback handling
    - Implements comprehensive event schema validation with detailed error logging
+   - **Intelligent Status Validation**: Run status field is optional - assumes completion based on event type when status field is missing
    - Enhanced debugging capabilities with raw event data logging for troubleshooting
 
 2. **Idempotency & Concurrency Control**: 
@@ -683,12 +684,19 @@ The ML Prediction Trading Function expects EventGrid events with the following s
   "eventTime": "2025-01-17T10:30:00.000Z",
   "data": {
     "runId": "batch-endpoint-run-20250117-103000",
-    "runStatus": "Completed",
+    "runStatus": "Completed",  // Optional - assumes "Completed" if missing based on event type
     "outputLocation": "https://storage.blob.core.windows.net/ml-predictions/path/to/predictions.parquet",
     "experimentName": "ml-prediction-batch",
     "runType": "BatchInference"
   }
 }
+```
+
+#### Event Validation Logic
+- **Required Fields**: Only `runId` and `outputLocation` are strictly required
+- **Optional Status Field**: `runStatus` is optional - when missing, the function assumes "Completed" status based on the `Microsoft.MachineLearningServices.RunCompleted` event type
+- **Status Validation**: When present, status must be one of: `Completed`, `completed`, `SUCCESS`, `success`, `SUCCEEDED`, `succeeded`
+- **Flexible Field Names**: Supports multiple field name variations (e.g., `runId`, `run_id`, `id`, `runIdentifier`)
 ```
 
 #### Enhanced Event Data Parsing
@@ -701,8 +709,17 @@ The function includes robust event data parsing that handles multiple EventGrid 
 - **Fallback Handling**: Gracefully handles missing or malformed event data with multiple parsing strategies
 - **Comprehensive Error Logging**: Logs raw event data and event object structure for debugging when parsing fails
 - **Format Flexibility**: Compatible with different EventGrid event delivery formats and Azure ML event structures
+- **Intelligent Status Handling**: Automatically infers completion status from event type when explicit status fields are missing
 
-This enhanced parsing ensures reliable processing across different Azure EventGrid configurations, event delivery methods, and Azure ML service event formats.
+#### Event Processing Improvements
+The latest version includes several key improvements to event processing:
+
+- **Reduced Required Fields**: Only essential fields (`runId`, `outputLocation`) are strictly required, making the function more resilient to varying event schemas
+- **Smart Status Inference**: For `Microsoft.MachineLearningServices.RunCompleted` events, completion status is automatically inferred when not explicitly provided
+- **Enhanced Compatibility**: Better support for different Azure ML event formats and EventGrid delivery patterns
+- **Improved Error Messages**: More descriptive error messages that include available fields when validation fails
+
+This enhanced parsing ensures maximum compatibility with Azure ML EventGrid events while maintaining strict validation for essential data.sures reliable processing across different Azure EventGrid configurations, event delivery methods, and Azure ML service event formats.
 
 #### Testing EventGrid Integration
 A sample EventGrid event is provided for testing:

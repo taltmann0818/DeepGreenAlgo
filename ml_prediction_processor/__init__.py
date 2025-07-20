@@ -576,18 +576,11 @@ def _validate_and_extract_event_data(event: func.EventGridEvent, logger=None) ->
         
         # Validate required fields in event data - try multiple possible field names
         run_id_field = None
-        run_status_field = None
         
         # Check for runId variations
         for field in ['runId', 'run_id', 'id', 'runIdentifier']:
             if field in event_data:
                 run_id_field = field
-                break
-        
-        # Check for runStatus variations  
-        for field in ['runStatus', 'run_status', 'status', 'state']:
-            if field in event_data:
-                run_status_field = field
                 break
         
         if not run_id_field:
@@ -597,26 +590,35 @@ def _validate_and_extract_event_data(event: func.EventGridEvent, logger=None) ->
                 'error_message': f"Missing run ID field in event data. Available fields: {list(event_data.keys())}",
                 'status_code': 400
             }
+        
+        # For Azure ML EventGrid events, the event type "Microsoft.MachineLearningServices.RunCompleted"
+        # already indicates the run is completed, so we don't need to check a separate status field
+        # However, we can optionally check for status if it exists
+        run_status = None
+        run_status_field = None
+        
+        # Check for runStatus variations (optional)
+        for field in ['runStatus', 'run_status', 'status', 'state']:
+            if field in event_data:
+                run_status_field = field
+                run_status = event_data.get(field)
+                break
+        
+        # If status field exists, validate it's a completed status
+        if run_status is not None:
+            completed_statuses = ['Completed', 'completed', 'SUCCESS', 'success', 'SUCCEEDED', 'succeeded']
             
-        if not run_status_field:
-            return {
-                'is_valid': False,
-                'data': None,
-                'error_message': f"Missing run status field in event data. Available fields: {list(event_data.keys())}",
-                'status_code': 400
-            }
-        
-        # Check run status - only process completed runs
-        run_status = event_data.get(run_status_field)
-        completed_statuses = ['Completed', 'completed', 'SUCCESS', 'success', 'SUCCEEDED', 'succeeded']
-        
-        if run_status not in completed_statuses:
-            return {
-                'is_valid': False,
-                'data': None,
-                'error_message': f"Run not completed. Status: {run_status}. Only completed runs are processed.",
-                'status_code': 200  # Non-retryable - this is expected behavior for non-completed runs
-            }
+            if run_status not in completed_statuses:
+                return {
+                    'is_valid': False,
+                    'data': None,
+                    'error_message': f"Run not completed. Status: {run_status}. Only completed runs are processed.",
+                    'status_code': 200  # Non-retryable - this is expected behavior for non-completed runs
+                }
+        else:
+            # No explicit status field - assume completed since event type indicates completion
+            run_status = 'Completed'
+            logger.info(f"No explicit status field found, assuming 'Completed' based on event type")
         
         # Extract run ID
         run_id = event_data.get(run_id_field)
@@ -709,7 +711,7 @@ def _validate_and_extract_event_data(event: func.EventGridEvent, logger=None) ->
             'is_valid': True,
             'data': {
                 'run_id': run_id.strip(),
-                'run_status': run_status,
+                'run_status': run_status or 'Completed',  # Default to 'Completed' if no status field
                 'storage_location': storage_location,
                 'container_name': container_name,
                 'blob_path': blob_path,
