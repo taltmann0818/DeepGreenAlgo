@@ -4,7 +4,7 @@
   "description": "Automatically updates the agent steering documents (tech.md, structure.md, product.md) whenever Kiro makes changes to any files in the codebase to ensure documentation stays current with code changes",
   "version": "1",
   "when": {
-    "type": "fileEdited",
+    "type": "userTriggered",
     "patterns": [
       "**/*.py",
       "**/*.json",

@@ -4,7 +4,7 @@
   "description": "Monitors all Python source files in the repository and triggers documentation updates in README.md when changes are detected",
   "version": "1",
   "when": {
-    "type": "fileEdited",
+    "type": "userTriggered",
     "patterns": [
       "*.py",
       "Components/**/*.py",

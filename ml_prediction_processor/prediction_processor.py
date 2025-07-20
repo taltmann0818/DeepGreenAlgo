@@ -46,6 +46,7 @@ class PredictionProcessor:
         paper_trading: bool = True,
         risk_aversion: float = 0.5,
         max_positions: int = 50,
+        days: int = 252,
         correlation_id: str = None,
         run_id: str = None
     ):
@@ -68,6 +69,7 @@ class PredictionProcessor:
         self.paper_trading = paper_trading
         self.risk_aversion = risk_aversion
         self.max_positions = max_positions
+        self.days = days
         
         # Initialize components
         self.alpha_pipeline = None
@@ -92,8 +94,7 @@ class PredictionProcessor:
         """Initialize alpha pipeline and portfolio manager if not already done."""
         if not self.alpha_pipeline:
             self.alpha_pipeline = AlphaVectorPipeline(
-                polygon_api_key=self.polygon_api_key,
-                volume_threshold=1_000_000.0
+                polygon_api_key=self.polygon_api_key
             )
             
         if not self.portfolio_manager:
@@ -101,13 +102,14 @@ class PredictionProcessor:
                 alpaca_api_key=self.alpaca_api_key,
                 alpaca_api_secret=self.alpaca_api_secret,
                 paper=self.paper_trading,
-                risk_aversion=self.risk_aversion
+                risk_aversion=self.risk_aversion,
+                logger=self.logger
             )
             
         if not self.data_retriever:
             self.data_retriever = TickerData(
                 indicator_list=None,
-                days=252,
+                days=self.days,
                 prediction_mode=True
             )
     
@@ -364,48 +366,6 @@ class PredictionProcessor:
             self.logger.error(f"Portfolio manager connection validation failed: {str(e)}")
             return False
     
-    def _apply_risk_controls(self, alpha_signals: Dict[str, float], price_data: Dict[str, float]) -> Dict[str, float]:
-        """
-        Apply additional risk controls to alpha signals before trade execution.
-        
-        Args:
-            alpha_signals: Raw alpha signals
-            price_data: Current price data
-            
-        Returns:
-            Dict: Risk-adjusted alpha signals
-        """
-        try:
-            # Filter out signals for tickers without valid prices
-            valid_signals = {
-                ticker: signal for ticker, signal in alpha_signals.items()
-                if ticker in price_data and price_data[ticker] > 0
-            }
-            
-            if not valid_signals:
-                self.logger.warning("No valid signals after price filtering")
-                return {}
-            
-            # Apply signal strength threshold (only trade strong signals)
-            signal_threshold = 0.1  # Minimum absolute signal strength
-            strong_signals = {
-                ticker: signal for ticker, signal in valid_signals.items()
-                if abs(signal) >= signal_threshold
-            }
-            
-            # Limit to top signals by absolute strength
-            max_signals = min(self.max_positions, len(strong_signals))
-            if max_signals < len(strong_signals):
-                sorted_signals = sorted(strong_signals.items(), key=lambda x: abs(x[1]), reverse=True)
-                strong_signals = dict(sorted_signals[:max_signals])
-            
-            self.logger.info(f"Risk controls applied: {len(alpha_signals)} -> {len(valid_signals)} -> {len(strong_signals)} signals")
-            return strong_signals
-            
-        except Exception as e:
-            self.logger.error(f"Risk control application failed: {str(e)}")
-            return alpha_signals  # Return original signals as fallback
-    
     def _execute_trades_with_fallback(self, alpha_signals: Dict[str, float], price_data: Dict[str, float], 
                                     price_history: pd.DataFrame) -> Dict[str, Any]:
         """
@@ -470,8 +430,7 @@ class PredictionProcessor:
                 trade_results = self.portfolio_manager.rebalance(
                     alpha_signals=reduced_signals,
                     price_map=price_data,
-                    price_history=price_history,
-                    max_long_positions=reduced_positions
+                    price_history=price_history
                 )
                 
                 if trade_results:
@@ -606,28 +565,9 @@ class PredictionProcessor:
                         'trades': {}
                     }
                 
-                # Apply risk controls
-                risk_adjusted_signals = self._apply_risk_controls(latest_signals, price_data)
-                
-                if not risk_adjusted_signals:
-                    self.logger.warning(
-                        "No signals passed risk controls",
-                        extra_fields={"risk_control_result": "no_tradeable_signals"}
-                    )
-                    return {'status': 'no_tradeable_signals', 'trades': {}}
-                
-                self.logger.info(
-                    f"Proceeding with {len(risk_adjusted_signals)} risk-adjusted signals",
-                    extra_fields={
-                        "original_signals": len(latest_signals),
-                        "risk_adjusted_signals": len(risk_adjusted_signals),
-                        "filter_ratio": len(risk_adjusted_signals) / len(latest_signals) if latest_signals else 0
-                    }
-                )
-                
                 # Execute trades with fallback logic
                 execution_result = self._execute_trades_with_fallback(
-                    risk_adjusted_signals, price_data, price_history
+                    latest_signals, price_data, price_history
                 )
                 
                 # Enhance execution summary
@@ -635,7 +575,6 @@ class PredictionProcessor:
                     'status': execution_result['status'],
                     'execution_date': latest_date,
                     'total_signals': len(latest_signals),
-                    'risk_adjusted_signals': len(risk_adjusted_signals),
                     'execution_method': execution_result.get('method', 'unknown'),
                     'trades_executed': len(execution_result.get('trades', {})),
                     'trades': execution_result.get('trades', {}),

@@ -194,11 +194,6 @@ class AlphaVectorPipeline:
         confidence = (1.0 / width).groupby(df["date"]).transform(lambda x: x / x.max())
         df["alpha_shrunk"] = df["alpha_pure"] * confidence
 
-        # 7) Final mean‑zero, unit‑σ standardisation ---------------------------
-        df["alpha_final"] = df.groupby("date")["alpha_shrunk"].transform(
-            lambda x: ((x - x.mean()) / x.std(ddof=0)).clip(-OUTLIER_CLIP, OUTLIER_CLIP)
-        )       
-
         # ---------------- 7. Pack for the optimiser ----------------------
         if "date" in df.columns and not pd.api.types.is_datetime64_dtype(df["date"]):
             df["date"] = pd.to_datetime(df["date"])

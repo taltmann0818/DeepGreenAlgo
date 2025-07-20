@@ -350,6 +350,11 @@ def _validate_environment(logger=None) -> Dict[str, Any]:
             'default': 'INFO',
             'description': 'Logging level (DEBUG, INFO, WARNING, ERROR)',
             'validator': lambda x: x.upper() in ['DEBUG', 'INFO', 'WARNING', 'ERROR']
+        },
+        'DATA_DAYS': {
+            'default': '252',
+            'description': 'Max number of days in the prediction dataset',
+            'validator': lambda x: x.isdigit() and 1 <= int(x) <= 365
         }
     }
     
@@ -458,6 +463,7 @@ def _validate_environment(logger=None) -> Dict[str, Any]:
         'alpaca_paper_trading': validation_results['optional_vars']['ALPACA_PAPER_TRADING'].lower() == 'true',
         'max_positions': int(validation_results['optional_vars']['MAX_POSITIONS']),
         'risk_aversion': float(validation_results['optional_vars']['RISK_AVERSION']),
+        'data_days': int(validation_results['optional_vars']['DATA_DAYS']),
         'log_level': validation_results['optional_vars']['LOG_LEVEL'],
         'validation_warnings': validation_results['validation_warnings'],
         'validation_errors': validation_results['validation_errors']
@@ -864,7 +870,8 @@ def _execute_full_pipeline(
             alpaca_api_secret=config['alpaca_api_secret'],
             paper_trading=config['alpaca_paper_trading'],
             risk_aversion=config['risk_aversion'],
-            max_positions=config['max_positions']
+            max_positions=config['max_positions'],
+            days=config['data_days'],
         )
         trade_logger = TradeLogger(run_id=run_id)
         

@@ -42,6 +42,7 @@ class PortfolioManagerAgent:
         market_impact_coeff: float = 0.0,
         reserve_fraction: float = 0.02,
         min_position_size: float = 0.01,
+        logger = None,
     ):
         # Alpaca client
         if alpaca_api_key and alpaca_api_secret:
@@ -55,9 +56,11 @@ class PortfolioManagerAgent:
         else:
             self.client = None
 
-        # Account capital (lazy-loaded to avoid API calls during initialization)
+        # Account capital
         self.capital = 0.0
-        self._capital_initialized = False
+        if self.client:
+            acct = self.client.get_account()
+            self.capital = float(acct.buying_power)
 
         # QP Optimization parameters
         self.risk_aversion = risk_aversion  # λ in objective function
@@ -77,6 +80,10 @@ class PortfolioManagerAgent:
         self.volatility_lookback = 252  # 1 year
         self.correlation_lookback = 126  # 6 months
         self.half_life = 63  # 3 months for exponential weighting
+
+        # Azure logger
+        if logger is not None:
+            self.logger = logger
 
     def _get_default_sector_map(self) -> Dict[str, str]:
         """
@@ -111,21 +118,6 @@ class PortfolioManagerAgent:
             # Default sector for unknown tickers
         }
 
-    def _initialize_capital(self):
-        """
-        Lazy-load the account capital to avoid API calls during initialization.
-        This allows for proper mocking in tests.
-        """
-        if not self._capital_initialized and self.client:
-            try:
-                acct = self.client.get_account()
-                self.capital = float(acct.buying_power)
-                self._capital_initialized = True
-            except Exception as e:
-                logging.warning(f"Failed to initialize capital: {e}")
-                self.capital = 0.0
-                self._capital_initialized = True
-
     def get_current_positions(self) -> dict:
         positions = {}
         if not self.client:
@@ -157,7 +149,7 @@ class PortfolioManagerAgent:
             if qty < 1e-4:
                 results[sym] = {'status':'skipped'}; continue
             req = MarketOrderRequest(symbol=sym, qty=qty, side=OrderSide.SELL, time_in_force=TimeInForce.DAY)
-            #order = self.client.submit_order(req)
+            order = self.client.submit_order(req)
             results[sym] = {'side':'sell','qty':qty}#,'id':order.id}
         # Then buys
         for sym, delta in trade_sizes.items():
@@ -169,7 +161,7 @@ class PortfolioManagerAgent:
             if qty < 1e-4:
                 results[sym] = {'status':'skipped'}; continue
             req = MarketOrderRequest(symbol=sym, qty=qty, side=OrderSide.BUY, time_in_force=TimeInForce.DAY)
-            #order = self.client.submit_order(req)
+            order = self.client.submit_order(req)
             results[sym] = {'side':'buy','qty':qty}#,'id':order.id}
         return results
 
@@ -197,27 +189,6 @@ class PortfolioManagerAgent:
             impact_costs = self.market_impact_coeff * (np.abs(delta_w) ** 1.5).sum()
 
         return linear_costs + impact_costs
-
-    def _build_sector_constraints(self, tickers: List[str]) -> Tuple[np.ndarray, np.ndarray]:
-        """
-        Build sector exposure constraint matrices.
-        Returns A_sector, b_sector such that A_sector @ w <= b_sector
-        """
-        sectors = list(set(self.sector_map.get(ticker, 'Other') for ticker in tickers))
-        n_sectors = len(sectors)
-        n_assets = len(tickers)
-
-        # Create sector exposure matrix
-        A_sector = np.zeros((n_sectors, n_assets))
-        for i, sector in enumerate(sectors):
-            for j, ticker in enumerate(tickers):
-                if self.sector_map.get(ticker, 'Other') == sector:
-                    A_sector[i, j] = 1.0
-
-        # Sector limits
-        b_sector = np.full(n_sectors, self.max_sector_pct)
-
-        return A_sector, b_sector
 
     def _estimate_risk_model(self, price_history: pd.DataFrame) -> pd.DataFrame:
         """
@@ -326,13 +297,13 @@ class PortfolioManagerAgent:
         # --- 0) Quick sanity – prune missing prices ----------------------
         universe = [t for t in alpha_signals if t in price_map and price_map[t] > 0]
         if not universe:
-            print("No tradable tickers with prices – aborting rebalance.")
+            self.logger.info("No tradable tickers with prices - aborting rebalance.")
             return {}
             
         # Sort by *positive* alpha and keep top‑K ------------------------
         pos_alpha = {t: a for t, a in alpha_signals.items() if a > 0.0 and t in universe}
         if not pos_alpha:
-            print("No positive‑alpha names – nothing to buy.")
+            self.logger.info("No positive-alpha names - nothing to buy.")
             return {}
         top_tickers = sorted(pos_alpha, key=pos_alpha.get, reverse=True)[:max_long_positions]
 
@@ -343,11 +314,11 @@ class PortfolioManagerAgent:
         # Align price history subset ------------------------------------
         missing_hist = [t for t in tickers if t not in price_history.columns]
         if missing_hist:
-            print(f"Price history missing for {len(missing_hist)} tickers → dropped: {missing_hist[:5]}…")
+            self.logger.info(f"Price history missing for {len(missing_hist)} tickers → dropped: {missing_hist[:5]}…")
             tickers = [t for t in tickers if t not in missing_hist]
             pruned_alpha = {t: pruned_alpha[t] for t in tickers}
         if len(tickers) < 2:
-            print("Too few tickers after pruning – rebalance skipped.")
+            self.logger.info("Too few tickers after pruning - rebalance skipped.")
             return {}
 
         alpha_vec = pd.Series(pruned_alpha, index=tickers)
@@ -355,7 +326,7 @@ class PortfolioManagerAgent:
         # Estimate risk model
         price_hist_subset = price_history[tickers].dropna()
         if len(price_hist_subset) < 30:
-            print("Insufficient price history for risk estimation")
+            self.logger.info("Insufficient price history for risk estimation")
             return {}
         cov = price_hist_subset.pct_change().dropna().cov()
 
@@ -368,7 +339,7 @@ class PortfolioManagerAgent:
         # QP Optimization
         optimal_weights = self._solve_qp(alpha_vec, cov, curr_w)
         if optimal_weights is None:
-            print("QP failed – rebalance skipped.")
+            self.logger.info("QP failed - rebalance skipped.")
             return {}
         
         # Calculate position targets
@@ -401,11 +372,10 @@ class PortfolioManagerAgent:
         trade_sizes = trade_sizes.where(np.abs(trade_sizes) >= min_trade_shares, 0.0)
 
         trade_dict = {t: float(trade_sizes[t]) for t in tickers if abs(trade_sizes[t]) > 1e-6}
-        #logging.info(f"Portfolio optimization result: {trade_dict}")
 
         # Execute trades
         if trade_dict:
             return self.execute_trades(trade_dict, price_map)
         else:
-            print("No significant trades to execute")
+            self.logger.info("No significant trades to execute")
             return {}
