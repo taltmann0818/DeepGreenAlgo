@@ -287,13 +287,12 @@ class PredictionProcessor:
                 )
                 raise RuntimeError(f"Alpha signal generation failed: {str(e)}")
     
-    def _get_price_data(self, tickers: list, lookback_days: int = 252) -> Tuple[Dict[str, float], pd.DataFrame]:
+    def _get_price_data(self, tickers: list) -> Tuple[Dict[str, float], pd.DataFrame]:
         """
         Retrieve current prices and historical price data for given tickers.
         
         Args:
             tickers: List of ticker symbols
-            lookback_days: Number of days of historical data to retrieve
             
         Returns:
             Tuple containing:
@@ -304,33 +303,16 @@ class PredictionProcessor:
         
         try:
             # Get historical data for all tickers
-            price_history_list = []
+            stock_data = self.data_retriever.preprocess_data().reset_index()
+            stock_data = stock_data[stock_data['Ticker'].isin(tickers)]
+    
+            price_history = stock_data.pivot(index="date", columns="Ticker", values="Close").sort_index()
+
             current_prices = {}
-            
-            for ticker in tickers:
-                try:
-                    # Get OHLC data for this ticker
-                    ticker_data = self.data_retriever.get_ohlc_for_ticker(ticker)
-                    
-                    if ticker_data is not None and len(ticker_data) > 0:
-                        # Get current price (most recent close)
-                        current_prices[ticker] = float(ticker_data['Close'].iloc[-1])
-                        
-                        # Add to price history
-                        price_series = ticker_data['Close'].copy()
-                        price_series.name = ticker
-                        price_history_list.append(price_series)
-                        
-                except Exception as e:
-                    self.logger.warning(f"Failed to get price data for {ticker}: {e}")
-                    continue
-            
-            # Combine price history into DataFrame
-            if price_history_list:
-                price_history = pd.concat(price_history_list, axis=1)
-                price_history = price_history.dropna()
-            else:
-                price_history = pd.DataFrame()
+            for ticker in selected_tickers:
+                ticker_data = stock_data[stock_data['Ticker'] == ticker]
+                if not ticker_data.empty:
+                    current_prices[ticker] = ticker_data['Close'].iloc[-1]
             
             self.logger.info(f"Retrieved price data for {len(current_prices)} tickers")
             self.logger.info(f"Price history shape: {price_history.shape}")

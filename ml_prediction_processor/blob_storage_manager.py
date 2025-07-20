@@ -226,9 +226,11 @@ class BlobStorageManager:
                 logger.warning(f"Error listing blobs with prefix {run_id}: {str(e)}")
             
             # Also search common directory patterns
+            t_start = datetime.now(ZoneInfo("America/New_York"))
             search_prefixes = [
                 f"azureml/{run_id}",
-                f"azureml/{run_id}-setup"
+                f"azureml/{run_id}-setup",
+                f"tft-batch-inputs/batch_{t_start.date()}"
             ]
             
             for prefix in search_prefixes:

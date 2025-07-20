@@ -355,6 +355,11 @@ def _validate_environment(logger=None) -> Dict[str, Any]:
             'default': '252',
             'description': 'Max number of days in the prediction dataset',
             'validator': lambda x: x.isdigit() and 1 <= int(x) <= 365
+        },
+        'USE_CLEANUP': {
+            'default': 'false',
+            'description': 'Whether to use BlobManager cleanuo function (true/false)',
+            'validator': lambda x: x.lower() in ['true', 'false']
         }
     }
     
@@ -464,6 +469,7 @@ def _validate_environment(logger=None) -> Dict[str, Any]:
         'max_positions': int(validation_results['optional_vars']['MAX_POSITIONS']),
         'risk_aversion': float(validation_results['optional_vars']['RISK_AVERSION']),
         'data_days': int(validation_results['optional_vars']['DATA_DAYS']),
+        'use_cleanup': validation_results['optional_vars']['USE_CLEANUP'].lower(),
         'log_level': validation_results['optional_vars']['LOG_LEVEL'],
         'validation_warnings': validation_results['validation_warnings'],
         'validation_errors': validation_results['validation_errors']
@@ -1000,35 +1006,36 @@ def _execute_full_pipeline(
             # Continue with cleanup even if logging fails
         
         # Step 5: Cleanup temporary files from blob storage
-        step_start = datetime.utcnow()
-        logger.info(f"[{correlation_id}] Step 5: Cleaning up temporary files...")
-        
-        try:
-            cleanup_results = blob_manager.cleanup_run_files(
-                run_id=run_id,
-                container_name=container_name
-            )
+        if config['use_cleanup'] == 'true':
+            step_start = datetime.utcnow()
+            logger.info(f"[{correlation_id}] Step 5: Cleaning up temporary files...")
             
-            step_duration = (datetime.utcnow() - step_start).total_seconds()
-            pipeline_metrics['timing']['cleanup'] = step_duration
-            
-            if cleanup_results['success_count'] > 0 or cleanup_results['total_files'] == 0:
-                pipeline_metrics['steps_completed'].append('cleanup')
-                logger.info(f"[{correlation_id}] Cleanup completed in {step_duration:.2f}s - "
-                           f"{cleanup_results['success_count']} files deleted, "
-                           f"{cleanup_results['failure_count']} failed")
-            else:
-                pipeline_metrics['steps_failed'].append('cleanup')
-                logger.warning(f"[{correlation_id}] Cleanup had issues - "
-                              f"{cleanup_results['success_count']} files deleted, "
-                              f"{cleanup_results['failure_count']} failed")
+            try:
+                cleanup_results = blob_manager.cleanup_run_files(
+                    run_id=run_id,
+                    container_name=container_name
+                )
                 
-        except Exception as e:
-            step_duration = (datetime.utcnow() - step_start).total_seconds()
-            pipeline_metrics['timing']['cleanup'] = step_duration
-            pipeline_metrics['steps_failed'].append('cleanup')
-            logger.error(f"[{correlation_id}] Cleanup failed: {str(e)}")
-            # Don't fail the entire pipeline for cleanup issues
+                step_duration = (datetime.utcnow() - step_start).total_seconds()
+                pipeline_metrics['timing']['cleanup'] = step_duration
+                
+                if cleanup_results['success_count'] > 0 or cleanup_results['total_files'] == 0:
+                    pipeline_metrics['steps_completed'].append('cleanup')
+                    logger.info(f"[{correlation_id}] Cleanup completed in {step_duration:.2f}s - "
+                            f"{cleanup_results['success_count']} files deleted, "
+                            f"{cleanup_results['failure_count']} failed")
+                else:
+                    pipeline_metrics['steps_failed'].append('cleanup')
+                    logger.warning(f"[{correlation_id}] Cleanup had issues - "
+                                f"{cleanup_results['success_count']} files deleted, "
+                                f"{cleanup_results['failure_count']} failed")
+                    
+            except Exception as e:
+                step_duration = (datetime.utcnow() - step_start).total_seconds()
+                pipeline_metrics['timing']['cleanup'] = step_duration
+                pipeline_metrics['steps_failed'].append('cleanup')
+                logger.error(f"[{correlation_id}] Cleanup failed: {str(e)}")
+                # Don't fail the entire pipeline for cleanup issues
         
         # Calculate total pipeline execution time
         pipeline_end = datetime.utcnow()
