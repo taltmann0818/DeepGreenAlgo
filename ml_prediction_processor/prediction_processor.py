@@ -367,9 +367,9 @@ class PredictionProcessor:
             # Primary execution attempt
             self.logger.info("Attempting primary trade execution...")
 
-            self.logger(f"Alpha Signals: {alpha_signals}")
-            self.logger(f"Current Prices: {price_data}")
-            self.logger(f"Historical Prices: {price_history.head()}")
+            self.logger.info(f"Alpha Signals: {alpha_signals}")
+            self.logger.info(f"Current Prices: {price_data}")
+            self.logger.info(f"Historical Prices: {price_history.head()}")
 
             trade_results = self.portfolio_manager.rebalance(
                 alpha_signals=alpha_signals,
