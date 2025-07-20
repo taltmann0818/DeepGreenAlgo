@@ -133,7 +133,7 @@ class PortfolioManagerAgent:
         a = self.client.get_account()
         return {'cash': float(a.buying_power), 'portfolio_value': float(a.portfolio_value)}
 
-     def execute_trades(self, trade_sizes: dict, price_map: dict) -> dict:
+    def execute_trades(self, trade_sizes: dict, price_map: dict) -> dict:
         results = {}
         if not self.client:
             return {sym: {'status': 'no-client'} for sym in trade_sizes}
