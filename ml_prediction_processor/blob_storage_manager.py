@@ -227,9 +227,8 @@ class BlobStorageManager:
             
             # Also search common directory patterns
             search_prefixes = [
-                f"runs/{run_id}",
-                f"outputs/{run_id}",
-                f"batch-inference/{run_id}"
+                f"azureml/{run_id}",
+                f"azureml/{run_id}-setup"
             ]
             
             for prefix in search_prefixes:
@@ -246,7 +245,7 @@ class BlobStorageManager:
                     continue
             
             # Filter for relevant file types (optional - could clean up all files)
-            relevant_extensions = ['.parquet', '.csv', '.json', '.pkl', '.txt']
+            relevant_extensions = ['.parquet', '.csv', '.json', '.pkl', '.txt','.py']
             filtered_files = []
             
             for file_path in run_files:

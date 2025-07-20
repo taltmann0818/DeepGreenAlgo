@@ -102,7 +102,6 @@ def main(eventGridEvent: func.EventGridEvent):
         
         event_data = validation_result['data']
         run_id = event_data['run_id']
-        storage_location = event_data['storage_location']
         
         # Check for idempotency - prevent duplicate processing
         idempotency_result = _check_idempotency(run_id, correlation_id, logger)
@@ -113,7 +112,6 @@ def main(eventGridEvent: func.EventGridEvent):
         
         logger.info(f"[{correlation_id}] Processing ML run: {run_id}", extra_fields={
             'run_id': run_id,
-            'storage_location': storage_location,
             'container_name': event_data['container_name'],
             'blob_path': event_data['blob_path']
         })
@@ -121,7 +119,6 @@ def main(eventGridEvent: func.EventGridEvent):
         # Execute the full ML prediction to trade execution pipeline
         pipeline_result = _execute_full_pipeline(
             run_id=run_id,
-            storage_location=storage_location,
             container_name=event_data['container_name'],
             blob_path=event_data['blob_path'],
             correlation_id=correlation_id,
@@ -592,8 +589,6 @@ def _validate_and_extract_event_data(event: func.EventGridEvent, logger=None) ->
             }
         
         # For Azure ML EventGrid events, the event type "Microsoft.MachineLearningServices.RunCompleted"
-        # already indicates the run is completed, so we don't need to check a separate status field
-        # However, we can optionally check for status if it exists
         run_status = None
         run_status_field = None
         
@@ -630,67 +625,9 @@ def _validate_and_extract_event_data(event: func.EventGridEvent, logger=None) ->
                 'status_code': 400
             }
         
-        # Extract and validate storage location - try multiple possible field names and nested structures
-        storage_location = None
-        storage_location_fields = [
-            'outputLocation', 'storageLocation', 'outputPath', 'output_location', 
-            'storage_location', 'output_path', 'dataPath', 'data_path',
-            'artifactLocation', 'artifact_location'
-        ]
-        
-        for field in storage_location_fields:
-            if field in event_data:
-                storage_location = event_data[field]
-                break
-        
-        # Also check nested structures like outputs.outputLocation
-        if not storage_location and 'outputs' in event_data:
-            outputs = event_data['outputs']
-            if isinstance(outputs, dict):
-                for field in storage_location_fields:
-                    if field in outputs:
-                        storage_location = outputs[field]
-                        break
-        
-        # Check properties nested structure
-        if not storage_location and 'properties' in event_data:
-            properties = event_data['properties']
-            if isinstance(properties, dict):
-                for field in storage_location_fields:
-                    if field in properties:
-                        storage_location = properties[field]
-                        break
-        
-        if not storage_location:
-            return {
-                'is_valid': False,
-                'data': None,
-                'error_message': f"Missing storage location in event data. Available fields: {list(event_data.keys())}. Checked fields: {storage_location_fields}",
-                'status_code': 400
-            }
-        
-        # Parse storage location URL to extract container and blob path
-        try:
-            parsed_url = urlparse(storage_location)
-            if not parsed_url.netloc or not parsed_url.path:
-                raise ValueError("Invalid URL format")
-            
-            # Extract container name and blob path from URL
-            # Expected format: https://storage.blob.core.windows.net/container/path/to/file
-            path_parts = parsed_url.path.strip('/').split('/', 1)
-            if len(path_parts) < 1:
-                raise ValueError("Cannot extract container name from URL")
-            
-            container_name = path_parts[0]
-            blob_path = path_parts[1] if len(path_parts) > 1 else ""
-            
-        except Exception as e:
-            return {
-                'is_valid': False,
-                'data': None,
-                'error_message': f"Invalid storage location URL format: {storage_location}. Error: {str(e)}",
-                'status_code': 400
-            }
+        # For Azure ML, predictions are stored at a standard path: azureml/{run_id}/score/predictions.parquet
+        container_name = "ml-outputs"  # Default container, can be overridden by environment variable
+        blob_path = f"azureml/{run_id}/score/predictions.parquet"
         
         # Validate experiment name and run type if present (optional validation)
         experiment_name = event_data.get('experimentName', 'unknown')
@@ -701,7 +638,8 @@ def _validate_and_extract_event_data(event: func.EventGridEvent, logger=None) ->
             'run_id': run_id,
             'experiment_name': experiment_name,
             'run_type': run_type,
-            'storage_location': storage_location,
+            'blob_path': blob_path,
+            'container_name': container_name,
             'event_subject': event.subject,
             'event_time': event.event_time
         })
@@ -712,7 +650,6 @@ def _validate_and_extract_event_data(event: func.EventGridEvent, logger=None) ->
             'data': {
                 'run_id': run_id.strip(),
                 'run_status': run_status or 'Completed',  # Default to 'Completed' if no status field
-                'storage_location': storage_location,
                 'container_name': container_name,
                 'blob_path': blob_path,
                 'experiment_name': experiment_name,
@@ -863,7 +800,6 @@ def _mark_processing_complete(run_id: str, correlation_id: str, success: bool, l
 
 def _execute_full_pipeline(
     run_id: str, 
-    storage_location: str, 
     container_name: str, 
     blob_path: str, 
     correlation_id: str,
@@ -882,7 +818,6 @@ def _execute_full_pipeline(
     
     Args:
         run_id: The ML run ID being processed
-        storage_location: Full storage URL for the predictions
         container_name: Blob storage container name
         blob_path: Path to the predictions file within the container
         correlation_id: Correlation ID for logging

@@ -297,7 +297,7 @@ def run(mini_batch: List[str]):
             preds = model.predict(df_in)
 
             # 3) Write predictions
-            out_path = out_dir / f"{in_path.stem}_predictions.parquet"
+            out_path = out_dir / "predictions.parquet"
             preds.to_parquet(out_path, index=False)
             outputs.append(str(out_path))
             print(f"[run] {out_path.name} ({preds.shape})")
