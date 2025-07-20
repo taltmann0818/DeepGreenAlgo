@@ -86,7 +86,7 @@ def main(eventGridEvent: func.EventGridEvent):
         config = _validate_environment()
         
         # Validate EventGrid event and extract data
-        validation_result = _validate_and_extract_event_data(eventGridEvent, logger)
+        validation_result = _validate_and_extract_event_data(eventGridEvent, config['blob_container'], logger)
         if not validation_result['is_valid']:
             logger.error(f"[{correlation_id}] Event validation failed: {validation_result['error_message']}")
             
@@ -495,7 +495,7 @@ def _validate_sql_connection_string(connection_string: str) -> bool:
         return False
 
 
-def _validate_and_extract_event_data(event: func.EventGridEvent, logger=None) -> Dict[str, Any]:
+def _validate_and_extract_event_data(event: func.EventGridEvent, container: str = None, logger=None) -> Dict[str, Any]:
     """
     Comprehensive validation of EventGrid event schema and extraction of required data
     
@@ -633,7 +633,6 @@ def _validate_and_extract_event_data(event: func.EventGridEvent, logger=None) ->
             logger.info(f"Removed 'batchjob-' prefix from run ID: {run_id} -> {clean_run_id}")
         
         # For Azure ML, predictions are stored at a standard path: azureml/{clean_run_id}/score/predictions.parquet
-        container_name = "ml-outputs"  # Default container, can be overridden by environment variable
         blob_path = f"azureml/{clean_run_id}/score/predictions.parquet"
         
         # Validate experiment name and run type if present (optional validation)
@@ -647,7 +646,7 @@ def _validate_and_extract_event_data(event: func.EventGridEvent, logger=None) ->
             'experiment_name': experiment_name,
             'run_type': run_type,
             'blob_path': blob_path,
-            'container_name': container_name,
+            'container_name': container,
             'event_subject': event.subject,
             'event_time': event.event_time
         })
@@ -658,7 +657,7 @@ def _validate_and_extract_event_data(event: func.EventGridEvent, logger=None) ->
             'data': {
                 'run_id': clean_run_id,  # Use the cleaned run ID
                 'run_status': run_status or 'Completed',  # Default to 'Completed' if no status field
-                'container_name': container_name,
+                'container_name': container,
                 'blob_path': blob_path,
                 'experiment_name': experiment_name,
                 'run_type': run_type,
