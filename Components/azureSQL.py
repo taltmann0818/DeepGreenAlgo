@@ -6,7 +6,6 @@ from sqlalchemy.exc import OperationalError, TimeoutError, DBAPIError
 import time
 from sqlalchemy.exc import OperationalError
 import logging
-import pyodbc
 
 def upload_data_sql(data_to_upload, table_name, chunksize=100):
     try:

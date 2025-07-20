@@ -163,14 +163,14 @@ class TradeLogger:
                 return True  # Empty is valid, just no data to log
                 
             # Check for expected columns (some may be optional)
-            expected_columns = ['Ticker', 'alpha_signal']
+            expected_columns = ['Ticker', 'alpha_pure']
             missing_columns = [col for col in expected_columns if col not in alpha_data.columns]
             if missing_columns:
                 self.logger.warning(f"Alpha data missing expected columns: {missing_columns}")
                 
             # Check for reasonable alpha signal ranges
-            if 'alpha_signal' in alpha_data.columns:
-                alpha_stats = alpha_data['alpha_signal'].describe()
+            if 'alpha_pure' in alpha_data.columns:
+                alpha_stats = alpha_data['alpha_pure'].describe()
                 if abs(alpha_stats['mean']) > 2.0 or alpha_stats['std'] > 5.0:
                     self.logger.warning(f"Unusual alpha signal statistics: mean={alpha_stats['mean']:.4f}, std={alpha_stats['std']:.4f}")
             
@@ -270,7 +270,6 @@ class TradeLogger:
                     if not alpha_row.empty:
                         alpha_row = alpha_row.iloc[0]  # Take first match
                         record.update({
-                            'AlphaSignal': float(alpha_row.get('alpha_signal', 0) or 0),
                             'AlphaPure': float(alpha_row.get('alpha_pure', 0) or 0),
                             'AlphaShrunk': float(alpha_row.get('alpha_shrunk', 0) or 0),
                             'MarketBeta': float(alpha_row.get('market_beta', 0) or 0),
@@ -280,7 +279,6 @@ class TradeLogger:
                     else:
                         # Fill with defaults if no alpha data
                         record.update({
-                            'AlphaSignal': 0.0,
                             'AlphaPure': 0.0,
                             'AlphaShrunk': 0.0,
                             'MarketBeta': 0.0,
@@ -368,7 +366,7 @@ class TradeLogger:
             # Ensure proper data types for SQL insertion
             numeric_columns = [
                 'PredictedReturn', 'PredictionConfidenceLow', 'PredictionConfidenceHigh', 'PredictionSigma',
-                'AlphaSignal', 'AlphaPure', 'AlphaShrunk', 'MarketBeta', 'SMBExposure',
+                'AlphaPure', 'AlphaShrunk', 'MarketBeta', 'SMBExposure',
                 'TargetWeight', 'CurrentWeight', 'WeightChange',
                 'SharesTraded', 'ExecutionPrice', 'TradeValue', 'ProcessingDurationMs'
             ]
@@ -419,21 +417,7 @@ class TradeLogger:
         Args:
             formatted_df: Formatted DataFrame ready for SQL insertion
         """
-        if self.sql_connection:
-            # Use the provided SQL connection string
-            original_env = os.environ.get("DEEPGREEN_SQL_ODBC")
-            os.environ["DEEPGREEN_SQL_ODBC"] = self.sql_connection
-            try:
-                upload_data_sql(formatted_df, self.trade_execution_table, chunksize=50)
-            finally:
-                # Restore original environment variable
-                if original_env:
-                    os.environ["DEEPGREEN_SQL_ODBC"] = original_env
-                else:
-                    del os.environ["DEEPGREEN_SQL_ODBC"]
-        else:
-            # Fall back to using environment variable
-            upload_data_sql(formatted_df, self.trade_execution_table, chunksize=50)
+        upload_data_sql(formatted_df, self.trade_execution_table, chunksize=50)
     
     @retry_sql_operation(max_retries=3, initial_delay=2, backoff_factor=2.0)
     def _upload_audit_data_with_retry(self, audit_df: pd.DataFrame) -> None:
