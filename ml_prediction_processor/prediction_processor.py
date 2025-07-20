@@ -309,7 +309,7 @@ class PredictionProcessor:
             price_history = stock_data.pivot(index="date", columns="Ticker", values="Close").sort_index()
 
             current_prices = {}
-            for ticker in selected_tickers:
+            for ticker in tickers:
                 ticker_data = stock_data[stock_data['Ticker'] == ticker]
                 if not ticker_data.empty:
                     current_prices[ticker] = ticker_data['Close'].iloc[-1]
