@@ -684,7 +684,7 @@ The ML Prediction Trading Function expects EventGrid events with the following s
   "subject": "/subscriptions/{sub}/resourceGroups/{rg}/providers/Microsoft.MachineLearningServices/workspaces/{ws}/runs/{run-id}",
   "eventTime": "2025-01-17T10:30:00.000Z",
   "data": {
-    "runId": "batch-endpoint-run-20250117-103000",
+    "runId": "batchjob-batch-endpoint-run-20250117-103000",  // May include "batchjob-" prefix
     "runStatus": "Completed",  // Optional - assumes "Completed" if missing based on event type
     "experimentName": "ml-prediction-batch",
     "runType": "BatchInference"
@@ -692,13 +692,28 @@ The ML Prediction Trading Function expects EventGrid events with the following s
 }
 ```
 
-#### Standardized Storage Path Architecture
-The system now uses a **standardized Azure ML blob storage path** instead of parsing dynamic storage locations from EventGrid events:
+#### Intelligent Run ID Processing
+The system includes **intelligent run ID processing** to handle Azure ML EventGrid event variations:
 
-- **Standard Path Format**: `azureml/{run_id}/score/predictions.parquet`
+- **Automatic Prefix Removal**: Automatically detects and removes "batchjob-" prefix from run IDs when present
+- **Consistent Storage Mapping**: Maps EventGrid run IDs to correct blob storage paths regardless of prefix
+- **Backward Compatibility**: Handles both prefixed and non-prefixed run ID formats seamlessly
+- **Debug Logging**: Logs run ID transformations for troubleshooting and audit purposes
+
+**Example Run ID Processing**:
+```
+EventGrid runId: "batchjob-ml-run-20250117-103000"
+→ Clean runId: "ml-run-20250117-103000"
+→ Blob Path: "azureml/ml-run-20250117-103000/score/predictions.parquet"
+```
+
+#### Standardized Storage Path Architecture
+The system uses a **standardized Azure ML blob storage path** with intelligent run ID mapping:
+
+- **Standard Path Format**: `azureml/{clean_run_id}/score/predictions.parquet`
 - **Default Container**: `ml-outputs` (configurable via `BLOB_CONTAINER` environment variable)
-- **Simplified Configuration**: No need to parse complex storage URLs from event data
-- **Consistent File Location**: All Azure ML batch endpoints store predictions at the standard path
+- **Intelligent Path Resolution**: Automatically handles run ID prefix variations from EventGrid events
+- **Consistent File Location**: All Azure ML batch endpoints store predictions at the standard path after run ID normalization
 
 #### Event Validation Logic
 - **Required Fields**: Only `runId` is strictly required - storage location is automatically determined

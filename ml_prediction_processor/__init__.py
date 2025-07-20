@@ -625,9 +625,16 @@ def _validate_and_extract_event_data(event: func.EventGridEvent, logger=None) ->
                 'status_code': 400
             }
         
-        # For Azure ML, predictions are stored at a standard path: azureml/{run_id}/score/predictions.parquet
+        # Clean the run ID - remove "batchjob-" prefix if present
+        # Azure ML EventGrid events often include this prefix but blob storage paths use clean IDs
+        clean_run_id = run_id.strip()
+        if clean_run_id.startswith("batchjob-"):
+            clean_run_id = clean_run_id[9:]  # Remove "batchjob-" prefix (9 characters)
+            logger.info(f"Removed 'batchjob-' prefix from run ID: {run_id} -> {clean_run_id}")
+        
+        # For Azure ML, predictions are stored at a standard path: azureml/{clean_run_id}/score/predictions.parquet
         container_name = "ml-outputs"  # Default container, can be overridden by environment variable
-        blob_path = f"azureml/{run_id}/score/predictions.parquet"
+        blob_path = f"azureml/{clean_run_id}/score/predictions.parquet"
         
         # Validate experiment name and run type if present (optional validation)
         experiment_name = event_data.get('experimentName', 'unknown')
@@ -635,7 +642,8 @@ def _validate_and_extract_event_data(event: func.EventGridEvent, logger=None) ->
         
         # Log additional event metadata for debugging
         logger.info(f"Event validation successful", extra_fields={
-            'run_id': run_id,
+            'original_run_id': run_id,
+            'clean_run_id': clean_run_id,
             'experiment_name': experiment_name,
             'run_type': run_type,
             'blob_path': blob_path,
@@ -648,7 +656,7 @@ def _validate_and_extract_event_data(event: func.EventGridEvent, logger=None) ->
         return {
             'is_valid': True,
             'data': {
-                'run_id': run_id.strip(),
+                'run_id': clean_run_id,  # Use the cleaned run ID
                 'run_status': run_status or 'Completed',  # Default to 'Completed' if no status field
                 'container_name': container_name,
                 'blob_path': blob_path,
