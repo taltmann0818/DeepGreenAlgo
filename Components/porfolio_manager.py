@@ -150,9 +150,9 @@ class PortfolioManagerAgent:
                 results[sym] = {'status':'skipped'}; continue
             try:
                 req = MarketOrderRequest(symbol=sym, qty=qty, side=OrderSide.SELL, time_in_force=TimeInForce.DAY)
+                order = self.client.submit_order(req)
             except:
                 results[sym] = {'status':'order failed'}; continue
-            order = self.client.submit_order(req)
             results[sym] = {'side':'sell','qty':qty,'id':order.id}
         # Then buys
         for sym, delta in trade_sizes.items():
@@ -165,9 +165,9 @@ class PortfolioManagerAgent:
                 results[sym] = {'status':'skipped'}; continue
             try:
                 req = MarketOrderRequest(symbol=sym, qty=qty, side=OrderSide.BUY, time_in_force=TimeInForce.DAY)
+                order = self.client.submit_order(req)
             except:
                 results[sym] = {'status':'order failed'}; continue
-            order = self.client.submit_order(req)
             results[sym] = {'side':'buy','qty':qty,'id':order.id}
         return results
 
@@ -378,7 +378,7 @@ class PortfolioManagerAgent:
         trade_sizes = trade_sizes.where(np.abs(trade_sizes) >= min_trade_shares, 0.0)
 
         trade_dict = {t: float(trade_sizes[t]) for t in tickers if abs(trade_sizes[t]) > 1e-6}
-        self.logger.info(f"Portfolio optimization result: {trade_dict}")
+        #self.logger.info(f"Portfolio optimization result: {trade_dict}")
 
         # Execute trades
         if trade_dict:

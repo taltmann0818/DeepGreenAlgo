@@ -192,9 +192,6 @@ class PredictionProcessor:
                     error_category=ErrorCategory.VALIDATION_ERROR
                 )
                 raise ValueError("Predictions data validation failed")
-                
-            # Initialize components
-            self._initialize_components()
             
             try:
                 # Generate alpha signals using the alpha pipeline
@@ -367,9 +364,6 @@ class PredictionProcessor:
             # Primary execution attempt
             self.logger.info("Attempting primary trade execution...")
 
-            self.logger.info(f"Alpha Signals: {alpha_signals}")
-            self.logger.info(f"Current Prices: {price_data}")
-            self.logger.info(f"Historical Prices: {price_history.head()}")
 
             trade_results = self.portfolio_manager.rebalance(
                 alpha_signals=alpha_signals,
@@ -430,8 +424,6 @@ class PredictionProcessor:
             alpha_signal_dates=len(alpha_signals) if alpha_signals else 0,
             price_data_tickers=len(price_data) if price_data else 0
         ):
-            # Initialize components
-            self._initialize_components()
             
             try:
                 # Validate inputs
@@ -584,6 +576,13 @@ class PredictionProcessor:
                     f"Extracted {len(all_tickers)} unique tickers from alpha signals",
                     extra_fields={"unique_tickers_count": len(all_tickers)}
                 )
+
+                # Initialize components
+                self._initialize_components()
+                current_positions = self.portfolio_manager.get_current_positions()
+                current_position_tickers = list(current_positions.keys())
+
+                all_tickers = list(set(all_tickers + current_position_tickers)) # Need to add in current positions before pulling price data
                 
                 # Step 3: Retrieve price data
                 pipeline_logger.info("Step 2: Retrieving price data...")
