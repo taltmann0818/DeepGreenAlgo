@@ -366,6 +366,11 @@ class PredictionProcessor:
         try:
             # Primary execution attempt
             self.logger.info("Attempting primary trade execution...")
+
+            self.logger(f"Alpha Signals: {alpha_signals}")
+            self.logger(f"Current Prices: {price_data}")
+            self.logger(f"Historical Prices: {price_history.head()}")
+
             trade_results = self.portfolio_manager.rebalance(
                 alpha_signals=alpha_signals,
                 price_map=price_data,
@@ -398,91 +403,6 @@ class PredictionProcessor:
                 'status': 'failed',
                 'error': str(e)
             })
-            self.logger.warning(f"Primary trade execution failed: {str(e)}")
-        
-        # Fallback 1: Reduce position count and try again
-        try:
-            self.logger.info("Attempting fallback execution with reduced positions...")
-            reduced_positions = min(10, len(alpha_signals) // 2)
-            if reduced_positions > 0:
-                # Take top signals only
-                sorted_signals = sorted(alpha_signals.items(), key=lambda x: abs(x[1]), reverse=True)
-                reduced_signals = dict(sorted_signals[:reduced_positions])
-                
-                trade_results = self.portfolio_manager.rebalance(
-                    alpha_signals=reduced_signals,
-                    price_map=price_data,
-                    price_history=price_history
-                )
-                
-                if trade_results:
-                    execution_attempts.append({
-                        'method': 'reduced_positions',
-                        'status': 'success',
-                        'trades': len(trade_results)
-                    })
-                    return {
-                        'status': 'completed',
-                        'method': 'reduced_positions',
-                        'trades': trade_results,
-                        'execution_attempts': execution_attempts
-                    }
-                else:
-                    execution_attempts.append({
-                        'method': 'reduced_positions',
-                        'status': 'no_trades',
-                        'trades': 0
-                    })
-                    
-        except Exception as e:
-            execution_attempts.append({
-                'method': 'reduced_positions',
-                'status': 'failed',
-                'error': str(e)
-            })
-            self.logger.warning(f"Reduced position fallback failed: {str(e)}")
-        
-        # Fallback 2: Conservative execution (top 5 signals only)
-        try:
-            self.logger.info("Attempting conservative fallback execution...")
-            if len(alpha_signals) >= 1:
-                # Take only top 5 strongest signals
-                sorted_signals = sorted(alpha_signals.items(), key=lambda x: abs(x[1]), reverse=True)
-                conservative_signals = dict(sorted_signals[:5])
-                
-                trade_results = self.portfolio_manager.rebalance(
-                    alpha_signals=conservative_signals,
-                    price_map=price_data,
-                    price_history=price_history,
-                    max_long_positions=5
-                )
-                
-                if trade_results:
-                    execution_attempts.append({
-                        'method': 'conservative',
-                        'status': 'success',
-                        'trades': len(trade_results)
-                    })
-                    return {
-                        'status': 'completed',
-                        'method': 'conservative',
-                        'trades': trade_results,
-                        'execution_attempts': execution_attempts
-                    }
-                else:
-                    execution_attempts.append({
-                        'method': 'conservative',
-                        'status': 'no_trades',
-                        'trades': 0
-                    })
-                    
-        except Exception as e:
-            execution_attempts.append({
-                'method': 'conservative',
-                'status': 'failed',
-                'error': str(e)
-            })
-            self.logger.warning(f"Conservative fallback failed: {str(e)}")
         
         # All execution methods failed
         self.logger.error("All trade execution methods failed")

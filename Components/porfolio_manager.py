@@ -133,45 +133,12 @@ class PortfolioManagerAgent:
         a = self.client.get_account()
         return {'cash': float(a.buying_power), 'portfolio_value': float(a.portfolio_value)}
 
-    def execute_trades(self, trade_sizes: dict, price_map: dict) -> dict:
+     def execute_trades(self, trade_sizes: dict, price_map: dict) -> dict:
         results = {}
         if not self.client:
             return {sym: {'status': 'no-client'} for sym in trade_sizes}
         pv = self.get_account_info()['portfolio_value']
         cap_val = self.max_position_pct * pv
-        
-        def _execute_order(sym: str, qty: float, side: OrderSide) -> dict:
-            """Execute order with fractional share fallback"""
-            try:
-                req = MarketOrderRequest(symbol=sym, qty=qty, side=side, time_in_force=TimeInForce.DAY)
-                order = self.client.submit_order(req)
-                return {'side': side.value.lower(), 'qty': qty, 'status': 'success'}
-            except Exception as e:
-                error_msg = str(e).lower()
-                # Check for fractional share error
-                if 'not fractionable' in error_msg or 'fractionable' in error_msg:
-                    # Retry with whole shares only
-                    whole_qty = int(qty)  # Round down to whole shares
-                    if whole_qty >= 1:
-                        try:
-                            req = MarketOrderRequest(symbol=sym, qty=whole_qty, side=side, time_in_force=TimeInForce.DAY)
-                            order = self.client.submit_order(req)
-                            if hasattr(self, 'logger'):
-                                self.logger.info(f"Fractional order failed for {sym}, executed {whole_qty} whole shares instead")
-                            return {'side': side.value.lower(), 'qty': whole_qty, 'status': 'whole_shares_fallback'}
-                        except Exception as retry_e:
-                            if hasattr(self, 'logger'):
-                                self.logger.error(f"Both fractional and whole share orders failed for {sym}: {retry_e}")
-                            return {'status': 'failed', 'error': str(retry_e)}
-                    else:
-                        if hasattr(self, 'logger'):
-                            self.logger.info(f"Fractional order failed for {sym} and quantity {qty} < 1 whole share - skipping")
-                        return {'status': 'skipped_fractional'}
-                else:
-                    if hasattr(self, 'logger'):
-                        self.logger.error(f"Order failed for {sym}: {e}")
-                    return {'status': 'failed', 'error': str(e)}
-        
         # Sell first
         for sym, delta in trade_sizes.items():
             if delta >= 0: continue
@@ -181,8 +148,12 @@ class PortfolioManagerAgent:
                 qty = cap_val / max(price_map.get(sym,1),1)
             if qty < 1e-4:
                 results[sym] = {'status':'skipped'}; continue
-            results[sym] = _execute_order(sym, qty, OrderSide.SELL)
-            
+            try:
+                req = MarketOrderRequest(symbol=sym, qty=qty, side=OrderSide.SELL, time_in_force=TimeInForce.DAY)
+            except:
+                results[sym] = {'status':'order failed'}; continue
+            order = self.client.submit_order(req)
+            results[sym] = {'side':'sell','qty':qty,'id':order.id}
         # Then buys
         for sym, delta in trade_sizes.items():
             if delta <= 0: continue
@@ -192,8 +163,12 @@ class PortfolioManagerAgent:
                 qty = cap_val / max(price_map.get(sym,1),1)
             if qty < 1e-4:
                 results[sym] = {'status':'skipped'}; continue
-            results[sym] = _execute_order(sym, qty, OrderSide.BUY)
-            
+            try:
+                req = MarketOrderRequest(symbol=sym, qty=qty, side=OrderSide.BUY, time_in_force=TimeInForce.DAY)
+            except:
+                results[sym] = {'status':'order failed'}; continue
+            order = self.client.submit_order(req)
+            results[sym] = {'side':'buy','qty':qty,'id':order.id}
         return results
 
     def _estimate_transaction_costs(
@@ -403,6 +378,7 @@ class PortfolioManagerAgent:
         trade_sizes = trade_sizes.where(np.abs(trade_sizes) >= min_trade_shares, 0.0)
 
         trade_dict = {t: float(trade_sizes[t]) for t in tickers if abs(trade_sizes[t]) > 1e-6}
+        self.logger.info(f"Portfolio optimization result: {trade_dict}")
 
         # Execute trades
         if trade_dict:
