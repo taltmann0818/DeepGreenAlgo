@@ -155,7 +155,7 @@ class PortfolioManagerAgent:
                 qty = math.floor(qty) # Temp rounding down until non-fractionable equitiy fallback can be implemented
                 req = MarketOrderRequest(symbol=sym, qty=qty, side=OrderSide.SELL, time_in_force=TimeInForce.DAY)
                 #order = self.client.submit_order(req)
-                results[sym] = {'side':'sell','qty':qty}#,'id':order.id}
+                results[sym] = {'side':'sell','qty':qty}#,'order_id':order.id,'order_type':order.type,'status':order.status}
             except Exception as e:
                 results[sym] = {'status':'order failed', 'message':e}
         # Then buys
@@ -173,7 +173,7 @@ class PortfolioManagerAgent:
                 qty = math.floor(qty) # Temp rounding down until non-fractionable equitiy fallback can be implemented
                 req = MarketOrderRequest(symbol=sym, qty=qty, side=OrderSide.BUY, time_in_force=TimeInForce.DAY)
                 #order = self.client.submit_order(req)
-                results[sym] = {'side':'buy','qty':qty}#,'id':order.id}
+                results[sym] = {'side':'sell','qty':qty}#,'order_id':order.id,'order_type':order.type,'status':order.status}
             except Exception as e:
                 results[sym] = {'status':'order failed', 'message':e}
                 
@@ -363,10 +363,6 @@ class PortfolioManagerAgent:
         )
 
         # ---- 5) QP ------------------------------------------------------------------
-        self.logger.info(f"Alpha Vec: {alpha_vec}")
-        self.logger.info(f"Cov Matrix: {cov}")
-        self.logger.info(f"Prior Weights: {w_prev}")
-
         optimal_weights = self._solve_qp(alpha_vec, cov, w_prev)
         if optimal_weights is None:
             self.logger.error("QP failed - rebalance skipped.")
@@ -385,7 +381,6 @@ class PortfolioManagerAgent:
             for t in universe
             if abs(target_shrs.get(t, 0.0) - current_pos.get(t, 0.0)) >= 1  # ≥1 share change
         }
-        self.logger.info(f"Portfolio optimization result: {trade_sizes}")
 
         # Execute trades
         if trade_sizes:

@@ -131,7 +131,7 @@ class TradeLogger:
                     continue
                     
                 # Expected trade fields (some may be optional)
-                expected_fields = ['side', 'qty', 'filled_qty', 'filled_avg_price', 'status']
+                expected_fields = ['side', 'qty', 'status']
                 missing_fields = [field for field in expected_fields if field not in trade_info]
                 if missing_fields:
                     self.logger.warning(f"Trade for {ticker} missing fields: {missing_fields}")
@@ -258,7 +258,7 @@ class TradeLogger:
                     # Add trade execution data
                     record.update({
                         'TradeAction': trade_info.get('side', '').upper() if trade_info.get('side') else 'HOLD',
-                        'SharesTraded': float(trade_info.get('filled_qty', 0) or 0),
+                        'SharesTraded': float(trade_info.get('qty', 0) or 0),
                         'ExecutionPrice': float(trade_info.get('filled_avg_price', 0) or 0),
                         'TradeValue': float(trade_info.get('filled_qty', 0) or 0) * float(trade_info.get('filled_avg_price', 0) or 0),
                         'AlpacaOrderId': str(trade_info.get('order_id', '')),

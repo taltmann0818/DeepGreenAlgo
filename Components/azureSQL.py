@@ -7,33 +7,68 @@ import time
 from sqlalchemy.exc import OperationalError
 import logging
 
-def upload_data_sql(data_to_upload, table_name, chunksize=100):
-    try:
-        # Get connection string from environment variables
-        connection_string = os.environ["DEEPGREEN_SQL_ODBC"]
-        engine = create_engine(f"mssql+pyodbc:///?odbc_connect={urllib.parse.quote_plus(connection_string)}")
+def upload_data_sql(
+    data_to_upload: pd.DataFrame,
+    table_name: str,
+    chunksize: int = 100,
+    max_retries: int = 12,
+    initial_delay: int = 10,
+    backoff_factor: float = 1.5
+):
+    conn_str = os.environ["DEEPGREEN_SQL_ODBC"]
 
-        #print("Sample data to be uploaded:")
-        #print(data_to_upload.head()) # Print a small sample of the data for verification
+    delay = initial_delay
+    for attempt in range(1, max_retries + 1):
+        try:
+            engine = create_engine(
+                f"mssql+pyodbc:///?odbc_connect={urllib.parse.quote_plus(conn_str)}",
+                connect_args={"timeout": 30},
+                pool_pre_ping=True,
+                pool_recycle=25 * 60
+            )
 
-        # Upload the dataframe to SQL
-        data_to_upload.to_sql(
-            name=table_name,
-            con=engine,
-            if_exists='append',  # 'replace' if you want to overwrite, 'append' to add to existing
-            index=False,
-            chunksize=chunksize
-        )
+            # Upload the dataframe to SQL
+            data_to_upload.to_sql(
+                name=table_name,
+                con=engine,
+                if_exists='append',  # 'replace' if you want to overwrite, 'append' to add to existing
+                index=False,
+                chunksize=chunksize
+            )
 
-        logging.info(f"Successfully uploaded {len(data_to_upload)} records to {table_name} table")
+        except Exception as e:
+            # If it's a DBAPIError, try to extract the tracing ID for your logs
+            tracing_id = None
+            if hasattr(e, "orig") and getattr(e.orig, "args", None):
+                # e.orig.args might be a tuple like (sqlstate, message)
+                msg = e.orig.args[1] if len(e.orig.args) > 1 else str(e.orig)
+                if "session tracing ID" in msg:
+                    # crude parse for the GUID in braces
+                    start = msg.find("{")
+                    end = msg.find("}", start)
+                    tracing_id = msg[start : end + 1] if start != -1 and end != -1 else None
 
-    except Exception as e:
-        logging.error(f"Error uploading data: {str(e)}")
+            logging.warning(
+                "Attempt %d/%d failed (%s)%s. Retrying in %ds…",
+                attempt,
+                max_retries,
+                e,
+                f" [tracing_id={tracing_id}]" if tracing_id else "",
+                delay
+            )
 
-        # Provide additional debugging information
-        if 'data_to_upload' in locals():
-            logging.error("Data sample at the time of error:")
-            logging.error(data_to_upload.head())
+            if attempt == max_retries:
+                raise RuntimeError(
+                    f"Unable to fetch '{table_name}' after {max_retries} attempts"
+                ) from e
+
+            # Dispose pool to clear any dead connections, then wait
+            engine.dispose()
+            time.sleep(delay)
+            delay = int(delay * backoff_factor)
+
+    # Should never reach here
+    raise RuntimeError("Unexpected exit from retry loop")
 
 
 def fetch_sql_data(
