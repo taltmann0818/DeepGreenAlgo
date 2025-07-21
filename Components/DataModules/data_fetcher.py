@@ -252,7 +252,7 @@ class DataFetcher:
             tickers = np.random.choice(tickers, self.sample_size)
 
         if extra_tickers is not None:
-            tickers = list(set(tickers + extra_tickers))
+            tickers = list(np.unique(np.concatenate([tickers, extra_tickers])))
 
         stock_data = stock_data[stock_data['Ticker'].isin(tickers)]
 

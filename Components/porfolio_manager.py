@@ -147,15 +147,17 @@ class PortfolioManagerAgent:
             val = qty * price_map.get(sym, 0)
             if val > cap_val:
                 qty = cap_val / max(price_map.get(sym,1),1)
-            if qty < 1e-4:
-                results[sym] = {'status':'skipped'}
+                val = qty * price_map.get(sym, 0)
+            if val < 1.0:
+                results[sym] = {'status': 'skipped-minimum', 'message': f'${val:.2f} < $1 min'}
+                continue
             try:
                 qty = math.floor(qty) # Temp rounding down until non-fractionable equitiy fallback can be implemented
                 req = MarketOrderRequest(symbol=sym, qty=qty, side=OrderSide.SELL, time_in_force=TimeInForce.DAY)
-                order = self.client.submit_order(req)
-                results[sym] = {'side':'sell','qty':qty,'id':order.id}
+                #order = self.client.submit_order(req)
+                results[sym] = {'side':'sell','qty':qty}#,'id':order.id}
             except Exception as e:
-                results[sym] = {'status':'order failed', 'error':e}
+                results[sym] = {'status':'order failed', 'message':e}
         # Then buys
         for sym, delta in trade_sizes.items():
             if delta <= 0: continue
@@ -163,15 +165,17 @@ class PortfolioManagerAgent:
             val = qty * price_map.get(sym, 0)
             if val > cap_val:
                 qty = cap_val / max(price_map.get(sym,1),1)
-            if qty < 1e-4:
-                results[sym] = {'status':'skipped'}; continue
+                val = qty * price_map.get(sym, 0)
+            if val < 1.0:
+                results[sym] = {'status': 'skipped-minimum', 'message': f'${val:.2f} < $1 min'}
+                continue
             try:
                 qty = math.floor(qty) # Temp rounding down until non-fractionable equitiy fallback can be implemented
                 req = MarketOrderRequest(symbol=sym, qty=qty, side=OrderSide.BUY, time_in_force=TimeInForce.DAY)
-                order = self.client.submit_order(req)
-                results[sym] = {'side':'buy','qty':qty,'id':order.id}
+                #order = self.client.submit_order(req)
+                results[sym] = {'side':'buy','qty':qty}#,'id':order.id}
             except Exception as e:
-                results[sym] = {'status':'order failed', 'error':e}
+                results[sym] = {'status':'order failed', 'message':e}
                 
         return results
 
@@ -272,11 +276,22 @@ class PortfolioManagerAgent:
         constraints = [
             w >= 0.0,
             w <= self.max_position_pct,
-            cp.sum(w) == 1.0,
+            cp.sum(w) <= 1.0,
         ]
         prob = cp.Problem(obj, constraints)
         try:
-            prob.solve(solver=cp.OSQP, verbose=False)
+            # Use deterministic solver settings to ensure reproducible results
+            prob.solve(
+                solver=cp.OSQP, 
+                verbose=False,
+                eps_abs=1e-6,
+                eps_rel=1e-6,
+                max_iter=10000,
+                adaptive_rho=False,  # Disable adaptive rho for determinism
+                rho=0.1,
+                sigma=1e-6,
+                alpha=1.6
+            )
             if prob.status not in {cp.OPTIMAL, cp.OPTIMAL_INACCURATE}:
                 return None
             sol = np.maximum(w.value, 0.0)
@@ -291,6 +306,7 @@ class PortfolioManagerAgent:
         price_map: Dict[str, float],
         price_history: pd.DataFrame,
         max_long_positions: int = 50,
+        lookback_window: int = 60,
     ) -> Dict[str, dict]:
         """
         Rebalance portfolio using pure alpha signals and QP optimization.
@@ -315,39 +331,24 @@ class PortfolioManagerAgent:
         if not pos_alpha:
             self.logger.info("No positive-alpha names - nothing to buy.")
             return {}
-        top_tickers = sorted(pos_alpha, key=pos_alpha.get, reverse=True)[:max_long_positions]
+        top = sorted(pos_alpha, key=lambda t: (-pos_alpha[t], t))[: self.max_long_positions]
+        alpha_vec = pd.Series({t: alpha[t] for t in top})
 
-        # All other tickers are forced to weight 0 -----------------------
-        pruned_alpha = {t: alpha_signals[t] for t in top_tickers}
-        tickers = top_tickers  # canonical order
-
-        # Align price history subset ------------------------------------
-        missing_hist = [t for t in tickers if t not in price_history.columns]
-        if missing_hist:
-            self.logger.info(f"Price history missing for {len(missing_hist)} tickers → dropped: {missing_hist[:5]}…")
-            tickers = [t for t in tickers if t not in missing_hist]
-            pruned_alpha = {t: pruned_alpha[t] for t in tickers}
-        if len(tickers) < 2:
-            self.logger.info("Too few tickers after pruning - rebalance skipped.")
-            return {}
-
-        alpha_vec = pd.Series(pruned_alpha, index=tickers)
-
-        # Estimate risk model
-        price_hist_subset = price_history[tickers]
-        if len(price_hist_subset) < 30:
+        # Covariance matrix -----------------------------------------
+        hist_window = price_history[top].iloc[-lookback_window :].dropna()
+        if len(hist_window) < 30:
             self.logger.info("Insufficient price history for risk estimation")
             return {}
-        cov = price_hist_subset.pct_change().dropna().cov()
+        cov = hist_window.pct_change().dropna().cov()
 
         # Get current portfolio state
         acct = self.get_account_info()
         current_pos = self.get_current_positions()
         pv = acct['portfolio_value']
-        curr_w = pd.Series({t: current_pos.get(t, 0) * price_map[t] / pv for t in tickers})
+        w_prev = pd.Series({t: current_pos.get(t, 0) * price_map[t] / pv for t in top})
 
         # QP Optimization
-        optimal_weights = self._solve_qp(alpha_vec, cov, curr_w)
+        optimal_weights = self._solve_qp(alpha_vec, cov, w_prev)
         if optimal_weights is None:
             self.logger.info("QP failed - rebalance skipped.")
             return {}
@@ -356,23 +357,15 @@ class PortfolioManagerAgent:
         reserve = self.reserve_fraction * pv
         investable = max(acct['cash'] - reserve, 0) + pv * (1 - self.reserve_fraction)
         target_dollars = optimal_weights * investable
-        target_shares = target_dollars / pd.Series(price_map).reindex(tickers)
+        target_shares = target_dollars /  pd.Series({t: price_map[t] for t in top})
 
         # Calculate trades
-        current_shares = pd.Series({t: current_pos.get(t, 0) for t in tickers})
-        trade_sizes = target_shares - current_shares
-
-        # Filter significant trades only
-        min_trade_value = 1.0  # Minimum $1 trade
-        min_trade_shares = min_trade_value / pd.Series(price_map).reindex(tickers)
-        trade_sizes = trade_sizes.where(np.abs(trade_sizes) >= min_trade_shares, 0.0)
-
-        trade_dict = {t: float(trade_sizes[t]) for t in tickers if abs(trade_sizes[t]) > 1e-6}
-        #self.logger.info(f"Portfolio optimization result: {trade_dict}")
+        trade_sizes = {t: float(target_shares.get(t,0) - current_pos.get(t,0)) for t in top}
+        self.logger.info(f"Portfolio optimization result: {trade_sizes}")
 
         # Execute trades
-        if trade_dict:
-            return self.execute_trades(trade_dict, price_map)
+        if trade_sizes:
+            return self.execute_trades(trade_sizes, price_map)
         else:
             self.logger.info("No significant trades to execute")
             return {}
