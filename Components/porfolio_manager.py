@@ -152,8 +152,8 @@ class PortfolioManagerAgent:
                 req = MarketOrderRequest(symbol=sym, qty=qty, side=OrderSide.SELL, time_in_force=TimeInForce.DAY)
                 order = self.client.submit_order(req)
                 results[sym] = {'side':'sell','qty':qty,'id':order.id}
-            except:
-                results[sym] = {'status':'order failed'}
+            except Exception as e:
+                results[sym] = {'status':'order failed', 'error':e}
         # Then buys
         for sym, delta in trade_sizes.items():
             if delta <= 0: continue
@@ -168,7 +168,8 @@ class PortfolioManagerAgent:
                 order = self.client.submit_order(req)
                 results[sym] = {'side':'buy','qty':qty,'id':order.id}
             except:
-                results[sym] = {'status':'order failed'}
+                results[sym] = {'status':'order failed', 'error':e}
+                
         return results
 
     def _estimate_transaction_costs(
