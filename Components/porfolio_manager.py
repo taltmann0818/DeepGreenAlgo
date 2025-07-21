@@ -280,24 +280,14 @@ class PortfolioManagerAgent:
         ]
         prob = cp.Problem(obj, constraints)
         try:
-            # Use deterministic solver settings to ensure reproducible results
-            prob.solve(
-                solver=cp.OSQP, 
-                verbose=False,
-                eps_abs=1e-6,
-                eps_rel=1e-6,
-                max_iter=10000,
-                adaptive_rho=False,  # Disable adaptive rho for determinism
-                rho=0.1,
-                sigma=1e-6,
-                alpha=1.6
-            )
+            prob.solve(solver=cp.OSQP, warm_start=True)
             if prob.status not in {cp.OPTIMAL, cp.OPTIMAL_INACCURATE}:
                 return None
             sol = np.maximum(w.value, 0.0)
             sol /= sol.sum()
             return pd.Series(sol, index=tickers)
-        except Exception:
+        except Exception as e:
+            self.logger.error(f'QP Failed: {e}')
             return None
 
     def rebalance(
@@ -353,7 +343,7 @@ class PortfolioManagerAgent:
         self.logger.info(f"Prior Weights: {w_prev}")
         optimal_weights = self._solve_qp(alpha_vec, cov, w_prev)
         if optimal_weights is None:
-            self.logger.info("QP failed - rebalance skipped.")
+            self.logger.error("QP failed - rebalance skipped.")
             return {}
         
         # Translate weights → target shares
