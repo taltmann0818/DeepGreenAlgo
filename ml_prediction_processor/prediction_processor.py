@@ -363,7 +363,9 @@ class PredictionProcessor:
         try:
             # Primary execution attempt
             self.logger.info("Attempting primary trade execution...")
-
+            self.logger.info(alpha_signals)
+            self.logger.info(price_data)
+            self.logger.info(price_history.head())
 
             trade_results = self.portfolio_manager.rebalance(
                 alpha_signals=alpha_signals,
@@ -398,6 +400,7 @@ class PredictionProcessor:
                 'status': 'failed',
                 'error': str(e)
             })
+            self.logger.error(e)
         
         # All execution methods failed
         self.logger.error("All trade execution methods failed")

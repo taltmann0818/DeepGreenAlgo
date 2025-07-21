@@ -321,13 +321,13 @@ class PortfolioManagerAgent:
             Dict with trade execution results
         """
         # --- 0) Quick sanity – prune missing prices ----------------------
-        universe = [t for t in alpha_signals if t in price_map and price_map[t] > 0]
-        if not universe:
+        alpha = {t: a for t, a in alpha_signals.items() if t in price_map and price_map[t] > 0}
+        if not alpha:
             self.logger.info("No tradable tickers with prices - aborting rebalance.")
             return {}
             
         # Top‑K positive alpha --------------------------------------
-        pos_alpha = {t: a for t, a in alpha_signals.items() if a > 0.0 and t in universe}
+        pos_alpha = {t: a for t, a in alpha.items() if a > 0}
         if not pos_alpha:
             self.logger.info("No positive-alpha names - nothing to buy.")
             return {}
