@@ -312,14 +312,27 @@ class PortfolioManagerAgent:
             return {}
             
         # Top‑K positive alpha --------------------------------------
-        pos_alpha = {t: a for t, a in alpha_signals.items() if a > 0}
-        # Sort by alpha value (descending) and then by ticker name (ascending) for deterministic tie-breaking
-        top = sorted(pos_alpha, key=lambda t: (-pos_alpha[t], t))[: self.max_long_positions]
-        if len(top) < 2:
-            logging.debug(f"{date}: <2 positive alphas – skip rebalance")
-            continue
-        alpha_vec = pd.Series({t: alpha[t] for t in top})
-        tickers = top
+        pos_alpha = {t: a for t, a in alpha_signals.items() if a > 0.0 and t in universe}
+        if not pos_alpha:
+            self.logger.info("No positive-alpha names - nothing to buy.")
+            return {}
+        top_tickers = sorted(pos_alpha, key=pos_alpha.get, reverse=True)[:max_long_positions]
+
+        # All other tickers are forced to weight 0 -----------------------
+        pruned_alpha = {t: alpha_signals[t] for t in top_tickers}
+        tickers = top_tickers  # canonical order
+
+        # Align price history subset ------------------------------------
+        missing_hist = [t for t in tickers if t not in price_history.columns]
+        if missing_hist:
+            self.logger.info(f"Price history missing for {len(missing_hist)} tickers → dropped: {missing_hist[:5]}…")
+            tickers = [t for t in tickers if t not in missing_hist]
+            pruned_alpha = {t: pruned_alpha[t] for t in tickers}
+        if len(tickers) < 2:
+            self.logger.info("Too few tickers after pruning - rebalance skipped.")
+            return {}
+
+        alpha_vec = pd.Series(pruned_alpha, index=tickers)
 
         # Estimate risk model
         hist_window = price_history[tickers].iloc[-lookback_window :]
