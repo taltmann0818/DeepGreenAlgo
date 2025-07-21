@@ -562,6 +562,11 @@ class PredictionProcessor:
         ) as pipeline_logger:
             
             try:
+                # Initialize components
+                self._initialize_components()
+                current_positions = self.portfolio_manager.get_current_positions()
+                current_position_tickers = list(current_positions.keys())
+
                 # Step 1: Generate alpha signals
                 pipeline_logger.info("Step 1: Generating alpha signals...")
                 alpha_signals, enriched_df = self.generate_alpha_signals(predictions_df)
@@ -576,11 +581,6 @@ class PredictionProcessor:
                     f"Extracted {len(all_tickers)} unique tickers from alpha signals",
                     extra_fields={"unique_tickers_count": len(all_tickers)}
                 )
-
-                # Initialize components
-                self._initialize_components()
-                current_positions = self.portfolio_manager.get_current_positions()
-                current_position_tickers = list(current_positions.keys())
 
                 all_tickers = list(set(all_tickers + current_position_tickers)) # Need to add in current positions before pulling price data
                 
