@@ -371,6 +371,7 @@ class PredictionProcessor:
                 price_history=price_history,
                 max_long_positions=self.max_positions
             )
+            self.logger.info(f"Trades Executed: {trade_results}")
             
             if trade_results:
                 execution_attempts.append({

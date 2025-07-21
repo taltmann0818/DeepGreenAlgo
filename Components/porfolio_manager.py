@@ -147,13 +147,13 @@ class PortfolioManagerAgent:
             if val > cap_val:
                 qty = cap_val / max(price_map.get(sym,1),1)
             if qty < 1e-4:
-                results[sym] = {'status':'skipped'}; continue
+                results[sym] = {'status':'skipped'}
             try:
                 req = MarketOrderRequest(symbol=sym, qty=qty, side=OrderSide.SELL, time_in_force=TimeInForce.DAY)
                 order = self.client.submit_order(req)
+                results[sym] = {'side':'sell','qty':qty,'id':order.id}
             except:
-                results[sym] = {'status':'order failed'}; continue
-            results[sym] = {'side':'sell','qty':qty,'id':order.id}
+                results[sym] = {'status':'order failed'}
         # Then buys
         for sym, delta in trade_sizes.items():
             if delta <= 0: continue
@@ -166,9 +166,9 @@ class PortfolioManagerAgent:
             try:
                 req = MarketOrderRequest(symbol=sym, qty=qty, side=OrderSide.BUY, time_in_force=TimeInForce.DAY)
                 order = self.client.submit_order(req)
+                results[sym] = {'side':'buy','qty':qty,'id':order.id}
             except:
-                results[sym] = {'status':'order failed'}; continue
-            results[sym] = {'side':'buy','qty':qty,'id':order.id}
+                results[sym] = {'status':'order failed'}
         return results
 
     def _estimate_transaction_costs(
