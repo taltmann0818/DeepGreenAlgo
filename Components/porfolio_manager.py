@@ -331,7 +331,7 @@ class PortfolioManagerAgent:
         if not pos_alpha:
             self.logger.info("No positive-alpha names - nothing to buy.")
             return {}
-        top = sorted(pos_alpha, key=lambda t: (-pos_alpha[t], t))[: self.max_long_positions]
+        top = sorted(pos_alpha, key=lambda t: (-pos_alpha[t], t))[: max_long_positions]
         alpha_vec = pd.Series({t: alpha[t] for t in top})
 
         # Covariance matrix -----------------------------------------
