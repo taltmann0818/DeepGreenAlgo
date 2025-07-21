@@ -261,7 +261,7 @@ class PortfolioManagerAgent:
             Optimal portfolio weights
         """
         tickers = alpha.index.tolist()
-        if n == 0:
+        if not tickers:
             return None
             
         # Align data
