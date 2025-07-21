@@ -167,7 +167,7 @@ class PortfolioManagerAgent:
                 req = MarketOrderRequest(symbol=sym, qty=qty, side=OrderSide.BUY, time_in_force=TimeInForce.DAY)
                 order = self.client.submit_order(req)
                 results[sym] = {'side':'buy','qty':qty,'id':order.id}
-            except:
+            except Exception as e:
                 results[sym] = {'status':'order failed', 'error':e}
                 
         return results
