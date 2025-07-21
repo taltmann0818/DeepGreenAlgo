@@ -335,7 +335,7 @@ class PortfolioManagerAgent:
         alpha_vec = pd.Series({t: alpha[t] for t in top})
 
         # Covariance matrix -----------------------------------------
-        hist_window = price_history[top].iloc[-lookback_window :]
+        hist_window = price_history[top].iloc[-lookback_window :].dropna()
         if len(hist_window) < 30:
             self.logger.info("Insufficient price history for risk estimation")
             return {}
@@ -348,6 +348,9 @@ class PortfolioManagerAgent:
         w_prev = pd.Series({t: current_pos.get(t, 0) * price_map[t] / pv for t in top})
 
         # QP Optimization
+        self.logger.info(f"Alpha Vec: {alpha_vec}")
+        self.logger.info(f"Cov Matrix: {cov}")
+        self.logger.info(f"Prior Weights: {w_prev}")
         optimal_weights = self._solve_qp(alpha_vec, cov, w_prev)
         if optimal_weights is None:
             self.logger.info("QP failed - rebalance skipped.")
