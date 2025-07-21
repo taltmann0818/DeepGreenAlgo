@@ -248,7 +248,8 @@ class PortfolioManagerAgent:
         w_prev: pd.Series,
     ) -> Optional[pd.Series]:
         """
-        Quadratic Programming optimization: max w^T α - (1/2) λ w^T Σ w - TC(w)
+        Quadratic Programming optimization: max_w   Aᵀw - ½ λ wᵀΣw - τ‖w-w₀‖₁
+        s.t.    0 ≤ w ≤ max_position_pct ,  Σ w ≤ 1
 
         Args:
             alpha_vector: Pure alpha signals (neutralized and scaled)
@@ -260,7 +261,6 @@ class PortfolioManagerAgent:
             Optimal portfolio weights
         """
         tickers = alpha.index.tolist()
-        n = len(tickers)
         if n == 0:
             return None
             
@@ -269,10 +269,15 @@ class PortfolioManagerAgent:
         Sigma = cov.loc[tickers, tickers].values
         w_old = w_prev.reindex(tickers).fillna(0.0).values
 
+        n      = len(tickers)
+        w      = cp.Variable(n)
+
         # CVXPY optimization variable
-        w = cp.Variable(n)
-        obj = cp.Maximize(A @ w - 0.5 * self.risk_aversion * cp.quad_form(w, Sigma) -
-                           (self.transaction_cost_bps + self.market_impact_coeff) * cp.norm1(w - w_old))
+        obj = cp.Maximize(
+            A @ w 
+            - 0.5 * self.risk_aversion * cp.quad_form(w, Sigma) 
+            - (self.transaction_cost_bps + self.market_impact_coeff) * cp.norm1(w - w_old)
+        )
         constraints = [
             w >= 0.0,
             w <= self.max_position_pct,
@@ -283,9 +288,14 @@ class PortfolioManagerAgent:
             prob.solve(solver=cp.OSQP, warm_start=True)
             if prob.status not in {cp.OPTIMAL, cp.OPTIMAL_INACCURATE}:
                 return None
+
             sol = np.maximum(w.value, 0.0)
-            sol /= sol.sum()
+            total = sol.sum()
+            if total <= 1e-8:
+                return None
+            sol /= total
             return pd.Series(sol, index=tickers)
+
         except Exception as e:
             self.logger.error(f'QP Failed: {e}')
             return None
@@ -316,44 +326,65 @@ class PortfolioManagerAgent:
             self.logger.info("No tradable tickers with prices - aborting rebalance.")
             return {}
             
-        # Top‑K positive alpha --------------------------------------
-        pos_alpha = {t: a for t, a in alpha.items() if a > 0}
-        if not pos_alpha:
-            self.logger.info("No positive-alpha names - nothing to buy.")
+        # ---- 1) Determine universe = Top‑K alpha ∪ Current holdings ----------------
+        current_pos   = self.get_current_positions()             # {ticker: shares}
+        held_tickers  = {t for t, sh in current_pos.items() if sh > 0}
+
+        # pick top‑K positive alpha names
+        pos_alpha     = {t: a for t, a in alpha_signals.items() if a > 0}
+        ranked        = sorted(pos_alpha, key=lambda t: (-pos_alpha[t], t))
+        top_alpha_set = set(ranked[:max_long_positions])
+
+        universe: Set[str] = top_alpha_set | held_tickers
+
+        # ---- 2) Build alpha vector --------------------------------------------------
+        # Any ticker WITHOUT an explicit alpha gets 0.0 so the QP can actively scale it down to zero.
+        alpha_vec = pd.Series(
+            {t: alpha_signals.get(t, 0.0) for t in universe},
+            dtype=float
+        )
+
+        # ---- 3) Risk model ----------------------------------------------------------
+        need_hist = price_history.columns.intersection(universe)
+        hist      = price_history[need_hist].tail(lookback_window)
+        if hist.shape[0] < 30:
+            self.logger.info("Insufficient price history for risk estimation.")
             return {}
-        top = sorted(pos_alpha, key=lambda t: (-pos_alpha[t], t))[: max_long_positions]
-        alpha_vec = pd.Series({t: alpha[t] for t in top})
 
-        # Covariance matrix -----------------------------------------
-        hist_window = price_history[top].iloc[-lookback_window :]
-        if len(hist_window) < 30:
-            self.logger.info("Insufficient price history for risk estimation")
-            return {}
-        cov = hist_window.pct_change().dropna().cov()
+        cov = hist.pct_change().dropna(how="any").cov()
 
-        # Get current portfolio state
-        acct = self.get_account_info()
-        current_pos = self.get_current_positions()
-        pv = acct['portfolio_value']
-        w_prev = pd.Series({t: current_pos.get(t, 0) * price_map[t] / pv for t in top})
+        # ---- 4) Previous weights ----------------------------------------------------
+        acct   = self.get_account_info()
+        pv     = acct["portfolio_value"]
+        w_prev = (
+            pd.Series({t: current_pos.get(t, 0) * price_map[t] / pv for t in universe})
+            .reindex(universe)
+            .fillna(0.0)
+        )
 
-        # QP Optimization
+        # ---- 5) QP ------------------------------------------------------------------
         self.logger.info(f"Alpha Vec: {alpha_vec}")
         self.logger.info(f"Cov Matrix: {cov}")
         self.logger.info(f"Prior Weights: {w_prev}")
+
         optimal_weights = self._solve_qp(alpha_vec, cov, w_prev)
         if optimal_weights is None:
             self.logger.error("QP failed - rebalance skipped.")
             return {}
         
-        # Translate weights → target shares
+        # ---- 6) Convert weights → target shares ------------------------------------
         reserve = self.reserve_fraction * pv
-        investable = max(acct['cash'] - reserve, 0) + pv * (1 - self.reserve_fraction)
+        investable = max(acct['cash'] - reserve, 0.0) + pv * (1.0 - self.reserve_fraction)
         target_dollars = optimal_weights * investable
-        target_shares = target_dollars /  pd.Series({t: price_map[t] for t in top})
+        prices_ser  = pd.Series({t: price_map[t] for t in universe})
+        target_shrs = (target_val / prices_ser).round(0)          # whole shares
 
-        # Calculate trades
-        trade_sizes = {t: float(target_shares.get(t,0) - current_pos.get(t,0)) for t in top}
+        # ---- 7) Trade list ----------------------------------------------------------
+        trade_sizes = {
+            t: float(target_shrs.get(t, 0.0) - current_pos.get(t, 0.0))
+            for t in universe
+            if abs(target_shrs.get(t, 0.0) - current_pos.get(t, 0.0)) >= 1  # ≥1 share change
+        }
         self.logger.info(f"Portfolio optimization result: {trade_sizes}")
 
         # Execute trades
