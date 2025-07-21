@@ -195,7 +195,7 @@ class DataFetcher:
         all_hols = pd.DatetimeIndex(fed).union(pd.DatetimeIndex(good_fridays))
         return all_hols.values.astype("datetime64[D]")
 
-    def fetch_stock_data(self, tickers, workers=20):
+    def fetch_stock_data(self, tickers, workers=20, extra_tickers=None):
         """
         Fetch stock data for multiple tickers in parallel.
 
@@ -214,7 +214,7 @@ class DataFetcher:
         if isinstance(tickers, str):
             tickers = [tickers]
 
-        logging.info(f"Fetching stock data from date range: {self.start_date}--{self.end_date}")
+        logging.info(f"Fetching stock data from date range: {self.start_date} to {self.end_date}")
 
         full_dates = np.array(
             pd.date_range(start=self.start_date, end=self.end_date, freq="D", tz="America/New_York")
@@ -247,9 +247,13 @@ class DataFetcher:
 
         stock_data = all_data.rename(columns={'ticker': 'Ticker','open':'Open','high':'High','low':'Low','close':'Close','volume':'Volume'})
 
+        tickers = stock_data['Ticker'].unique()
         if self.sample_size is not None:
-            tickers = stock_data['Ticker'].unique()
             tickers = np.random.choice(tickers, self.sample_size)
-            stock_data = stock_data[stock_data['Ticker'].isin(tickers)]
+
+        if extra_tickers is not None:
+            tickers = list(set(tickers + extra_tickers))
+
+        stock_data = stock_data[stock_data['Ticker'].isin(tickers)]
 
         return stock_data

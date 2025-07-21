@@ -13,7 +13,7 @@ from azure.ai.ml.entities._inputs_outputs import Input
 from azure.storage.blob import BlobServiceClient, ContentSettings
 
 from Models.Tempus_tft.datamodule import DataModule
-
+from Components.porfolio_manager import PortfolioManagerAgent
 
 # -----------------
 # App‑level settings
@@ -32,6 +32,9 @@ BLOB_PREFIX     = "tft-batch-inputs"
 DAYS            = int(os.environ.get("DATA_DAYS", 252))
 SAMPLE_SIZE     = int(os.environ.get("DATA_SAMPLE_SIZE", 100))
 
+# Alpaca API
+ALPACA_API_KEY  = os.environ.get('ALPACA_API_KEY')
+ALPACA_API_SECRET = os.environ.get('ALPACA_API_SECRET')
 
 def _parse_constants(cfg: dict) -> dict:
     """Translate YAML → dict expected by Tempus/TFT pipeline."""
@@ -62,6 +65,19 @@ def _get_latest_model(ml_client, model_name: str):
     for m in models:
         if m.tags.get("status", "").lower() == "latest":
             return ml_client.models.get(name=model_name, version=m.version)
+
+def _get_current_positions():
+    portfolio_manager = PortfolioManagerAgent(
+        alpaca_api_key=ALPACA_API_KEY,
+        alpaca_api_secret=ALPACA_API_SECRET
+    )
+    if portfolio_manager is not None:
+        current_positions = portfolio_manager.get_current_positions()
+        current_position_tickers = list(current_positions.keys())
+        return current_position_tickers
+    else:
+        logging.warning("Unable to pull current positions from Alpaca")
+        return None
 
 
 def main(mytimer: func.TimerRequest) -> None:          # Azure Functions entry‑point
@@ -103,8 +119,9 @@ def main(mytimer: func.TimerRequest) -> None:          # Azure Functions entry�
         logging.info(f"Config file loaded and parsed at {cfg_path}")
 
         # 2️⃣ Build today’s feature frame -------------------------------
+        current_position_tickers = _get_current_positions()
         dm = DataModule(config=constants, days=DAYS, sample_size=SAMPLE_SIZE)
-        batch_df: pd.DataFrame = dm.prepare_data()
+        batch_df: pd.DataFrame = dm.prepare_data(current_position_tickers=current_position_tickers)
         file_name = f"batch_{t_start.date()}.parquet"
         local_parquet = model_tmp / file_name
         batch_df.to_parquet(local_parquet, index=False)

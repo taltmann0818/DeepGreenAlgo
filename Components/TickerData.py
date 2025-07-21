@@ -68,6 +68,9 @@ class TickerData:
         self.max_workers = kwargs.get('max_workers', None)
         self.sample_size = kwargs.get('sample_size', None)
 
+        # Kwarg for handling adding current positions to ticker list
+        self.extra_tickers = kwargs.get('extra_tickers', None)
+
         # Initialize data fetcher
         api_key = os.environ.get('POLYGON_API_KEY', 'test_polygon_key_1234567890')
         self.client = RESTClient(api_key, num_pools=50)
@@ -100,7 +103,7 @@ class TickerData:
         if self.max_workers:
             workers = max(workers, self.max_workers)
             
-        return self.data_fetcher.fetch_stock_data(tickers=[], workers=workers)
+        return self.data_fetcher.fetch_stock_data(tickers=[], workers=workers, extra_tickers=self.extra_tickers)
 
     def preprocess_data(self):
         """Preprocess the fetched data"""

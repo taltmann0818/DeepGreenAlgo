@@ -68,7 +68,7 @@ class DataModule:
         # Additional columns needed for processing (target and identifier)
         self.indicator_list = ['Close'] + self.static_categoricals + self.time_varying_known_reals + self.time_varying_unknown_reals
 
-    def prepare_data(self, raw_data=None) -> pd.DataFrame:
+    def prepare_data(self, raw_data=None, current_position_tickers=None) -> pd.DataFrame:
         """Prepare the data for training/inference"""
 
         if raw_data is not None:
@@ -89,7 +89,8 @@ class DataModule:
                 days=self.days,
                 prediction_window=self.prediction_window,
                 prediction_mode=True,
-                sample_size=self.sample_size
+                sample_size=self.sample_size,
+                extra_tickers=current_position_tickers
             )
             processed_data, _ = ticker_data.process_all()
 
