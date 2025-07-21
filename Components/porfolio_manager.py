@@ -375,7 +375,7 @@ class PortfolioManagerAgent:
         # ---- 6) Convert weights → target shares ------------------------------------
         reserve = self.reserve_fraction * pv
         investable = max(acct['cash'] - reserve, 0.0) + pv * (1.0 - self.reserve_fraction)
-        target_dollars = optimal_weights * investable
+        target_val = optimal_weights * investable
         prices_ser  = pd.Series({t: price_map[t] for t in universe})
         target_shrs = (target_val / prices_ser).round(0)          # whole shares
 
