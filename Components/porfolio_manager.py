@@ -290,8 +290,7 @@ class PortfolioManagerAgent:
         alpha_signals: Dict[str, float],
         price_map: Dict[str, float],
         price_history: pd.DataFrame,
-        max_long_positions: int = 50,
-        lookback_window: int = 60
+        max_long_positions: int = 50
     ) -> Dict[str, dict]:
         """
         Rebalance portfolio using pure alpha signals and QP optimization.
@@ -335,7 +334,7 @@ class PortfolioManagerAgent:
         alpha_vec = pd.Series(pruned_alpha, index=tickers)
 
         # Estimate risk model
-        hist_window = price_history[tickers].iloc[-lookback_window :]
+        hist_window = price_history[tickers]
         if len(price_hist_subset) < 30:
             self.logger.info("Insufficient price history for risk estimation")
             return {}
