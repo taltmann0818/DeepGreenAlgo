@@ -300,7 +300,7 @@ class PredictionProcessor:
         
         try:
             # Get historical data for all tickers
-            stock_data = self.data_retriever.preprocess_data().reset_index().dropna(subset=['Close'])
+            stock_data = self.data_retriever.preprocess_data().reset_index()
             stock_data = stock_data[stock_data['Ticker'].isin(tickers)]
     
             price_history = stock_data.pivot(index="date", columns="Ticker", values="Close").sort_index()

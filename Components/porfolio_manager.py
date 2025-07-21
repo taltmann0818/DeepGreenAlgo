@@ -335,7 +335,7 @@ class PortfolioManagerAgent:
         alpha_vec = pd.Series({t: alpha[t] for t in top})
 
         # Covariance matrix -----------------------------------------
-        hist_window = price_history[top].iloc[-lookback_window :].dropna()
+        hist_window = price_history[top].iloc[-lookback_window :]
         if len(hist_window) < 30:
             self.logger.info("Insufficient price history for risk estimation")
             return {}
