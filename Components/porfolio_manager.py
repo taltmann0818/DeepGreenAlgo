@@ -380,4 +380,3 @@ class PortfolioManagerAgent:
             "target_weights": opt_w,
             "trade_sizes":    pd.Series(dtype=int),
         }
-`
