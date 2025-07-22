@@ -289,8 +289,6 @@ class PortfolioManagerAgent:
 
             sol = np.maximum(w.value, 0.0)
             #total = sol.sum()
-            if total <= 1e-8:
-                return None
             #sol /= total
             return pd.Series(sol, index=tickers)
 
