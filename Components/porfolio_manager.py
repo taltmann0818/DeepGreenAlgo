@@ -372,12 +372,12 @@ class PortfolioManagerAgent:
         target_shrs = (target_val / prices_ser)          # whole shares
 
         # ---- 7) Trade list ----------------------------------------------------------
+        delta_shrs = target_shrs - current_pos
         trade_sizes = {
-            t: float(target_shrs.get(t, 0.0) - current_pos.get(t, 0.0))
-            for t in universe
-            if abs(target_shrs.get(t, 0.0) - current_pos.get(t, 0.0)) >= 1  # ≥1 share change
+            t: int(round(delta_shrs[t], 0))
+            for t in delta_shrs.index
+            if abs(delta_shrs[t]) >= 1          # keep ≥1‑share changes
         }
-        trade_sizes = trade_sizes.round(0)
 
         # Execute trades
         if trade_sizes:
