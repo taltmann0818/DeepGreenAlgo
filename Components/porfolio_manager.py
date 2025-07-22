@@ -3,6 +3,7 @@ import os
 import numpy as np
 import pandas as pd
 import cvxpy as cp
+import math
 from typing import Dict, List, Optional, Tuple
 from alpaca.trading.client import TradingClient
 from alpaca.trading.requests import MarketOrderRequest
@@ -73,9 +74,6 @@ class PortfolioManagerAgent:
         self.reserve_fraction = reserve_fraction
         self.min_position_size = min_position_size
 
-        # Sector mappings (can be extended)
-        self.sector_map = self._get_default_sector_map()
-
         # Risk model parameters
         self.volatility_lookback = 252  # 1 year
         self.correlation_lookback = 126  # 6 months
@@ -84,39 +82,6 @@ class PortfolioManagerAgent:
         # Azure logger
         if logger is not None:
             self.logger = logger
-
-    def _get_default_sector_map(self) -> Dict[str, str]:
-        """
-        Default sector mapping for common tickers.
-        In production, this would be loaded from a database or external service.
-        """
-        return {
-            # Technology
-            'AAPL': 'Technology', 'MSFT': 'Technology', 'GOOGL': 'Technology', 'GOOG': 'Technology',
-            'AMZN': 'Technology', 'TSLA': 'Technology', 'META': 'Technology', 'NVDA': 'Technology',
-            'NFLX': 'Technology', 'ADBE': 'Technology', 'CRM': 'Technology', 'ORCL': 'Technology',
-
-            # Financial Services
-            'JPM': 'Financials', 'BAC': 'Financials', 'WFC': 'Financials', 'GS': 'Financials',
-            'MS': 'Financials', 'C': 'Financials', 'BRK.B': 'Financials', 'V': 'Financials',
-            'MA': 'Financials', 'AXP': 'Financials',
-
-            # Healthcare
-            'JNJ': 'Healthcare', 'PFE': 'Healthcare', 'UNH': 'Healthcare', 'ABBV': 'Healthcare',
-            'MRK': 'Healthcare', 'TMO': 'Healthcare', 'ABT': 'Healthcare', 'LLY': 'Healthcare',
-
-            # Consumer
-            'PG': 'Consumer', 'KO': 'Consumer', 'PEP': 'Consumer', 'WMT': 'Consumer',
-            'HD': 'Consumer', 'MCD': 'Consumer', 'NKE': 'Consumer', 'SBUX': 'Consumer',
-
-            # Energy
-            'XOM': 'Energy', 'CVX': 'Energy', 'COP': 'Energy', 'SLB': 'Energy',
-
-            # Industrials
-            'BA': 'Industrials', 'CAT': 'Industrials', 'GE': 'Industrials', 'MMM': 'Industrials',
-
-            # Default sector for unknown tickers
-        }
 
     def get_current_positions(self) -> dict:
         positions = {}
@@ -151,10 +116,10 @@ class PortfolioManagerAgent:
                 results[sym] = {'status': 'skipped-minimum', 'message': f'${val:.2f} < $1 min'}
                 continue
             try:
-                qty = qty.round(0) # Temp rounding down until non-fractionable equitiy fallback can be implemented
+                qty = math.floor(qty) # Temp rounding down until non-fractionable equitiy fallback can be implemented
                 req = MarketOrderRequest(symbol=sym, qty=qty, side=OrderSide.SELL, time_in_force=TimeInForce.DAY)
                 #order = self.client.submit_order(req)
-                results[sym] = {'side':'buy','qty':qty,'price': price_map.get(sym, 0),'value':val}#,'order_id':order.id,'order_type':order.type,'status':order.status}
+                results[sym] = {'side':'sell','qty':qty,'value':val,'order_id':order.id,'order_type':order.type,'status':order.status}
             except Exception as e:
                 results[sym] = {'status':'order failed', 'message':e}
         # Then buys
@@ -169,10 +134,10 @@ class PortfolioManagerAgent:
                 results[sym] = {'status': 'skipped-minimum', 'message': f'${val:.2f} < $1 min'}
                 continue
             try:
-                qty = qty.round(0) # Temp rounding down until non-fractionable equitiy fallback can be implemented
+                qty = math.floor(qty) # Temp rounding down until non-fractionable equitiy fallback can be implemented
                 req = MarketOrderRequest(symbol=sym, qty=qty, side=OrderSide.BUY, time_in_force=TimeInForce.DAY)
-                #order = self.client.submit_order(req)
-                results[sym] = {'side':'buy','qty':qty,'price': price_map.get(sym, 0),'value':val}#,'order_id':order.id,'order_type':order.type,'status':order.status}
+                order = self.client.submit_order(req)
+                results[sym] = {'side':'buy','qty':qty,'value':val,'order_id':order.id,'order_type':order.type,'status':order.status}
             except Exception as e:
                 results[sym] = {'status':'order failed', 'message':e}
                 
@@ -372,7 +337,7 @@ class PortfolioManagerAgent:
         investable = max(acct['cash'] - reserve, 0.0) + pv * (1.0 - self.reserve_fraction)
         target_val = optimal_weights * investable
         prices_ser  = pd.Series({t: price_map[t] for t in universe})
-        target_shrs = (target_val / prices_ser)
+        target_shrs = (target_val / prices_ser).round(0)
 
         # ---- 7) Trade list ----------------------------------------------------------
         trade_sizes = {
@@ -386,12 +351,12 @@ class PortfolioManagerAgent:
         # Add weight information to trade_dict
         for symbol in trade_dict:
             trade_dict[symbol]['target_weight'] = float(optimal_weights.get(symbol, 0.0))
-            trade_dict[symbol]['current_weight'] = float(w_prev.get(symbol, 0.0))
-            trade_dict[symbol]['weight_change'] = float(optimal_weights.get(symbol, 0.0) - w_prev.get(symbol, 0.0))
+            #trade_dict[symbol]['current_weight'] = float(w_prev.get(symbol, 0.0))
+            #trade_dict[symbol]['weight_change'] = float(optimal_weights.get(symbol, 0.0) - w_prev.get(symbol, 0.0))
 
         # Execute trades
         if trade_sizes:
             return trade_dict
         else:
             self.logger.info("No significant trades to execute")
-            return {}
+            

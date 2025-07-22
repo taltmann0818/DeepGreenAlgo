@@ -409,40 +409,6 @@ class TradeLogger:
             self.logger.error(f"SQL formatting failed: {str(e)}")
             return combined_df  # Return original if formatting fails
     
-    @retry_sql_operation(max_retries=3, initial_delay=2, backoff_factor=2.0)
-    def _upload_trade_data_with_retry(self, formatted_df: pd.DataFrame) -> None:
-        """
-        Upload trade data to SQL with retry logic.
-        
-        Args:
-            formatted_df: Formatted DataFrame ready for SQL insertion
-        """
-        upload_data_sql(formatted_df, self.trade_execution_table, chunksize=50)
-    
-    @retry_sql_operation(max_retries=3, initial_delay=2, backoff_factor=2.0)
-    def _upload_audit_data_with_retry(self, audit_df: pd.DataFrame) -> None:
-        """
-        Upload audit data to SQL with retry logic.
-        
-        Args:
-            audit_df: Formatted audit DataFrame ready for SQL insertion
-        """
-        if self.sql_connection:
-            # Use the provided SQL connection string
-            original_env = os.environ.get("DEEPGREEN_SQL_ODBC")
-            os.environ["DEEPGREEN_SQL_ODBC"] = self.sql_connection
-            try:
-                upload_data_sql(audit_df, self.audit_summary_table, chunksize=1)
-            finally:
-                # Restore original environment variable
-                if original_env:
-                    os.environ["DEEPGREEN_SQL_ODBC"] = original_env
-                else:
-                    del os.environ["DEEPGREEN_SQL_ODBC"]
-        else:
-            # Fall back to using environment variable
-            upload_data_sql(audit_df, self.audit_summary_table, chunksize=1)
-    
     def log_trade_execution(
         self, 
         trade_data: Dict[str, Any], 
@@ -488,7 +454,7 @@ class TradeLogger:
             
             # Upload to SQL database with retry logic
             try:
-                self._upload_trade_data_with_retry(formatted_df)
+                upload_data_sql(formatted_df, self.trade_execution_table, chunksize=50)
                 self.logger.info(f"Successfully logged {len(formatted_df)} trade execution records")
                 return True
             except Exception as upload_error:
@@ -548,7 +514,7 @@ class TradeLogger:
                         audit_df[col] = pd.to_datetime(audit_df[col])
             
             # Upload audit record with retry logic
-            self._upload_audit_data_with_retry(audit_df)
+            upload_data_sql(audit_df, self.audit_summary_table, chunksize=1)
             
             self.logger.info(f"Successfully created audit record for run {self.run_id}")
             return True
