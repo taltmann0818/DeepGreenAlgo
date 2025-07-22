@@ -152,10 +152,9 @@ class PortfolioManagerAgent:
                 results[sym] = {'status': 'skipped-minimum', 'message': f'${val:.2f} < $1 min'}
                 continue
             try:
-                qty = math.floor(qty) # Temp rounding down until non-fractionable equitiy fallback can be implemented
                 req = MarketOrderRequest(symbol=sym, qty=qty, side=OrderSide.SELL, time_in_force=TimeInForce.DAY)
-                order = self.client.submit_order(req)
-                results[sym] = {'side':'sell','qty':qty,'value':val,'order_id':order.id,'order_type':order.type,'status':order.status}
+                #order = self.client.submit_order(req)
+                results[sym] = {'side':'sell','qty':qty,'value':val}#,'order_id':order.id,'order_type':order.type,'status':order.status}
             except Exception as e:
                 results[sym] = {'status':'order failed', 'message':e}
         # Then buys
@@ -170,10 +169,9 @@ class PortfolioManagerAgent:
                 results[sym] = {'status': 'skipped-minimum', 'message': f'${val:.2f} < $1 min'}
                 continue
             try:
-                qty = math.floor(qty) # Temp rounding down until non-fractionable equitiy fallback can be implemented
                 req = MarketOrderRequest(symbol=sym, qty=qty, side=OrderSide.BUY, time_in_force=TimeInForce.DAY)
-                order = self.client.submit_order(req)
-                results[sym] = {'side':'buy','qty':qty,'value':val,'order_id':order.id,'order_type':order.type,'status':order.status}
+                #order = self.client.submit_order(req)
+                results[sym] = {'side':'buy','qty':qty,'value':val}#,'order_id':order.id,'order_type':order.type,'status':order.status}
             except Exception as e:
                 results[sym] = {'status':'order failed', 'message':e}
                 
