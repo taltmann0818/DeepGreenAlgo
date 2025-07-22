@@ -260,7 +260,7 @@ class TradeLogger:
                         'TradeAction': trade_info.get('side', '').upper() if trade_info.get('side') else 'HOLD',
                         'SharesTraded': float(trade_info.get('qty', 0) or 0),
                         'ExecutionPrice': float(trade_info.get('price', 0) or 0),
-                        'TradeValue': float(trade_info.get('val', 0) or 0),
+                        'TradeValue': float(trade_info.get('value', 0) or 0),
                         'AlpacaOrderId': str(trade_info.get('order_id', '')),
                         'TradeStatus': str(trade_info.get('status', 'UNKNOWN'))
                     })
