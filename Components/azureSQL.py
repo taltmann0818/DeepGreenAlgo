@@ -11,7 +11,7 @@ def upload_data_sql(
     data_to_upload: pd.DataFrame,
     table_name: str,
     chunksize: int = 100,
-    max_retries: int = 12,
+    max_retries: int = 5,
     initial_delay: int = 10,
     backoff_factor: float = 1.5
 ):

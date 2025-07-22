@@ -453,19 +453,9 @@ class TradeLogger:
             formatted_df = self._format_for_sql_insertion(combined_df)
             
             # Upload to SQL database with retry logic
-            try:
-                upload_data_sql(formatted_df, self.trade_execution_table, chunksize=50)
-                self.logger.info(f"Successfully logged {len(formatted_df)} trade execution records")
-                return True
-            except Exception as upload_error:
-                # Handle SQL upload failures gracefully (especially during testing)
-                self.logger.warning(f"SQL upload failed, but data processing was successful: {str(upload_error)}")
-                # In testing scenarios with mocked SQL, we consider this a success if data was processed
-                if "test" in str(self.sql_connection).lower() or not self.sql_connection:
-                    self.logger.info("Treating as successful due to test environment")
-                    return True
-                else:
-                    raise upload_error
+            upload_data_sql(formatted_df, self.trade_execution_table, chunksize=50)
+            self.logger.info(f"Successfully logged {len(formatted_df)} trade execution records")
+            return True
             
         except Exception as e:
             self.logger.error(f"Trade execution logging failed: {str(e)}")
