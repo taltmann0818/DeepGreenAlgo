@@ -278,8 +278,8 @@ class PortfolioManagerAgent:
         )
         constraints = [
             w >= 0.0,
-            w <= self.max_position_pct,
-            cp.sum(w) <= 1.0,
+            w <= self.max_position_pct * A, # Cap depends on alpha strength
+            cp.sum(w) == 1.0,
         ]
         prob = cp.Problem(obj, constraints)
         try:
@@ -288,10 +288,10 @@ class PortfolioManagerAgent:
                 return None
 
             sol = np.maximum(w.value, 0.0)
-            total = sol.sum()
+            #total = sol.sum()
             if total <= 1e-8:
                 return None
-            sol /= total
+            #sol /= total
             return pd.Series(sol, index=tickers)
 
         except Exception as e:
@@ -371,7 +371,7 @@ class PortfolioManagerAgent:
         investable = max(acct['cash'] - reserve, 0.0) + pv * (1.0 - self.reserve_fraction)
         target_val = optimal_weights * investable
         prices_ser  = pd.Series({t: price_map[t] for t in universe})
-        target_shrs = (target_val / prices_ser).round(0)          # whole shares
+        target_shrs = (target_val / prices_ser)          # whole shares
 
         # ---- 7) Trade list ----------------------------------------------------------
         trade_sizes = {
@@ -379,6 +379,7 @@ class PortfolioManagerAgent:
             for t in universe
             if abs(target_shrs.get(t, 0.0) - current_pos.get(t, 0.0)) >= 1  # ≥1 share change
         }
+        trade_sizes = trade_sizes.round(0)
 
         # Execute trades
         if trade_sizes:
