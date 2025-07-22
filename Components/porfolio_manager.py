@@ -239,12 +239,18 @@ class PortfolioManagerAgent:
 
         return pd.DataFrame(cov_diagonal, index=cov_matrix.index, columns=cov_matrix.columns)
 
-    def _solve_qp(
+    def solve_qp(
         self,
         alpha: pd.Series,
-        cov: pd.DataFrame,
+        cov:   pd.DataFrame,
         w_prev: pd.Series,
-    ) -> Optional[pd.Series]:
+        #beta:  pd.Series,
+        w_bounds: tuple = (-0.05, 0.05),
+        sector_matrix: pd.DataFrame | None = None,
+        sector_max:    np.ndarray | None = None,
+        solver: str = "OSQP",
+        **solver_opts
+    ) -> pd.Series:
         """
         Quadratic Programming optimization: max_w   Aᵀw - ½ λ wᵀΣw - τ‖w-w₀‖₁
         s.t.    0 ≤ w ≤ max_position_pct ,  Σ w ≤ 1
@@ -258,39 +264,34 @@ class PortfolioManagerAgent:
         Returns:
             Optimal portfolio weights
         """
-        tickers = alpha.index.tolist()
-        if not tickers:
-            return None
+        # ---- Align indexes ----------------------------------------------------
+        tickers = alpha.index
+        Σ  = cov.loc[tickers, tickers].values
+        A  = alpha.values
+        w0 = w_prev.reindex(tickers).fillna(0.0).values
+        β  = beta.reindex(tickers).values
             
-        # Align data
-        A = alpha.values
-        Sigma = cov.loc[tickers, tickers].values
-        w_old = w_prev.reindex(tickers).fillna(0.0).values
-
         n      = len(tickers)
         w      = cp.Variable(n)
 
-        # CVXPY optimization variable
-        obj = cp.Maximize(
-            A @ w 
-            - 0.5 * self.risk_aversion * cp.quad_form(w, Sigma) 
-            - (self.transaction_cost_bps + self.market_impact_coeff) * cp.norm1(w - w_old)
-        )
-        constraints = [
-            w >= 0.0,
-            w <= self.max_position_pct, # Removing max position temp to test sizing
-            cp.sum(w) == 1.0,
-        ]
-        prob = cp.Problem(obj, constraints)
-        try:
-            prob.solve(solver=cp.OSQP, warm_start=True)
-            if prob.status not in {cp.OPTIMAL, cp.OPTIMAL_INACCURATE}:
-                return None
+        # Objective -------------------------------------------------------------
+        risk_term = 0.5 * self.risk_aversion * cp.quad_form(w, Σ)
+        tc_term   = self.transaction_cost_bps * cp.norm1(w - w0)
+        objective = cp.Maximize(A @ w - risk_term - tc_term)
 
-            sol = np.maximum(w.value, 0.0)
-            #total = sol.sum()
-            #sol /= total
-            return pd.Series(sol, index=tickers)
+        constraints = [
+            cp.sum(w) == 1,            # fully invested
+            w >= w_bounds[0],
+            w <= w_bounds[1],
+        ]
+
+        prob = cp.Problem(objective, constraints)
+        try:
+            prob.solve(solver=solver, **solver_opts)
+            if prob.status not in cp.optimization.PROBLEM_OPTIMAL_STATES:
+                raise ValueError(f"QP infeasible or solver failed: {prob.status}")
+
+            return pd.Series(w.value, index=tickers)
 
         except Exception as e:
             self.logger.error(f'QP Failed: {e}')
@@ -298,103 +299,85 @@ class PortfolioManagerAgent:
 
     def rebalance(
         self,
-        alpha_signals: Dict[str, float],
+        alpha_signals: pd.Series,
         price_map: Dict[str, float],
         price_history: pd.DataFrame,
         max_long_positions: int = 50,
         lookback_window: int = 60,
     ) -> Dict[str, dict]:
         """
-        Rebalance portfolio using pure alpha signals and QP optimization.
+        Rebalance portfolio using beta-neutralised alpha and QP optimisation.
 
-        Args:
-            alpha_signals: Dict mapping ticker -> alpha value (from alpha pipeline)
-            price_map: Dict mapping ticker -> current price
-            price_history: DataFrame with price history for covariance estimation
-            volumes: Optional dict mapping ticker -> trading volume
-
-        Returns:
-            Dict with trade execution results
+        Parameters
+        ----------
+        alpha_signals : pd.Series
+            Index = ticker, values = alpha scores (already beta-neutralised).
+        price_map : dict
+            Latest trade price per ticker
+        price_history : pd.DataFrame
+            Wide price frame (columns = tickers) for covariance estimation.
         """
         # --- 0) Quick sanity – prune missing prices ----------------------
-        alpha = {t: a for t, a in alpha_signals.items() if t in price_map and price_map[t] > 0}
-        if not alpha:
+        prices_ser = pd.Series(price_map, dtype=float)
+        tradeable  = prices_ser[prices_ser > 0].index
+        alpha_vec  = alpha_signals.reindex(tradeable).fillna(0.0)
+
+        if alpha_vec.empty:
             self.logger.info("No tradable tickers with prices - aborting rebalance.")
             return {}
-            
-        # ---- 1) Determine universe = Top‑K alpha ∪ Current holdings ----------------
-        current_pos   = self.get_current_positions()             # {ticker: shares}
-        held_tickers  = {t for t, sh in current_pos.items() if sh > 0}
+                
+        # 1) Universe = top‑K positive alpha ∪ current holdings ---------------
+        current_pos = pd.Series(self.get_current_positions(), dtype=float)
+        held        = current_pos[current_pos > 0].index
 
-        # pick top‑K positive alpha names
-        pos_alpha     = {t: a for t, a in alpha_signals.items() if a > 0}
-        ranked        = sorted(pos_alpha, key=lambda t: (-pos_alpha[t], t))
-        top_alpha_set = set(ranked[:max_long_positions])
+        top_alpha   = alpha_vec[alpha_vec > 0].nlargest(max_long_positions).index
+        universe    = pd.Index(top_alpha).union(held)
 
-        universe: Set[str] = top_alpha_set | held_tickers
-
-        # ---- 2) Build alpha vector --------------------------------------------------
-        # Any ticker WITHOUT an explicit alpha gets 0.0 so the QP can actively scale it down to zero.
-        alpha_vec = pd.Series(
-            {t: alpha_signals.get(t, 0.0) for t in universe},
-            dtype=float
-        )
-
-        # ---- 3) Risk model ----------------------------------------------------------
-        need_hist = price_history.columns.intersection(universe)
-        hist      = price_history[need_hist].tail(lookback_window)
-        if hist.shape[0] < 30:
+        # 2) Final alpha vector ------------------------------------------------
+        alpha_vec   = alpha_vec.reindex(universe).fillna(0.0)
+    
+        # 3) Covariance matrix -------------------------------------------------
+        hist = price_history[price_history.columns.intersection(universe)].tail(lookback_window)
+        if len(hist) < 30:
             self.logger.info("Insufficient price history for risk estimation.")
             return {}
 
         cov = hist.pct_change().dropna(how="any").cov()
 
-        # ---- 4) Previous weights ----------------------------------------------------
-        acct   = self.get_account_info()
-        pv     = acct["portfolio_value"]
-        w_prev = (
-            pd.Series({t: current_pos.get(t, 0) * price_map[t] / pv for t in universe})
-            .reindex(universe)
-            .fillna(0.0)
-        )
+        # 4) Previous weights --------------------------------------------------
+        pv     = self.get_account_info()["portfolio_value"]
+        w_prev = (current_pos.reindex(universe).fillna(0.0) * prices_ser.reindex(universe)) / pv
 
-        # ---- 5) QP ------------------------------------------------------------------
-        optimal_weights = self._solve_qp(alpha_vec, cov, w_prev)
-        if optimal_weights is None:
+        # 5) Quadratic programme ----------------------------------------------
+        opt_w  = self.solve_qp(alpha_vec, cov, w_prev, w_bounds = (-0.10, 0.10), solver_opts=dict(max_iter=20_000, eps_abs=1e-6))
+        if opt_w is None:
             self.logger.error("QP failed - rebalance skipped.")
             return {}
-        
-        # ---- 6) Convert weights → target shares ------------------------------------
-        reserve = self.reserve_fraction * pv
-        investable = max(acct['cash'] - reserve, 0.0) + pv * (1.0 - self.reserve_fraction)
-        target_val = optimal_weights * investable
-        prices_ser  = pd.Series({t: price_map[t] for t in universe})
-        target_shrs = (target_val / prices_ser)          # whole shares
 
-        # ---- 7) Trade list ----------------------------------------------------------
-        trade_sizes = {
-            t: float(target_shrs.get(t, 0.0) - current_pos.get(t, 0.0))
-            for t in universe
-            if abs(target_shrs.get(t, 0.0) - current_pos.get(t, 0.0)) >= 1  # ≥1 share change
-        }
-        trade_sizes = {t: int(round(q, 0)) for t, q in trade_sizes.items()}
+        # 6) Target share counts ----------------------------------------------
+        reserve     = self.reserve_fraction * pv
+        investable  = max(self.get_account_info()['cash'] - reserve, 0.0) + pv * (1.0 - self.reserve_fraction)
+        tgt_value   = opt_w * investable
+        tgt_shares  = (tgt_value / prices_ser.reindex(universe)).round(0)  # whole shares
 
-        # Execute trades
-        if trade_sizes:
-            exec_results = self.execute_trades(trade_sizes, price_map)
+        # 7) Trade list --------------------------------------------------------
+        trade_shrs  = (tgt_shares - current_pos.reindex(universe).fillna(0.0)).astype(int)
+        trade_shrs  = trade_shrs[trade_shrs.abs() >= 1]                     # ≥1 share change
 
-            # --- append diagnostics -------------------------------------------
+        if not trade_shrs.empty:
+            exec_results = self.execute_trades(trade_shrs.to_dict(), price_map)
+
             exec_results.update({
-                "prior_weights":   w_prev.to_dict(),               # before rebalance
-                "target_weights":  optimal_weights.to_dict(),      # optimiser output
-                "weight_change":   {k: optimal_weights.get(k, 0.0) - w_prev.get(k, 0.0) for k in set(optimal_weights) | set(w_prev)}
+                "prior_weights":   w_prev,                       # keep as Series
+                "target_weights":  opt_w,
+                "weight_change":   opt_w - w_prev,
             })
             return exec_results
-        else:
-            self.logger.info("No meaningful trades to execute.")
-            # still return the weights so caller can inspect the decision
-            return {
-                "prior_weights":  w_prev.to_dict(),
-                "target_weights": optimal_weights.to_dict(),
-                "trade_sizes":    {},
-            }
+
+        self.logger.info("No meaningful trades to execute.")
+        return {
+            "prior_weights":  w_prev,
+            "target_weights": opt_w,
+            "trade_sizes":    pd.Series(dtype=int),
+        }
+`

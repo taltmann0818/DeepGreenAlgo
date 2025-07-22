@@ -363,9 +363,9 @@ class PredictionProcessor:
         try:
             # Primary execution attempt
             self.logger.info("Attempting primary trade execution...")
-
+ 
             trade_results = self.portfolio_manager.rebalance(
-                alpha_signals=alpha_signals,
+                alpha_signals=pd.Series(alpha_signals, dtype=float),
                 price_map=price_data,
                 price_history=price_history,
                 max_long_positions=self.max_positions
