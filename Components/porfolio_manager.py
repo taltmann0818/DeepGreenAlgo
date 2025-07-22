@@ -36,7 +36,7 @@ class PortfolioManagerAgent:
         paper: bool = True,
         risk_aversion: float = 0.5,
         turnover_penalty: float = 0.01,
-        max_position_pct: float = 0.05,
+        max_position_pct: float = 0.20,
         max_sector_pct: float = 0.25,
         max_turnover: float = 0.50,
         transaction_cost_bps: float = 5.0,
@@ -278,7 +278,7 @@ class PortfolioManagerAgent:
         )
         constraints = [
             w >= 0.0,
-            w <= self.max_position_pct * A, # Cap depends on alpha strength
+            w <= self.max_position_pct,
             cp.sum(w) == 1.0,
         ]
         prob = cp.Problem(obj, constraints)

@@ -44,7 +44,7 @@ class PredictionProcessor:
         alpaca_api_key: str = None,
         alpaca_api_secret: str = None,
         paper_trading: bool = True,
-        risk_aversion: float = 0.5,
+        risk_aversion: float = 0.8,
         max_positions: int = 50,
         days: int = 252,
         correlation_id: str = None,
