@@ -278,7 +278,7 @@ class PortfolioManagerAgent:
         )
         constraints = [
             w >= 0.0,
-            #w <= self.max_position_pct, # Removing max position temp to test sizing
+            w <= self.max_position_pct, # Removing max position temp to test sizing
             cp.sum(w) == 1.0,
         ]
         prob = cp.Problem(obj, constraints)
@@ -378,21 +378,23 @@ class PortfolioManagerAgent:
             if abs(target_shrs.get(t, 0.0) - current_pos.get(t, 0.0)) >= 1  # ≥1 share change
         }
         trade_sizes = {t: int(round(q, 0)) for t, q in trade_sizes.items()}
-        
+
         # Execute trades
         if trade_sizes:
-            trade_dict = self.execute_trades(trade_sizes, price_map)
+            exec_results = self.execute_trades(trade_sizes, price_map)
 
-            for t in trade_dict:
-                trade_dict[t] = {
-                    "current_weight":  float(w_prev.get(t, 0.0)),         # weight before rebalance
-                    "target_weight":   float(optimal_weights.get(t, 0.0)), # weight after rebalance
-                    "weight_change":   float(optimal_weights.get(t, 0.0)) - float(w_prev.get(t, 0.0))
-                }
-            
-            return trade_dict
-
+            # --- append diagnostics -------------------------------------------
+            exec_results.update({
+                "prior_weights":   w_prev.to_dict(),               # before rebalance
+                "target_weights":  optimal_weights.to_dict(),      # optimiser output
+                "weight_change":   optimal_weights.to_dict() - w_prev.to_dict(),
+            })
+            return exec_results
         else:
-            self.logger.info("No significant trades to execute")
-            return {}
-            
+            self.logger.info("No meaningful trades to execute.")
+            # still return the weights so caller can inspect the decision
+            return {
+                "prior_weights":  w_prev.to_dict(),
+                "target_weights": optimal_weights.to_dict(),
+                "trade_sizes":    {},
+            }
