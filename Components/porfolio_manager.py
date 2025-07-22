@@ -173,7 +173,7 @@ class PortfolioManagerAgent:
                 qty = math.floor(qty) # Temp rounding down until non-fractionable equitiy fallback can be implemented
                 req = MarketOrderRequest(symbol=sym, qty=qty, side=OrderSide.BUY, time_in_force=TimeInForce.DAY)
                 #order = self.client.submit_order(req)
-                results[sym] = {'side':'sell','qty':qty}#,'order_id':order.id,'order_type':order.type,'status':order.status}
+                results[sym] = {'side':'buy','qty':qty}#,'order_id':order.id,'order_type':order.type,'status':order.status}
             except Exception as e:
                 results[sym] = {'status':'order failed', 'message':e}
                 
