@@ -260,10 +260,6 @@ class Tempusv3Inference:
                                             how="left").drop_duplicates()
         result['pred_return'] = (result['Predicted'] - result['Close']) / result[
             'Close']  # Updating to use implied returns instead of median quantile raw prediction
-        result['q_low'] = (result['q_low'] - result['Close']) / result[
-            'Close']  # Updating to use implied returns instead of low quantile raw prediction
-        result['q_high'] = (result['q_high'] - result['Close']) / result[
-            'Close']  # Updating to use implied returns instead of high quantile raw prediction
 
         print(f"[predict] Final result shape: {result.shape}")
 

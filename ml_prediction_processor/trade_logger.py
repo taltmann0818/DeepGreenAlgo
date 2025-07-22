@@ -259,8 +259,8 @@ class TradeLogger:
                     record.update({
                         'TradeAction': trade_info.get('side', '').upper() if trade_info.get('side') else 'HOLD',
                         'SharesTraded': float(trade_info.get('qty', 0) or 0),
-                        'ExecutionPrice': float(trade_info.get('filled_avg_price', 0) or 0),
-                        'TradeValue': float(trade_info.get('filled_qty', 0) or 0) * float(trade_info.get('filled_avg_price', 0) or 0),
+                        'ExecutionPrice': float(trade_info.get('price', 0) or 0),
+                        'TradeValue': float(trade_info.get('val', 0) or 0),
                         'AlpacaOrderId': str(trade_info.get('order_id', '')),
                         'TradeStatus': str(trade_info.get('status', 'UNKNOWN'))
                     })
@@ -272,7 +272,7 @@ class TradeLogger:
                         record.update({
                             'AlphaPure': float(alpha_row.get('alpha_pure', 0) or 0),
                             'AlphaShrunk': float(alpha_row.get('alpha_shrunk', 0) or 0),
-                            'MarketBeta': float(alpha_row.get('market_beta', 0) or 0),
+                            'MarketBeta': float(alpha_row.get('MktBeta', 0) or 0),
                             'SectorExposure': str(alpha_row.get('sector', '')),
                             'SMBExposure': float(alpha_row.get('smb_exposure', 0) or 0)
                         })

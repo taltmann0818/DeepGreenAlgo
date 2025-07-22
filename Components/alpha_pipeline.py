@@ -151,7 +151,7 @@ class AlphaVectorPipeline:
             optimiser.
         """
         # Validate required columns exist in pred_df
-        required_pred_cols = ["date", "Ticker", "pred_return", "q_low", "q_high", self.sigma_col]
+        required_pred_cols = ["date", "Ticker", "pred_return", "q_low", "q_high", "Close", self.sigma_col]
         missing_cols = [col for col in required_pred_cols if col not in pred_df.columns]
         if missing_cols:
             raise ValueError(f"Missing required columns in pred_df: {missing_cols}")
@@ -190,8 +190,11 @@ class AlphaVectorPipeline:
         df["alpha_pure"] = df.replace(np.nan, 0.0).groupby("date", group_keys=False).apply(_neutralise)
 
         # ---------------- 6. Shrinkage / confidence weighting ------------
-        width = (df["q_high"] - df["q_low"]).replace(0.0, np.nan)
-        confidence = (1.0 / width).groupby(df["date"]).transform(lambda x: x / x.max())
+        width = ((df["q_high"] - df["q_low"]) / df["Close"]).replace(0.0, VOL_EPS)
+        inv_width = 1 / width
+        cap = inv_width.groupby(df["date"]).transform(lambda x: x.quantile(0.95))
+        inv_width = inv_width.clip(upper=cap)
+        confidence = inv_width.groupby(df["date"]).transform(lambda x: x / x.max())
         df["alpha_shrunk"] = df["alpha_pure"] * confidence
 
         # ---------------- 7. Pack for the optimiser ----------------------

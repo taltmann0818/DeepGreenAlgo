@@ -3,7 +3,6 @@ import os
 import numpy as np
 import pandas as pd
 import cvxpy as cp
-import math
 from typing import Dict, List, Optional, Tuple
 from alpaca.trading.client import TradingClient
 from alpaca.trading.requests import MarketOrderRequest
@@ -152,10 +151,10 @@ class PortfolioManagerAgent:
                 results[sym] = {'status': 'skipped-minimum', 'message': f'${val:.2f} < $1 min'}
                 continue
             try:
-                qty = math.floor(qty) # Temp rounding down until non-fractionable equitiy fallback can be implemented
+                qty = qty.round(0) # Temp rounding down until non-fractionable equitiy fallback can be implemented
                 req = MarketOrderRequest(symbol=sym, qty=qty, side=OrderSide.SELL, time_in_force=TimeInForce.DAY)
                 #order = self.client.submit_order(req)
-                results[sym] = {'side':'sell','qty':qty}#,'order_id':order.id,'order_type':order.type,'status':order.status}
+                results[sym] = {'side':'buy','qty':qty,'price': price_map.get(sym, 0),'value':val}#,'order_id':order.id,'order_type':order.type,'status':order.status}
             except Exception as e:
                 results[sym] = {'status':'order failed', 'message':e}
         # Then buys
@@ -170,10 +169,10 @@ class PortfolioManagerAgent:
                 results[sym] = {'status': 'skipped-minimum', 'message': f'${val:.2f} < $1 min'}
                 continue
             try:
-                qty = math.floor(qty) # Temp rounding down until non-fractionable equitiy fallback can be implemented
+                qty = qty.round(0) # Temp rounding down until non-fractionable equitiy fallback can be implemented
                 req = MarketOrderRequest(symbol=sym, qty=qty, side=OrderSide.BUY, time_in_force=TimeInForce.DAY)
                 #order = self.client.submit_order(req)
-                results[sym] = {'side':'buy','qty':qty}#,'order_id':order.id,'order_type':order.type,'status':order.status}
+                results[sym] = {'side':'buy','qty':qty,'price': price_map.get(sym, 0),'value':val}#,'order_id':order.id,'order_type':order.type,'status':order.status}
             except Exception as e:
                 results[sym] = {'status':'order failed', 'message':e}
                 
@@ -373,7 +372,7 @@ class PortfolioManagerAgent:
         investable = max(acct['cash'] - reserve, 0.0) + pv * (1.0 - self.reserve_fraction)
         target_val = optimal_weights * investable
         prices_ser  = pd.Series({t: price_map[t] for t in universe})
-        target_shrs = (target_val / prices_ser).round(0)          # whole shares
+        target_shrs = (target_val / prices_ser)
 
         # ---- 7) Trade list ----------------------------------------------------------
         trade_sizes = {
@@ -382,9 +381,17 @@ class PortfolioManagerAgent:
             if abs(target_shrs.get(t, 0.0) - current_pos.get(t, 0.0)) >= 1  # ≥1 share change
         }
 
+        trade_dict = self.execute_trades(trade_sizes, price_map)
+
+        # Add weight information to trade_dict
+        for symbol in trade_dict:
+            trade_dict[symbol]['target_weight'] = float(optimal_weights.get(symbol, 0.0))
+            trade_dict[symbol]['current_weight'] = float(w_prev.get(symbol, 0.0))
+            trade_dict[symbol]['weight_change'] = float(optimal_weights.get(symbol, 0.0) - w_prev.get(symbol, 0.0))
+
         # Execute trades
         if trade_sizes:
-            return self.execute_trades(trade_sizes, price_map)
+            return trade_dict
         else:
             self.logger.info("No significant trades to execute")
             return {}
