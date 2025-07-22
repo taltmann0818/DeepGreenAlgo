@@ -387,7 +387,7 @@ class PortfolioManagerAgent:
             exec_results.update({
                 "prior_weights":   w_prev.to_dict(),               # before rebalance
                 "target_weights":  optimal_weights.to_dict(),      # optimiser output
-                "weight_change":   optimal_weights.to_dict() - w_prev.to_dict(),
+                "weight_change":   {k: optimal_weights.get(k, 0.0) - w_prev.get(k, 0.0) for k in set(optimal_weights) | set(w_prev)}
             })
             return exec_results
         else:
