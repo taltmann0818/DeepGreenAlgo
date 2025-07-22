@@ -386,7 +386,7 @@ class PortfolioManagerAgent:
             for t in trade_dict:
                 trade_dict[t] = {
                     "current_weight":  float(w_prev.get(t, 0.0)),         # weight before rebalance
-                    "target_weight":   float(optimal_weights.get(t, 0.0)) # weight after rebalance
+                    "target_weight":   float(optimal_weights.get(t, 0.0)), # weight after rebalance
                     "weight_change":   float(optimal_weights.get(t, 0.0)) - float(w_prev.get(t, 0.0))
                 }
             
