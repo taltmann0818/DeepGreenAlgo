@@ -249,7 +249,6 @@ class PortfolioManagerAgent:
         sector_matrix: pd.DataFrame | None = None,
         sector_max:    np.ndarray | None = None,
         solver: str = "OSQP",
-        **solver_opts
     ) -> pd.Series:
         """
         Quadratic Programming optimization: max_w   Aᵀw - ½ λ wᵀΣw - τ‖w-w₀‖₁
@@ -287,7 +286,7 @@ class PortfolioManagerAgent:
 
         prob = cp.Problem(objective, constraints)
         try:
-            prob.solve(solver=solver, **solver_opts)
+            prob.solve(solver=solver, max_iter=20_000, eps_abs=1e-6)
             if prob.status not in cp.optimization.PROBLEM_OPTIMAL_STATES:
                 raise ValueError(f"QP infeasible or solver failed: {prob.status}")
 
@@ -349,7 +348,7 @@ class PortfolioManagerAgent:
         w_prev = (current_pos.reindex(universe).fillna(0.0) * prices_ser.reindex(universe)) / pv
 
         # 5) Quadratic programme ----------------------------------------------
-        opt_w  = self.solve_qp(alpha_vec, cov, w_prev, w_bounds = (-0.10, 0.10), solver_opts=dict(max_iter=20_000, eps_abs=1e-6))
+        opt_w  = self.solve_qp(alpha_vec, cov, w_prev, w_bounds = (-0.10, 0.10))
         if opt_w is None:
             self.logger.error("QP failed - rebalance skipped.")
             return {}
