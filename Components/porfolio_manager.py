@@ -296,6 +296,7 @@ class PortfolioManagerAgent:
             self.logger.error(f'QP Failed: {e}')
             return None
 
+
     def rebalance(
         self,
         alpha_signals: pd.Series,
