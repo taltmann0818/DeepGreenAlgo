@@ -36,6 +36,8 @@ def upload_data_sql(
                 chunksize=chunksize
             )
 
+            return
+
         except Exception as e:
             # If it's a DBAPIError, try to extract the tracing ID for your logs
             tracing_id = None

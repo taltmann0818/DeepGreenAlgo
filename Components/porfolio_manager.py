@@ -144,34 +144,36 @@ class PortfolioManagerAgent:
         for sym, delta in trade_sizes.items():
             if delta >= 0: continue
             qty = abs(delta)
-            val = qty * price_map.get(sym, 0)
+            price = price_map.get(sym, 0)
+            val = qty * price
             if val > cap_val:
                 qty = cap_val / max(price_map.get(sym,1),1)
-                val = qty * price_map.get(sym, 0)
+                val = qty * price
             if val < 1.0:
                 results[sym] = {'status': 'skipped-minimum', 'message': f'${val:.2f} < $1 min'}
                 continue
             try:
                 req = MarketOrderRequest(symbol=sym, qty=qty, side=OrderSide.SELL, time_in_force=TimeInForce.DAY)
-                order = self.client.submit_order(req)
-                results[sym] = {'side':'sell','qty':qty,'value':val,'order_id':order.id,'order_type':order.type,'status':order.status}
+                #order = self.client.submit_order(req)
+                results[sym] = {'side':'sell','qty':qty,'price':price,'value':val}#,'order_id':order.id,'order_type':order.type,'status':order.status}
             except Exception as e:
                 results[sym] = {'status':'order failed', 'message':e}
         # Then buys
         for sym, delta in trade_sizes.items():
             if delta <= 0: continue
             qty = delta
-            val = qty * price_map.get(sym, 0)
+            price = price_map.get(sym, 0)
+            val = qty * price
             if val > cap_val:
                 qty = cap_val / max(price_map.get(sym,1),1)
-                val = qty * price_map.get(sym, 0)
+                val = qty * price
             if val < 1.0:
                 results[sym] = {'status': 'skipped-minimum', 'message': f'${val:.2f} < $1 min'}
                 continue
             try:
                 req = MarketOrderRequest(symbol=sym, qty=qty, side=OrderSide.BUY, time_in_force=TimeInForce.DAY)
-                order = self.client.submit_order(req)
-                results[sym] = {'side':'buy','qty':qty,'value':val,'order_id':order.id,'order_type':order.type,'status':order.status}
+                #order = self.client.submit_order(req)
+                results[sym] = {'side':'buy','qty':qty,'price':price,'value':val}#,'order_id':order.id,'order_type':order.type,'status':order.status}
             except Exception as e:
                 results[sym] = {'status':'order failed', 'message':e}
                 
@@ -366,18 +368,15 @@ class PortfolioManagerAgent:
         trade_shrs  = trade_shrs[trade_shrs.abs() >= 1]                     # ≥1 share change
 
         if not trade_shrs.empty:
-            exec_results = self.execute_trades(trade_shrs.to_dict(), price_map)
-
-            exec_results.update({
-                "prior_weights":   w_prev,                       # keep as Series
-                "target_weights":  opt_w,
-                "weight_change":   opt_w - w_prev,
-            })
-            return exec_results
-
-        self.logger.info("No meaningful trades to execute.")
-        return {
-            "prior_weights":  w_prev,
-            "target_weights": opt_w,
-            "trade_sizes":    pd.Series(dtype=int),
-        }
+            trades  = self.execute_trades(trade_shrs.to_dict(), price_map)
+            weight_change = opt_w.sub(w_prev, fill_value=0.0)  # safe aligned diff
+            for sym, d in trades.items():
+                d.update({
+                    "current_weight":   w_prev.get(sym, 0.0),
+                    "target_weight":    opt_w.get(sym, 0.0),
+                    "weight_change":    weight_change.get(sym, 0.0),
+                })
+            return trades
+        else:
+            self.logger.info("No meaningful trades to execute.")
+            return {}
