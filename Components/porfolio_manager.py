@@ -269,7 +269,7 @@ class PortfolioManagerAgent:
         Σ  = cov.loc[tickers, tickers].values
         A  = alpha.values
         w0 = w_prev.reindex(tickers).fillna(0.0).values
-        β  = beta.reindex(tickers).values
+       #β  = beta.reindex(tickers).values
             
         n      = len(tickers)
         w      = cp.Variable(n)
