@@ -287,7 +287,7 @@ class PortfolioManagerAgent:
         prob = cp.Problem(objective, constraints)
         try:
             prob.solve(solver=solver, max_iter=20_000, eps_abs=1e-6)
-            if prob.status not in cp.optimization.PROBLEM_OPTIMAL_STATES:
+            if prob.status not in {cp.OPTIMAL, cp.OPTIMAL_INACCURATE}:
                 raise ValueError(f"QP infeasible or solver failed: {prob.status}")
 
             return pd.Series(w.value, index=tickers)
