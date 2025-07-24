@@ -74,6 +74,7 @@ class TradeLogger:
     - Alpha signals and factor exposures
     - Original ML predictions
     - Portfolio optimization results
+    - Azure operation ID for end-to-end tracing
     """
     
     def __init__(self, run_id: str = None, max_retries: int = 3, sql_connection: str = None, correlation_id: str = None):
@@ -249,7 +250,8 @@ class TradeLogger:
                     # Start with base record
                     record = {
                         'LogId': str(uuid.uuid4()),
-                        'RunId': self.run_id,
+                        'AzureMLRunId': self.run_id,
+                        'AzureOperationId': self.correlation_id,  # Azure EventGrid event ID for operation tracing
                         'ExecutionTimestamp': execution_timestamp,
                         'Ticker': ticker,
                         'ProcessingDurationMs': trade_data.get('processing_time_seconds', 0) * 1000
@@ -325,6 +327,7 @@ class TradeLogger:
                     error_record = {
                         'LogId': str(uuid.uuid4()),
                         'RunId': self.run_id,
+                        'AzureOperationId': self.correlation_id,  # Azure EventGrid event ID for operation tracing
                         'ExecutionTimestamp': execution_timestamp,
                         'Ticker': ticker,
                         'ErrorMessage': f"Record processing failed: {str(e)}",
@@ -477,8 +480,8 @@ class TradeLogger:
             
             # Create audit record
             audit_record = {
-                'AuditId': str(uuid.uuid4()),
-                'RunId': self.run_id,
+                'AzureOperationId': self.correlation_id,
+                'AzureMLRunId': self.run_id,
                 'ExecutionTimestamp': datetime.now(timezone.utc),
                 'PipelineStatus': execution_summary.get('status', 'unknown'),
                 'ProcessingTimeSeconds': float(execution_summary.get('processing_time_seconds', 0)),
@@ -575,7 +578,7 @@ if __name__ == "__main__":
     }
     
     # Test the logger
-    logger = TradeLogger(run_id="test_run_123")
+    logger = TradeLogger(run_id="test_run_123", correlation_id="azure-operation-456")
     
     print("Testing trade execution logging...")
     success = logger.log_trade_execution(sample_trade_data, sample_alpha_data, sample_predictions_data)
