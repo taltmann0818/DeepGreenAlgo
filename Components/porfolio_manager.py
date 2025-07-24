@@ -74,9 +74,6 @@ class PortfolioManagerAgent:
         self.reserve_fraction = reserve_fraction
         self.min_position_size = min_position_size
 
-        # Sector mappings (can be extended)
-        self.sector_map = self._get_default_sector_map()
-
         # Risk model parameters
         self.volatility_lookback = 252  # 1 year
         self.correlation_lookback = 126  # 6 months
