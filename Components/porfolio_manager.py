@@ -34,8 +34,8 @@ class PortfolioManagerAgent:
         alpaca_api_key: str = None,
         alpaca_api_secret: str = NotImplemented,
         paper: bool = True,
-        risk_aversion: float = 0.5,
-        turnover_penalty: float = 0.01,
+        risk_aversion: float = 2.0,  # Increased to prevent hitting bounds
+        turnover_penalty: float = 0.05,  # Increased to reduce excessive turnover
         max_position_pct: float = 0.20,
         max_sector_pct: float = 0.25,
         max_turnover: float = 0.50,
@@ -86,51 +86,18 @@ class PortfolioManagerAgent:
         if logger is not None:
             self.logger = logger
 
-    def _get_default_sector_map(self) -> Dict[str, str]:
-        """
-        Default sector mapping for common tickers.
-        In production, this would be loaded from a database or external service.
-        """
-        return {
-            # Technology
-            'AAPL': 'Technology', 'MSFT': 'Technology', 'GOOGL': 'Technology', 'GOOG': 'Technology',
-            'AMZN': 'Technology', 'TSLA': 'Technology', 'META': 'Technology', 'NVDA': 'Technology',
-            'NFLX': 'Technology', 'ADBE': 'Technology', 'CRM': 'Technology', 'ORCL': 'Technology',
-
-            # Financial Services
-            'JPM': 'Financials', 'BAC': 'Financials', 'WFC': 'Financials', 'GS': 'Financials',
-            'MS': 'Financials', 'C': 'Financials', 'BRK.B': 'Financials', 'V': 'Financials',
-            'MA': 'Financials', 'AXP': 'Financials',
-
-            # Healthcare
-            'JNJ': 'Healthcare', 'PFE': 'Healthcare', 'UNH': 'Healthcare', 'ABBV': 'Healthcare',
-            'MRK': 'Healthcare', 'TMO': 'Healthcare', 'ABT': 'Healthcare', 'LLY': 'Healthcare',
-
-            # Consumer
-            'PG': 'Consumer', 'KO': 'Consumer', 'PEP': 'Consumer', 'WMT': 'Consumer',
-            'HD': 'Consumer', 'MCD': 'Consumer', 'NKE': 'Consumer', 'SBUX': 'Consumer',
-
-            # Energy
-            'XOM': 'Energy', 'CVX': 'Energy', 'COP': 'Energy', 'SLB': 'Energy',
-
-            # Industrials
-            'BA': 'Industrials', 'CAT': 'Industrials', 'GE': 'Industrials', 'MMM': 'Industrials',
-
-            # Default sector for unknown tickers
-        }
-
     def get_current_positions(self) -> dict:
         positions = {}
         if not self.client:
             return positions
-        for p in self.client.get_all_positions():
-            positions[p.symbol] = float(p.qty)
+        try:
+            for p in self.client.get_all_positions():
+                positions[p.symbol] = float(p.qty)
+        except Exception as e:
+            self.logger.error(f"Error fetching positions: {e}")
         return positions
 
     def get_account_info(self) -> dict:
-        if not self.client:
-            self._initialize_capital()
-            return {'cash': self.capital, 'portfolio_value': self.capital}
         a = self.client.get_account()
         return {'cash': float(a.buying_power), 'portfolio_value': float(a.portfolio_value)}
 
@@ -155,7 +122,7 @@ class PortfolioManagerAgent:
             try:
                 req = MarketOrderRequest(symbol=sym, qty=qty, side=OrderSide.SELL, time_in_force=TimeInForce.DAY)
                 order = self.client.submit_order(req)
-                results[sym] = {'side':'sell','qty':qty,'price':price,'value':val,'order_id':order.id,'order_type':order.type,'status':order.status}
+                results[sym] = {'side':'sell','qty':qty,'price':price,'value':val,'order_id':order.id,'order_type':order.type}
             except Exception as e:
                 results[sym] = {'status':'order failed', 'message':e}
         # Then buys
@@ -173,10 +140,10 @@ class PortfolioManagerAgent:
             try:
                 req = MarketOrderRequest(symbol=sym, qty=qty, side=OrderSide.BUY, time_in_force=TimeInForce.DAY)
                 order = self.client.submit_order(req)
-                results[sym] = {'side':'buy','qty':qty,'price':price,'value':val,'order_id':order.id,'order_type':order.type,'status':order.status}
+                results[sym] = {'side':'buy','qty':qty,'price':price,'value':val,'order_id':order.id,'order_type':order.type}
             except Exception as e:
                 results[sym] = {'status':'order failed', 'message':e}
-                
+
         return results
 
     def _estimate_transaction_costs(
@@ -247,7 +214,7 @@ class PortfolioManagerAgent:
         cov:   pd.DataFrame,
         w_prev: pd.Series,
         #beta:  pd.Series,
-        w_bounds: tuple = (-0.05, 0.05),
+        w_bounds: tuple = (-0.02, 0.02),  # Reduced bounds for smoother gradients
         sector_matrix: pd.DataFrame | None = None,
         sector_max:    np.ndarray | None = None,
         solver: str = "OSQP",
@@ -277,21 +244,43 @@ class PortfolioManagerAgent:
 
         # Objective -------------------------------------------------------------
         risk_term = 0.5 * self.risk_aversion * cp.quad_form(w, Σ)
-        tc_term   = self.transaction_cost_bps * cp.norm1(w - w0)
+        tc_term   = self.turnover_penalty * cp.norm1(w - w0)  # Use turnover_penalty instead
         objective = cp.Maximize(A @ w - risk_term - tc_term)
 
         constraints = [
-            cp.sum(w) == 1,            # fully invested
+            cp.sum(w) <= 1.0,          # Allow cash holdings (not fully invested)
+            cp.sum(w) >= 0.95,         # But stay mostly invested
             w >= w_bounds[0],
             w <= w_bounds[1],
-            #cp.norm(w, 1) <= max_leverage
         ]
 
         prob = cp.Problem(objective, constraints)
         try:
-            prob.solve(solver=solver, max_iter=20_000, eps_abs=1e-6)
+            # Try with default settings first
+            prob.solve(solver=solver, max_iter=10_000, eps_abs=1e-5, eps_rel=1e-5)
+            
             if prob.status not in {cp.OPTIMAL, cp.OPTIMAL_INACCURATE}:
-                raise ValueError(f"QP infeasible or solver failed: {prob.status}")
+                # Try with relaxed constraints if first attempt fails
+                self.logger.warning(f"QP solver status: {prob.status}, trying with relaxed constraints")
+                
+                # Relax the sum constraint slightly
+                constraints_relaxed = [
+                    cp.sum(w) <= 1.02,     # Allow slight over-investment
+                    cp.sum(w) >= 0.93,     # Allow more cash
+                    w >= w_bounds[0] * 0.8,  # Relax bounds
+                    w <= w_bounds[1] * 0.8,
+                ]
+                
+                prob_relaxed = cp.Problem(objective, constraints_relaxed)
+                prob_relaxed.solve(solver=solver, max_iter=5_000, eps_abs=1e-4)
+                
+                if prob_relaxed.status not in {cp.OPTIMAL, cp.OPTIMAL_INACCURATE}:
+                    raise ValueError(f"QP infeasible even with relaxed constraints: {prob_relaxed.status}")
+                
+                # Normalize the relaxed solution
+                w_relaxed = w.value
+                w_normalized = w_relaxed / np.sum(w_relaxed) if np.sum(w_relaxed) > 0 else w_relaxed
+                return pd.Series(w_normalized, index=tickers)
 
             return pd.Series(w.value, index=tickers)
 
@@ -352,21 +341,40 @@ class PortfolioManagerAgent:
         w_prev = (current_pos.reindex(universe).fillna(0.0) * prices_ser.reindex(universe)) / pv
 
         # 5) Quadratic programme ----------------------------------------------
-        opt_w  = self.solve_qp(alpha_vec, cov, w_prev, w_bounds = (-0.10, 0.10))
+        opt_w  = self.solve_qp(alpha_vec, cov, w_prev, w_bounds = (-0.05, 0.05))  # More reasonable bounds
         if opt_w is None:
             self.logger.error("QP failed - rebalance skipped.")
             return {}
 
         # 6) Target share counts ----------------------------------------------
         reserve     = self.reserve_fraction * pv
-        investable  = max(self.get_account_info()['cash'] - reserve, 0.0) + pv * (1.0 - self.reserve_fraction)
+        investable  = pv  # Use total portfolio value for weight calculations
         tgt_value   = opt_w * investable
         tgt_shares  = (tgt_value / prices_ser.reindex(universe)).round(0)  # whole shares
 
         # 7) Trade list --------------------------------------------------------
-        trade_shrs  = (tgt_shares - current_pos.reindex(universe).fillna(0.0)).astype(int)
-        trade_shrs  = trade_shrs[trade_shrs.abs() >= 1]                     # ≥1 share change
-
+        current_shares = current_pos.reindex(universe).fillna(0.0) # Get current positions in shares (not dollar values)
+        trade_shrs  = (tgt_shares - current_shares).astype(int)
+        filtered_trades = {}
+        for sym, qty_change in trade_shrs.items():
+            if abs(qty_change) < 1:
+                continue
+            current_qty = current_shares.get(sym, 0.0)
+            if qty_change < 0:
+                max_sellable = int(current_qty)
+                if abs(qty_change) > max_sellable:
+                    if max_sellable > 0:
+                        filtered_trades[sym] = -max_sellable  # Sell what we can
+                        self.logger.warning(f"Reducing sell order for {sym}: requested {qty_change}, available {max_sellable}")
+                    else:
+                        self.logger.warning(f"Skipping sell order for {sym}: no shares to sell")
+                        continue
+                else:
+                    filtered_trades[sym] = qty_change
+            else:
+                filtered_trades[sym] = qty_change
+        
+        trade_shrs = pd.Series(filtered_trades)
         if not trade_shrs.empty:
             trades  = self.execute_trades(trade_shrs.to_dict(), price_map)
             weight_change = opt_w.sub(w_prev, fill_value=0.0)  # safe aligned diff
