@@ -211,7 +211,7 @@ class PortfolioManagerAgent:
         cov:   pd.DataFrame,
         w_prev: pd.Series,
         #beta:  pd.Series,
-        w_bounds: tuple = (-0.02, 0.02),  # Reduced bounds for smoother gradients
+        w_bounds: tuple = (-0.03, 0.03),  # Slightly larger bounds
         sector_matrix: pd.DataFrame | None = None,
         sector_max:    np.ndarray | None = None,
         solver: str = "OSQP",
@@ -239,16 +239,27 @@ class PortfolioManagerAgent:
         n      = len(tickers)
         w      = cp.Variable(n)
 
-        # Objective -------------------------------------------------------------
-        risk_term = 0.5 * self.risk_aversion * cp.quad_form(w, Σ)
-        tc_term   = self.turnover_penalty * cp.norm1(w - w0)  # Use turnover_penalty instead
-        objective = cp.Maximize(A @ w - risk_term - tc_term)
+        # Scale alpha signals to prevent hitting bounds
+        #alpha_std = np.std(A) if np.std(A) > 0 else 1.0
+        #alpha_scaled = A / (alpha_std * 10)  # Scale down alpha signals significantly
+        
+        # Adaptive risk aversion based on alpha strength
+        alpha_strength = np.mean(np.abs(A))
+        adaptive_risk_aversion = self.risk_aversion * (1 + alpha_strength * 5)
+        
+        # Objective with L2 regularization --------------------------------------
+        risk_term = 0.5 * adaptive_risk_aversion * cp.quad_form(w, Σ)
+        tc_term   = self.turnover_penalty * cp.norm1(w - w0)
+        l2_reg    = 0.1 * cp.sum_squares(w)  # L2 regularization to prevent extreme weights
+        objective = cp.Maximize(alpha @ w - risk_term - tc_term - l2_reg)
 
+        # More flexible constraints to prevent hitting bounds
         constraints = [
-            cp.sum(w) <= 1.0,          # Allow cash holdings (not fully invested)
-            cp.sum(w) >= 0.95,         # But stay mostly invested
+            cp.sum(w) <= 0.98,         # Allow more cash holdings
+            cp.sum(w) >= 0.90,         # Allow more flexibility
             w >= w_bounds[0],
             w <= w_bounds[1],
+            cp.norm(w, 'inf') <= 0.025,  # Additional constraint to prevent any single position being too large
         ]
 
         prob = cp.Problem(objective, constraints)
@@ -338,10 +349,19 @@ class PortfolioManagerAgent:
         w_prev = (current_pos.reindex(universe).fillna(0.0) * prices_ser.reindex(universe)) / pv
 
         # 5) Quadratic programme ----------------------------------------------
-        opt_w  = self.solve_qp(alpha_vec, cov, w_prev, w_bounds = (-0.05, 0.05))  # More reasonable bounds
+        # Normalize alpha signals to prevent extreme values
+        alpha_normalized = alpha_vec.copy()
+        if alpha_vec.std() > 0:
+            alpha_normalized = (alpha_vec - alpha_vec.mean()) / alpha_vec.std()
+
+        self.logger.info(f"Alpha stats - mean: {alpha_normalized.mean():.4f}, std: {alpha_normalized.std():.4f}, min: {alpha_normalized.min():.4f}, max: {alpha_normalized.max():.4f}")
+        
+        opt_w  = self.solve_qp(alpha_normalized, cov, w_prev, w_bounds = (-0.03, 0.03))
         if opt_w is None:
             self.logger.error("QP failed - rebalance skipped.")
             return {}
+            
+        self.logger.info(f"Optimal weights - mean: {opt_w.mean():.4f}, std: {opt_w.std():.4f}, min: {opt_w.min():.4f}, max: {opt_w.max():.4f}")
 
         # 6) Target share counts ----------------------------------------------
         reserve     = self.reserve_fraction * pv
