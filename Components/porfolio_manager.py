@@ -251,7 +251,7 @@ class PortfolioManagerAgent:
         risk_term = 0.5 * adaptive_risk_aversion * cp.quad_form(w, Σ)
         tc_term   = self.turnover_penalty * cp.norm1(w - w0)
         l2_reg    = 0.1 * cp.sum_squares(w)  # L2 regularization to prevent extreme weights
-        objective = cp.Maximize(alpha @ w - risk_term - tc_term - l2_reg)
+        objective = cp.Maximize(A @ w - risk_term - tc_term - l2_reg)
 
         # More flexible constraints to prevent hitting bounds
         constraints = [
