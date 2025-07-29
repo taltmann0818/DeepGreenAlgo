@@ -43,8 +43,6 @@ class DataFetcher:
         else:
             self.end_date = end_date
 
-        # Cache for SIC codes to avoid repeated API calls
-        self.sic_code_cache = {}
         self.last_api_call_time = 0
         self.api_call_delay = 0.2  # 200ms delay between API calls to avoid rate limiting
 
@@ -157,26 +155,18 @@ class DataFetcher:
                 print(f"Warning: Could not fetch {etf} data: {e}")
         return sector_data
 
-    def get_sic_code_for_ticker(self, ticker):
-        """Get SIC code for a ticker using Polygon API with rate limiting and caching"""
-        # Check cache first
-        if ticker in self.sic_code_cache:
-            return self.sic_code_cache[ticker]
-
+    def _get_details_for_ticker(self, ticker):
         try:
             details = self.client.get_ticker_details(ticker)
-            sic_code = getattr(details, 'sic_code', None)
-
-            # Cache the result (even if None)
-            self.sic_code_cache[ticker] = sic_code
-            return sic_code
+            ticker_details = {'asset_type': getattr(details, 'type', 'Unknown'),
+                            'sic_code': int(getattr(details, 'sic_code', np.NaN)),
+                            'employees': getattr(details, 'total_employees', 0),
+                            'share_count': getattr(details, 'weighted_shares_outstanding', 0)
+                            }
+            return ticker_details
 
         except Exception as e:
             error_str = str(e).lower()
-            # For non-rate-limiting errors, don't retry
-            #print(f"Warning: Could not fetch SIC code for {ticker}: {e}")
-            # Cache the failure
-            self.sic_code_cache[ticker] = None
             return None
 
     def generate_us_market_holidays(self, start_year: int, end_year: int) -> np.ndarray:
@@ -246,10 +236,10 @@ class DataFetcher:
         all_data = all_data.drop_duplicates(subset=['ticker', 'date'], keep='last')
 
         stock_data = all_data.rename(columns={'ticker': 'Ticker','open':'Open','high':'High','low':'Low','close':'Close','volume':'Volume'})
-
-        tickers = stock_data['Ticker'].unique()
-        if self.sample_size is not None:
-            tickers = np.random.choice(tickers, self.sample_size)
+  
+        filtered_data = stock_data[stock_data['Close'] >= 3.0]
+        filtered_data = filtered_data[filtered_data.groupby('Ticker')['Volume'].transform('mean') >= 350_000]
+        tickers = filtered_data['Ticker'].unique()
 
         if extra_tickers is not None:
             tickers = list(np.unique(np.concatenate([tickers, extra_tickers])))

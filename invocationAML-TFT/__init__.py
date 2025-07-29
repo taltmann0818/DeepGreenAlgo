@@ -123,7 +123,6 @@ def main(mytimer: func.TimerRequest) -> None:          # Azure Functions entryâ€
         current_position_tickers = _get_current_positions()
         dm = DataModule(config=constants, days=DAYS, sample_size=SAMPLE_SIZE)
         batch_df: pd.DataFrame = dm.prepare_data(current_position_tickers=current_position_tickers)
-        batch_df = batch_df[batch_df['Close'] >= SIZE_FILTER]
         
         file_name = f"batch_{t_start.date()}.parquet"
         local_parquet = model_tmp / file_name

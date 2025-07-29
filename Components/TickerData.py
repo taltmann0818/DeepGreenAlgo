@@ -157,17 +157,20 @@ class TickerData:
         # Group by ticker for indicator calculations
         grouped = df.groupby('Ticker')
 
+        self.data_fetcher.client.client.clear()
+        df = SectorAnalysis.add_detail_indicators(df, self.data_fetcher, self.indicator_list)
+        print("Finished adding ticker detail indicators")
+
+        if self.sample_size is not None and self.sample_size <= len(df['Ticker'].unique()):
+            tickers = np.random.choice(tickers, self.sample_size)
+            df = df[df['Ticker'].isin(tickers)]
+
         # Add basic technical indicators
         df = TechnicalIndicators.add_technical_indicators(df=df,grouped=grouped,indicator_list=self.indicator_list,nasdaq_data=None)
         print("Finished adding technical indicators")
 
         # Add cross-asset indicators
         #df = self._add_cross_asset_indicators(df)
-
-        # Add sector indicators
-        self.data_fetcher.client.client.clear()
-        df = SectorAnalysis.add_sector_indicators(df, self.data_fetcher, self.indicator_list)
-        print("Finished adding sector indicators")
 
         # Add news indicators
         self.data_fetcher.client.client.clear()
