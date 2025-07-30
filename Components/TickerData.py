@@ -3,7 +3,7 @@ Refactored TickerData class that uses modular components.
 This is the main orchestration class that brings together all the separated modules.
 """
 from datetime import datetime, timedelta
-import os
+import os, logging
 import numpy as np
 import pandas as pd
 from polygon import RESTClient
@@ -161,7 +161,7 @@ class TickerData:
         df = SectorAnalysis.add_detail_indicators(df, self.data_fetcher, self.indicator_list)
         print("Finished adding ticker detail indicators")
 
-        print(f"DF after sector anal: {df.head()}")
+        logging.info(f"DF after sector anal: {df.head()}")
 
         if self.sample_size is not None and self.sample_size <= len(df['Ticker'].unique()):
             tickers = np.random.choice(df['Ticker'].unique(), self.sample_size)
@@ -169,7 +169,7 @@ class TickerData:
                 tickers = list(np.unique(np.concatenate([tickers, self.extra_tickers])))
             df = df[df['Ticker'].isin(tickers)]
         
-        print(f"DF after filtering: {df.head()}")
+        logging.info(f"DF after filtering: {df.head()}")
 
         # Add basic technical indicators
         df = TechnicalIndicators.add_technical_indicators(df=df,grouped=grouped,indicator_list=self.indicator_list,nasdaq_data=None)
