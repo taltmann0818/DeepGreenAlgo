@@ -162,7 +162,9 @@ class TickerData:
         print("Finished adding ticker detail indicators")
 
         if self.sample_size is not None and self.sample_size <= len(df['Ticker'].unique()):
-            tickers = np.random.choice(tickers, self.sample_size)
+            tickers = np.random.choice(df['Ticker'].unique(), self.sample_size)
+            if self.extra_tickers is not None:
+                tickers = list(np.unique(np.concatenate([tickers, self.extra_tickers])))
             df = df[df['Ticker'].isin(tickers)]
 
         # Add basic technical indicators
