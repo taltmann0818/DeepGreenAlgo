@@ -270,12 +270,9 @@ class AlphaVectorPipeline:
 
         # 4. Add sector information
         unique_tickers = predictions['Ticker'].unique()
-        ticker_details = SectorAnalysis.create_detail_indicator(
-            unique_tickers,
-            self.data_retriever.data_fetcher,
-            max_workers=50
-        )
-        predictions['sector'] = predictions['Ticker'].map(ticker_details['sic_sector'])
+        ticker_details = SectorAnalysis.create_detail_indicator(unique_tickers, self.data_retriever.data_fetcher)
+        details_df = pd.DataFrame(ticker_details).T.reset_index().rename(columns={'index':'Ticker'})
+        predictions = predictions.merge(details_df[['Ticker','sic_sector']], on='Ticker').rename(columns={'sic_sector':'sector'})
 
         # Create sector dummy variables
         sector_dummies = pd.get_dummies(predictions['sector'], prefix='sector', dtype=float)
