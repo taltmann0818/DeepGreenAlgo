@@ -154,24 +154,18 @@ class TickerData:
             if df.index.tz is not None:
                 df.index = df.index.tz_localize(None)
 
-        # Group by ticker for indicator calculations
-        grouped = df.groupby('Ticker')
-
         self.data_fetcher.client.client.clear()
         df = SectorAnalysis.add_detail_indicators(df, self.data_fetcher, self.indicator_list)
         print("Finished adding ticker detail indicators")
-
-        logging.info(f"DF after sector anal: {df.head()}")
 
         if self.sample_size is not None and self.sample_size <= len(df['Ticker'].unique()):
             tickers = np.random.choice(df['Ticker'].unique(), self.sample_size)
             if self.extra_tickers is not None:
                 tickers = list(np.unique(np.concatenate([tickers, self.extra_tickers])))
             df = df[df['Ticker'].isin(tickers)]
-        
-        logging.info(f"DF after filtering: {df.head()}")
 
         # Add basic technical indicators
+        grouped = df.groupby('Ticker')
         df = TechnicalIndicators.add_technical_indicators(df=df,grouped=grouped,indicator_list=self.indicator_list,nasdaq_data=None)
         print("Finished adding technical indicators")
 
