@@ -110,7 +110,8 @@ class PredictionProcessor:
             self.data_retriever = TickerData(
                 indicator_list=None,
                 days=self.days,
-                prediction_mode=True
+                prediction_mode=True,
+                extra_tickers=list(self.portfolio_manager.get_current_positions().keys())
             )
     
     def _validate_predictions_data(self, predictions_df: pd.DataFrame) -> bool:
