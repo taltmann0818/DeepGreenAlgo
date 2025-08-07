@@ -32,7 +32,7 @@ class PortfolioManagerAgent:
     def __init__(
         self,
         alpaca_api_key: str = None,
-        alpaca_api_secret: str = NotImplemented,
+        alpaca_api_secret: str = None,
         paper: bool = True,
         risk_aversion: float = 2.0,  # Increased to prevent hitting bounds
         turnover_penalty: float = 0.05,  # Increased to reduce excessive turnover
@@ -168,53 +168,61 @@ class PortfolioManagerAgent:
 
         return linear_costs + impact_costs
 
-    def _estimate_risk_model(self, price_history: pd.DataFrame) -> pd.DataFrame:
+    def _estimate_risk_model(
+            self,
+            price_history: pd.DataFrame,
+            *,
+            mode: str = "diagonal",  # "diagonal" (robust) or "shrunk"
+            ewma_halflife: int | None = None,
+            winsor_pct: float = 0.005,  # clip extreme daily returns per asset
+            ridge: float = 1e-6  # tiny ridge for PSD and solver stability
+    ) -> pd.DataFrame:
         """
-        Estimate covariance matrix using robust methods.
-        Uses simple historical covariance with regularization for numerical stability.
+        Build a positive (semi-)definite covariance that is stable in small-sample regimes.
+        Returns DAILY covariance (units match pct_change()).
         """
-        returns = price_history.pct_change().dropna()
+        # 1) Daily simple returns, clean
+        prices = price_history.sort_index()
+        rets = prices.pct_change().replace([np.inf, -np.inf], np.nan).dropna(how="all")
 
-        if len(returns) < 10:
-            # Very short history - use identity matrix scaled by average variance
-            n = len(price_history.columns)
-            avg_var = 0.0004  # Default daily variance (2% annual vol)
-            return pd.DataFrame(
-                np.eye(n) * avg_var,
-                index=price_history.columns,
-                columns=price_history.columns
-            )
+        # 2) Winsorize per asset (robust to outliers)
+        if winsor_pct and 0 < winsor_pct < 0.5:
+            lo = rets.quantile(winsor_pct)
+            hi = rets.quantile(1 - winsor_pct)
+            rets = rets.clip(lower=lo, upper=hi, axis=1)
 
-        # Simple historical covariance
-        cov_matrix = returns.cov()
+        # 3) EWMA variances / covariances
+        hl = ewma_halflife or self.half_life  # e.g., 63 trading days ~ 3 months
+        if mode == "diagonal":
+            # EWMA VAR per asset → diagonal Σ
+            var = rets.ewm(halflife=hl, adjust=False).var().iloc[-1]
+            # robust floor with median var
+            med = np.nanmedian(var[var > 0].values) if np.any(var > 0) else 4e-4
+            var = var.fillna(med)
+            var = np.where(var <= 0, med, var)
+            Sigma = np.diag(var + ridge)
+            return pd.DataFrame(Sigma, index=rets.columns, columns=rets.columns)
 
-        # Handle NaN values
-        cov_matrix = cov_matrix.fillna(0.0)
+        elif mode == "shrunk":
+            # Sample cov (EWMA) then shrink to diagonal (identity-style shrink)
+            # Note: pandas ewm().cov() returns a stacked index; simpler: sample cov with shrink
+            cov = rets.cov().fillna(0.0)
+            diag = np.diag(np.diag(cov.values))
+            alpha = 0.5  # shrinkage intensity; tune 0.3–0.8
+            cov_shrunk = alpha * diag + (1 - alpha) * cov.values
+            cov_shrunk += ridge * np.eye(cov.shape[0])
+            return pd.DataFrame(cov_shrunk, index=cov.index, columns=cov.columns)
 
-        # Use a simple diagonal covariance matrix for robustness
-        # This eliminates correlation effects but ensures numerical stability
-        n = cov_matrix.shape[0]
-        variances = np.diag(cov_matrix.values)
-
-        # Use median variance if any are zero or negative
-        median_var = np.median(variances[variances > 0]) if np.any(variances > 0) else 0.0004
-        variances = np.where(variances <= 0, median_var, variances)
-
-        # Create diagonal covariance matrix
-        cov_diagonal = np.diag(variances)
-
-        return pd.DataFrame(cov_diagonal, index=cov_matrix.index, columns=cov_matrix.columns)
+        else:
+            raise ValueError(f"Unknown risk model mode: {mode}")
 
     def solve_qp(
-        self,
-        alpha: pd.Series,
-        cov:   pd.DataFrame,
-        w_prev: pd.Series,
-        #beta:  pd.Series,
-        w_bounds: tuple = (-0.03, 0.03),  # Slightly larger bounds
-        sector_matrix: pd.DataFrame | None = None,
-        sector_max:    np.ndarray | None = None,
-        solver: str = "OSQP",
+            self,
+            alpha: pd.Series,
+            cov: pd.DataFrame,
+            w_prev: pd.Series,
+            upper_cap: float = 0.03,
+            solver: str = "OSQP",
     ) -> pd.Series:
         """
         Quadratic Programming optimization: max_w   Aᵀw - ½ λ wᵀΣw - τ‖w-w₀‖₁
@@ -231,71 +239,31 @@ class PortfolioManagerAgent:
         """
         # ---- Align indexes ----------------------------------------------------
         tickers = alpha.index
-        Σ  = cov.loc[tickers, tickers].values
-        A  = alpha.values
+        Σ = cov.loc[tickers, tickers].values
+        A = alpha.values
         w0 = w_prev.reindex(tickers).fillna(0.0).values
-       #β  = beta.reindex(tickers).values
-            
-        n      = len(tickers)
-        w      = cp.Variable(n)
+        n = len(tickers)
+        w = cp.Variable(n)
 
-        # Scale alpha signals to prevent hitting bounds
-        #alpha_std = np.std(A) if np.std(A) > 0 else 1.0
-        #alpha_scaled = A / (alpha_std * 10)  # Scale down alpha signals significantly
-        
-        # Adaptive risk aversion based on alpha strength
-        alpha_strength = np.mean(np.abs(A))
-        adaptive_risk_aversion = self.risk_aversion * (1 + alpha_strength * 5)
-        
-        # Objective with L2 regularization --------------------------------------
-        risk_term = 0.5 * adaptive_risk_aversion * cp.quad_form(w, Σ)
-        tc_term   = self.turnover_penalty * cp.norm1(w - w0)
-        l2_reg    = 0.1 * cp.sum_squares(w)  # L2 regularization to prevent extreme weights
-        objective = cp.Maximize(A @ w - risk_term - tc_term - l2_reg)
+        target_invest = 1.0 - self.reserve_fraction
+        tc_coeff = self.transaction_cost_bps or 0.0005
+        gamma = 0.01
 
-        # More flexible constraints to prevent hitting bounds
+        risk_term = 0.5 * self.risk_aversion * cp.quad_form(w, Σ)
+        tc_term = tc_coeff * cp.norm1(w - w0)
+        objective = cp.Maximize(A @ w - risk_term - tc_term - gamma * cp.sum_squares(w))
+
         constraints = [
-            cp.sum(w) <= 0.98,         # Allow more cash holdings
-            cp.sum(w) >= 0.90,         # Allow more flexibility
-            w >= w_bounds[0],
-            w <= w_bounds[1],
-            cp.norm(w, 'inf') <= 0.025,  # Additional constraint to prevent any single position being too large
+            cp.sum(w) <= target_invest,
+            w >= 0.0,
+            w <= upper_cap,
         ]
 
         prob = cp.Problem(objective, constraints)
-        try:
-            # Try with default settings first
-            prob.solve(solver=solver, max_iter=10_000, eps_abs=1e-5, eps_rel=1e-5)
-            
-            if prob.status not in {cp.OPTIMAL, cp.OPTIMAL_INACCURATE}:
-                # Try with relaxed constraints if first attempt fails
-                self.logger.warning(f"QP solver status: {prob.status}, trying with relaxed constraints")
-                
-                # Relax the sum constraint slightly
-                constraints_relaxed = [
-                    cp.sum(w) <= 1.02,     # Allow slight over-investment
-                    cp.sum(w) >= 0.93,     # Allow more cash
-                    w >= w_bounds[0] * 0.8,  # Relax bounds
-                    w <= w_bounds[1] * 0.8,
-                ]
-                
-                prob_relaxed = cp.Problem(objective, constraints_relaxed)
-                prob_relaxed.solve(solver=solver, max_iter=5_000, eps_abs=1e-4)
-                
-                if prob_relaxed.status not in {cp.OPTIMAL, cp.OPTIMAL_INACCURATE}:
-                    raise ValueError(f"QP infeasible even with relaxed constraints: {prob_relaxed.status}")
-                
-                # Normalize the relaxed solution
-                w_relaxed = w.value
-                w_normalized = w_relaxed / np.sum(w_relaxed) if np.sum(w_relaxed) > 0 else w_relaxed
-                return pd.Series(w_normalized, index=tickers)
-
-            return pd.Series(w.value, index=tickers)
-
-        except Exception as e:
-            self.logger.error(f'QP Failed: {e}')
-            return None
-
+        prob.solve(solver=solver,max_iter=20_000)
+        if prob.status not in {cp.OPTIMAL, cp.OPTIMAL_INACCURATE}:
+            raise ValueError(f"QP solver failed with status {prob.status}")
+        return pd.Series(np.asarray(w.value).ravel(), index=tickers)
 
     def rebalance(
         self,
@@ -342,7 +310,13 @@ class PortfolioManagerAgent:
             self.logger.info("Insufficient price history for risk estimation.")
             return {}
 
-        cov = hist.pct_change().dropna(how="any").cov()
+        cov = self._estimate_risk_model(
+            hist,
+            mode="diagonal",  # or "shrunk" if you want light correlation
+            ewma_halflife=self.half_life,
+            winsor_pct=0.005,
+            ridge=1e-6
+        )
 
         # 4) Previous weights --------------------------------------------------
         pv     = self.get_account_info()["portfolio_value"]
@@ -356,7 +330,7 @@ class PortfolioManagerAgent:
 
         self.logger.info(f"Alpha stats - mean: {alpha_normalized.mean():.4f}, std: {alpha_normalized.std():.4f}, min: {alpha_normalized.min():.4f}, max: {alpha_normalized.max():.4f}")
         
-        opt_w  = self.solve_qp(alpha_normalized, cov, w_prev, w_bounds = (-0.03, 0.03))
+        opt_w  = self.solve_qp(alpha_normalized, cov, w_prev)
         if opt_w is None:
             self.logger.error("QP failed - rebalance skipped.")
             return {}
@@ -364,7 +338,6 @@ class PortfolioManagerAgent:
         self.logger.info(f"Optimal weights - mean: {opt_w.mean():.4f}, std: {opt_w.std():.4f}, min: {opt_w.min():.4f}, max: {opt_w.max():.4f}")
 
         # 6) Target share counts ----------------------------------------------
-        reserve     = self.reserve_fraction * pv
         investable  = pv  # Use total portfolio value for weight calculations
         tgt_value   = opt_w * investable
         tgt_shares  = (tgt_value / prices_ser.reindex(universe)).round(0)  # whole shares

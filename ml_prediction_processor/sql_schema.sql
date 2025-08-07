@@ -27,7 +27,6 @@ CREATE TABLE TradeExecutionLog (
     -- Alpha Signal Data
     AlphaSignal DECIMAL(10,6) NULL,
     AlphaPure DECIMAL(10,6) NULL,
-    AlphaShrunk DECIMAL(10,6) NULL,
     MarketBeta DECIMAL(8,4) NULL,
     SectorExposure NVARCHAR(50) NULL,
     SMBExposure DECIMAL(8,4) NULL,

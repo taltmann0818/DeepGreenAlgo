@@ -11,6 +11,7 @@ import time
 from pandas.tseries.holiday import USFederalHolidayCalendar
 from dateutil.easter import easter
 import logging
+import yfinance as yf
 
 class DataFetcher:
     """Handles all data fetching operations from Polygon API"""
@@ -159,13 +160,14 @@ class DataFetcher:
         try:
             details = self.client.get_ticker_details(ticker)
             ticker_details = {'asset_type': getattr(details, 'type', 'Unknown'),
-                            'sic_code': int(getattr(details, 'sic_code', np.NaN)),
+                            'sic_code': int(getattr(details, 'sic_code', np.nan)),
                             'employees': getattr(details, 'total_employees', 0),
                             'share_count': getattr(details, 'weighted_shares_outstanding', 0)
                             }
             return ticker_details
 
         except Exception as e:
+            #print(f"Warning: Could not fetch details for {ticker}: {e}")
             error_str = str(e).lower()
             return None
 
@@ -184,6 +186,41 @@ class DataFetcher:
         # combine and return as np.datetime64[D]
         all_hols = pd.DatetimeIndex(fed).union(pd.DatetimeIndex(good_fridays))
         return all_hols.values.astype("datetime64[D]")
+
+    def get_analyst_data(self, tickers):
+        dfs = []
+        for t in tickers:
+            df = yf.Ticker(t).get_upgrades_downgrades()
+            df['Ticker'] = t
+            dfs.append(df)
+        df = pd.concat(dfs).reset_index().rename(columns={'index': 'date'})
+        df['date'] = pd.to_datetime(df['date']).dt.date
+
+        return df
+
+    def get_insider_transactions_data(self, tickers):
+        dfs = []
+        for t in tickers:
+            df = yf.Ticker(t).get_insider_transactions()
+            df['Ticker'] = t
+            dfs.append(df)
+        df = pd.concat(dfs).reset_index().rename(columns={"Start Date": "date"})
+        df['date'] = pd.to_datetime(df['date']).dt.date
+
+        return df
+
+    def get_shorts_for_ticker(self, ticker, start_date, end_date, limit=1000):
+        shorts = self.client.list_short_volume(
+            ticker=ticker,
+            date_lte=end_date,
+            date_gte=start_date,
+            limit=limit,
+            sort="ticker.asc"
+        )
+
+        short_df = pd.DataFrame(shorts).rename(columns={"ticker": "Ticker"})
+
+        return short_df
 
     def fetch_stock_data(self, tickers, workers=20, extra_tickers=None):
         """

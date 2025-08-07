@@ -16,6 +16,9 @@ from Components.DataModules.sector_analysis import SectorAnalysis
 from Components.DataModules.calendar_earnings import CalendarEarnings
 from Components.DataModules.market_news import MarketNews
 from Components.MarketRegimes import RegimeDetector
+from Components.DataModules.insider_transactions import InsiderTransactions
+from Components.DataModules.analyst_updates import AnalystUpdates
+from Components.DataModules.short_sale import ShortSales
 
 from pathlib import Path
 def _find_model(pickle_name: str) -> Path:
@@ -72,7 +75,7 @@ class TickerData:
         self.extra_tickers = kwargs.get('extra_tickers', None)
 
         # Initialize data fetcher
-        api_key = os.environ.get('POLYGON_API_KEY', 'test_polygon_key_1234567890')
+        api_key = os.environ.get('POLYGON_API_KEY', 'XizU4KyrwjCA6bxHrR5_eQnUxwFFUnI2')
         self.client = RESTClient(api_key, num_pools=50)
         self.data_fetcher = DataFetcher(
             client=self.client,
@@ -169,9 +172,6 @@ class TickerData:
         df = TechnicalIndicators.add_technical_indicators(df=df,grouped=grouped,indicator_list=self.indicator_list,nasdaq_data=None)
         print("Finished adding technical indicators")
 
-        # Add cross-asset indicators
-        #df = self._add_cross_asset_indicators(df)
-
         # Add news indicators
         self.data_fetcher.client.client.clear()
         df = MarketNews.add_news_indicators(df, self.data_fetcher, self.indicator_list)
@@ -181,60 +181,24 @@ class TickerData:
         df = CalendarEarnings.add_calendar_earnings_indicators(df, self.data_fetcher, self.indicator_list)
         print("Finished adding calendar indicators")
 
+        # Add insider transactions indicators
+        df = InsiderTransactions.add_insider_indicators(df, self.data_fetcher, self.indicator_list)
+        print("Finished adding insider transactions indicators")
+
+        # Add analyst upgrades/downgrades indicators
+        df = AnalystUpdates.add_analyst_indicators(df, self.data_fetcher, self.indicator_list)
+        print("Finished adding analyst indicators")
+
+        # Add short sales indicators
+        df = ShortSales.add_shorts_indicators(df, self.data_fetcher, self.indicator_list)
+        print("Finished adding short sales indicators")
+
         # Add Hidden Markov Model market regimes
         if 'hmm_state' in self.indicator_list:
             hmm = _find_model("hmm_v2.pkl")
             _, df['hmm_state']  = RegimeDetector.load(hmm).predict(df, ma=5)
 
         self.dataset_ex_df = df
-        return df
-
-    def _add_cross_asset_indicators(self, df):
-        """Add cross-asset indicators like SPY, VIX, sector ETFs"""
-        cross_asset_indicators = ['spy_ret_1', 'spy_ret_3', 'sector_etf_ret_1', 'vix_delta_1', 'yc_2y10y_delta']
-        needed_cross_asset = [ind for ind in cross_asset_indicators if ind in self.indicator_list]
-
-        if needed_cross_asset:
-            # SPY returns
-            if 'spy_ret_1' in self.indicator_list or 'spy_ret_3' in self.indicator_list:
-                spy_data = self.data_fetcher.get_spy_data()
-                if spy_data is not None:
-                    spy_returns = TechnicalIndicators.calculate_returns(spy_data['close'], [1, 3])
-                    if 'spy_ret_1' in self.indicator_list:
-                        spy_ret_1 = spy_returns['ret_1'].rename('spy_ret_1')
-                        df = df.merge(spy_ret_1.to_frame(), left_index=True, right_index=True, how='left')
-                    if 'spy_ret_3' in self.indicator_list:
-                        spy_ret_3 = spy_returns['ret_3'].rename('spy_ret_3')
-                        df = df.merge(spy_ret_3.to_frame(), left_index=True, right_index=True, how='left')
-                else:
-                    # Create placeholder columns if SPY data fetch fails
-                    if 'spy_ret_1' in self.indicator_list:
-                        df['spy_ret_1'] = np.nan
-                    if 'spy_ret_3' in self.indicator_list:
-                        df['spy_ret_3'] = np.nan
-
-            # Sector ETF returns (using XLK as representative)
-            if 'sector_etf_ret_1' in self.indicator_list:
-                sector_data = self.data_fetcher.get_sector_etf_data(['XLK'])
-                if 'XLK' in sector_data:
-                    xlk_ret_1 = sector_data['XLK']['close'].pct_change().rename('sector_etf_ret_1')
-                    df = df.merge(xlk_ret_1.to_frame(), left_index=True, right_index=True, how='left')
-                else:
-                    df['sector_etf_ret_1'] = np.nan
-
-            # VIX delta
-            if 'vix_delta_1' in self.indicator_list:
-                vix_data = self.data_fetcher.get_vix_data()
-                if vix_data is not None:
-                    vix_delta_1 = vix_data['close'].diff().rename('vix_delta_1')
-                    df = df.merge(vix_delta_1.to_frame(), left_index=True, right_index=True, how='left')
-                else:
-                    df['vix_delta_1'] = np.nan
-
-            # Yield curve (2y-10y) - placeholder implementation
-            if 'yc_2y10y_delta' in self.indicator_list:
-                df['yc_2y10y_delta'] = 0.0  # Placeholder
-
         return df
 
     def merge_data(self, df=None):

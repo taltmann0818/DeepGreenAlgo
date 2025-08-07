@@ -153,6 +153,7 @@ class SectorAnalysis:
                     tk, details = fut.result()
                     out[tk] = details
                 except Exception as exc:
+                    #print(f"Error processing ticker {exc}")
                     ticker = futures[fut]
                     out[ticker] = {'sic_sector': 'Unknown','asset_type': 'Unknown', 'sic_code': 'Unknown', 'employees': 0, 'share_count': 0}
 
@@ -180,6 +181,7 @@ class SectorAnalysis:
         """
         # Process SIC sector indicator
         temp_df = df.reset_index()
+
         if 'Ticker' in temp_df.columns:
             unique_tickers = temp_df['Ticker'].unique()
             details = SectorAnalysis.create_detail_indicator(unique_tickers, data_fetcher)
