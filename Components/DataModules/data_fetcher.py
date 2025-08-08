@@ -35,12 +35,12 @@ class DataFetcher:
         self.days = days
         self.sample_size = sample_size
         if not start_date:
-            self.start_date = (datetime.now() - timedelta(days=self.days + 1)).strftime("%Y-%m-%d")
+            self.start_date = (datetime.now() - timedelta(days=self.days)).strftime("%Y-%m-%d")
         else:
             self.start_date = start_date
 
         if not end_date:
-            self.end_date = (datetime.now() - timedelta(days=1)).strftime("%Y-%m-%d")
+            self.end_date = datetime.now().strftime("%Y-%m-%d")
         else:
             self.end_date = end_date
 

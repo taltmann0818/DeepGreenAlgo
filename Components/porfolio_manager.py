@@ -221,7 +221,7 @@ class PortfolioManagerAgent:
             alpha: pd.Series,
             cov: pd.DataFrame,
             w_prev: pd.Series,
-            upper_cap: float = 0.03,
+            upper_cap: float = 0.20,
             solver: str = "OSQP",
     ) -> pd.Series:
         """

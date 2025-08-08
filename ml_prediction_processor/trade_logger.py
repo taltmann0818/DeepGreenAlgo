@@ -308,11 +308,10 @@ class TradeLogger:
                         })
                     
                     # Add portfolio data if available
-                    portfolio_info = trade_data.get('portfolio_weights', {}).get(ticker, {})
                     record.update({
-                        'TargetWeight': float(portfolio_info.get('target_weight', 0) or 0),
-                        'CurrentWeight': float(portfolio_info.get('current_weight', 0) or 0),
-                        'WeightChange': float(portfolio_info.get('weight_change', 0) or 0)
+                        'TargetWeight': float(trade_info.get('target_weight', 0) or 0),
+                        'CurrentWeight': float(trade_info.get('current_weight', 0) or 0),
+                        'WeightChange': float(trade_info.get('weight_change', 0) or 0)
                     })
                     
                     # Add error information if present

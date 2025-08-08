@@ -54,7 +54,13 @@ class DataModule:
 
         # Get feature columns from config with fallback to expected indicators
         self.static_categoricals = self.config.get("STATIC_CATS", ['sic_sector'])
-        self.time_varying_known_reals = self.config.get("TV_KNOWN_REAL", ['day_of_week'])
+        self.time_varying_known_reals = self.config.get("TV_KNOWN_REAL", [
+            'sent_count_T0','sent_mean_T0','sent_vol_T0','sent_sum_3d','buzz_score_T0','pos_ratio_T0','neg_ratio_T0',
+            'atr_5','log_ret_1','log_ret_2','log_ret_3','short_vol_ratio','nasdaq_carteret_ratio','nyse_ratio','exempt_ratio',
+            'non_exempt_ratio','svr_ma_5','svr_std_5','svr_z_5','svr_pctchg_5','svr_ma_10','svr_std_10','svr_z_10','svr_pctchg_10',
+            'svr_ma_20','svr_std_20','svr_z_20','svr_pctchg_20','avg_vol_20','days_to_cover_est','net_inside_shares','net_inside_value',
+            'inside_buyers_ct','inside_sellers_ct','net_inside_value_1d'
+        ])
         self.time_varying_unknown_reals = self.config.get("TV_UNKNOWN_REAL", [
             'obv', 'ema_fast5_slow10', 'dollar_vol_z', 'sma_5_close', 'sent_mean_T0', 'atr_5', 
             'log_ret_3', 'williams_r_7', 'sent_sum_3d', 'adx_7', 'mfi_5', 'rsi_3', 'rsi_7', 

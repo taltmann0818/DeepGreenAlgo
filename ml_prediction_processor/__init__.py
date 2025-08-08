@@ -42,7 +42,7 @@ def main(eventGridEvent: func.EventGridEvent):
         None (EventGrid functions should not return values)
     """
     start_time = datetime.utcnow()
-    correlation_id = eventGridEvent.id
+    correlation_id = str(func.Context.invocation_id)
     
     # Set up structured logging context
     logger = get_logger(
@@ -879,7 +879,7 @@ def _execute_full_pipeline(
             max_positions=config['max_positions'],
             days=config['data_days'],
         )
-        trade_logger = TradeLogger(run_id=run_id)
+        trade_logger = TradeLogger(run_id=run_id,correlation_id=correlation_id)
         
         step_duration = (datetime.utcnow() - step_start).total_seconds()
         pipeline_metrics['timing']['component_initialization'] = step_duration

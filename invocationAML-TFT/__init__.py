@@ -58,14 +58,23 @@ def _parse_constants(cfg: dict) -> dict:
     }
 
 def _get_latest_model(ml_client, model_name: str):
-    """Return the latest‑version Model asset for the given name."""
-    models = list(ml_client.models.list(name=model_name))
+    """Return the highest-version Model asset for the given name."""
+    models = [m for m in ml_client.models.list(name=model_name) if getattr(m, "version", None)]
     if not models:
         raise RuntimeError(f"No model called '{model_name}' is registered.")
-    
-    for m in models:
-        if m.tags.get("status", "").lower() == "latest":
-            return ml_client.models.get(name=model_name, version=m.version)
+
+    def _version_key(v):
+        parts = str(v).split(".")
+        key = []
+        for p in parts:
+            try:
+                key.append((0, int(p)))
+            except ValueError:
+                key.append((1, p))
+        return tuple(key)
+
+    latest = max(models, key=lambda m: _version_key(m.version))
+    return ml_client.models.get(name=model_name, version=latest.version)
 
 def _get_current_positions():
     portfolio_manager = PortfolioManagerAgent(
