@@ -72,7 +72,7 @@ class DataFetcher:
         self.rate_limiter = None
         if self.enable_rate_limiting:
             try:
-                from rate_limiter import RateLimiter
+                from Components.DataModules.rate_limiter import RateLimiter
                 self.rate_limiter = RateLimiter(
                     requests_per_minute=rate_limit_per_minute,
                     burst_limit=kwargs.get('burst_limit', 10),
@@ -89,7 +89,7 @@ class DataFetcher:
         self.concurrent_enabled = False
         if self.enable_optimizations:
             try:
-                from concurrent_yfinance import ConcurrentYfinanceManager
+                from Components.DataModules.concurrent_yfinance import ConcurrentYfinanceManager
                 self.concurrent_manager = ConcurrentYfinanceManager(
                     max_concurrent=max_concurrent_requests,
                     session_pool_size=kwargs.get('session_pool_size', 5)
@@ -318,7 +318,7 @@ class DataFetcher:
         Returns:
             Combined DataFrame with analyst data for all tickers
         """
-        if not tickers:
+        if tickers is None:
             return pd.DataFrame()
         
         logging.info(f"Starting concurrent analyst data fetch for {len(tickers)} tickers "
@@ -514,7 +514,7 @@ class DataFetcher:
         Returns:
             Combined DataFrame with insider transactions data for all tickers
         """
-        if not tickers:
+        if tickers is None:
             return pd.DataFrame()
         
         logging.info(f"Starting concurrent insider transactions fetch for {len(tickers)} tickers "
