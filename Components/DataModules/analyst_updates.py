@@ -23,6 +23,19 @@ class AnalystUpdates:
         return analysts
 
     @staticmethod
+    def _fetch_analysts_for_tickers_optimized(tickers, data_fetcher):
+        """
+        Fetch analyst data using optimized concurrent method if available.
+        Falls back to regular method if concurrent processing is not enabled.
+        """
+        if (hasattr(data_fetcher, 'enable_optimizations') and 
+            data_fetcher.enable_optimizations and 
+            hasattr(data_fetcher, 'get_analyst_data_concurrent')):
+            return data_fetcher.get_analyst_data_concurrent(tickers)
+        else:
+            return data_fetcher.get_analyst_data(tickers)
+
+    @staticmethod
     def build_analyst_daily(df_broker: pd.DataFrame,
                             prices: pd.Series,
                             ) -> pd.DataFrame:
@@ -129,6 +142,50 @@ class AnalystUpdates:
         df_reset['close_t-1'] = df_reset.groupby('Ticker')['Close'].shift(1)
         df_reset['date'] = pd.to_datetime(df_reset['date']).dt.date
         analyst_daily = AnalystUpdates.build_analyst_daily(insiders, df_reset[['close_t-1', 'date', 'Ticker']])
+
+        # Merge only the requested indicators
+        df = df_reset.merge(
+            analyst_daily[['Ticker', 'date'] + [col for col in needed_features if col in analyst_daily.columns]],
+            left_on=['date', 'Ticker'],
+            right_on=['date', 'Ticker'],
+            how='left'
+        ).set_index('date')
+
+        for indicator in needed_features:
+            if indicator in analyst_daily.columns:
+                df[indicator] = df[indicator].fillna(0.0)
+
+        return df
+
+    @staticmethod
+    def add_analyst_indicators_optimized(df, data_fetcher, indicator_list):
+        """
+        Add analyst indicators using optimized concurrent data fetching.
+        Falls back to regular method if optimizations are not available.
+        """
+        # Check if any analyst indicators are requested
+        analyst_indicators = [
+            'grade_to_mean', 'implied_upside_mean', 'pt_mean', 'pt_min',
+            'pt_max', 'grade_delta_sum', 'action_dir_sum', 'analysts_action_sum',
+            'pt_range_pct','event_flag','days_since_event',
+            'grade_delta_sum_ema30','implied_upside_mean_ema30','pt_change_mean_ema30',
+            'action_sum_ema5'
+        ]
+        needed_features = [ind for ind in analyst_indicators if ind in indicator_list]
+
+        if not needed_features:
+            return df
+
+        # Get unique tickers
+        df_reset = df.reset_index()
+        unique_tickers = df_reset['Ticker'].unique()
+
+        # Use optimized concurrent fetching
+        analysts = AnalystUpdates._fetch_analysts_for_tickers_optimized(unique_tickers, data_fetcher)
+
+        df_reset['close_t-1'] = df_reset.groupby('Ticker')['Close'].shift(1)
+        df_reset['date'] = pd.to_datetime(df_reset['date']).dt.date
+        analyst_daily = AnalystUpdates.build_analyst_daily(analysts, df_reset[['close_t-1', 'date', 'Ticker']])
 
         # Merge only the requested indicators
         df = df_reset.merge(

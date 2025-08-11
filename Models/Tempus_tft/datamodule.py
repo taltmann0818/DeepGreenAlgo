@@ -34,6 +34,15 @@ class DataModule:
         use_cache: bool = True,
         cache_dir: str = "data_cache",
         sample_size: int = 100,
+        # ETL Performance Optimization Parameters
+        enable_optimizations: bool = True,
+        enable_rate_limiting: bool = True,
+        max_concurrent_requests: int = 5,
+        rate_limit_per_minute: int = 20,
+        enable_streaming: bool = True,
+        memory_threshold_mb: int = 500,
+        chunk_size: int = 1000,
+        **kwargs
     ):
         self.config = config or {}
 
@@ -47,6 +56,16 @@ class DataModule:
         self.num_workers = num_workers or max(1, os.cpu_count() // 2)
         self.use_cache = use_cache
         self.cache_dir = Path(cache_dir)
+        
+        # ETL Performance Optimization Settings
+        self.enable_optimizations = enable_optimizations
+        self.enable_rate_limiting = enable_rate_limiting
+        self.max_concurrent_requests = max_concurrent_requests
+        self.rate_limit_per_minute = rate_limit_per_minute
+        self.enable_streaming = enable_streaming
+        self.memory_threshold_mb = memory_threshold_mb
+        self.chunk_size = chunk_size
+        self.optimization_kwargs = kwargs
 
         # Create cache directory if it doesn't exist
         if self.use_cache:
@@ -89,16 +108,30 @@ class DataModule:
             processed_data = data_retriever.merge_data(df=processed_data)
 
         else:
-            # Use TickerData to process the data
+            # Use TickerData to process the data with optimization parameters
             ticker_data = TickerData(
                 indicator_list=self.indicator_list,
                 days=self.days,
                 prediction_window=self.prediction_window,
                 prediction_mode=True,
                 sample_size=self.sample_size,
-                extra_tickers=current_position_tickers
+                extra_tickers=current_position_tickers,
+                # Pass through optimization parameters
+                enable_optimizations=self.enable_optimizations,
+                enable_rate_limiting=self.enable_rate_limiting,
+                max_concurrent_requests=self.max_concurrent_requests,
+                rate_limit_per_minute=self.rate_limit_per_minute,
+                enable_streaming=self.enable_streaming,
+                memory_threshold_mb=self.memory_threshold_mb,
+                chunk_size=self.chunk_size,
+                **self.optimization_kwargs
             )
-            processed_data, _ = ticker_data.process_all()
+            
+            # Use optimized processing if available
+            if hasattr(ticker_data, 'process_all_optimized') and self.enable_optimizations:
+                processed_data, _ = ticker_data.process_all_optimized()
+            else:
+                processed_data, _ = ticker_data.process_all()
 
         # Handle MultiIndex properly
         if isinstance(processed_data.index, pd.MultiIndex):

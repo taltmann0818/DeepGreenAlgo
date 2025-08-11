@@ -30,10 +30,13 @@ Modular architecture with separation of concerns:
 
 - `TickerData.py`: Main orchestration class that coordinates all data modules
 - `alpha_pipeline.py`: Alpha signal generation with factor neutralization
-- `porfolio_manager.py`: Portfolio optimization using quadratic programming
+- `porfolio_manager.py`: Portfolio optimization using Black-Litterman and constrained MVO with transaction costs
 - `MarketRegimes.py`: Hidden Markov Model for market regime detection
 - `azureSQL.py`: Database connectivity and operations
 - `polygon_client_patch.py`: Polygon API client optimizations
+
+### Optimization (`Components/Optimization/`)
+Advanced optimization modules for portfolio construction and risk management.
 
 ### Data Modules (`Components/DataModules/`)
 Specialized data fetching and processing modules:
@@ -44,6 +47,10 @@ Specialized data fetching and processing modules:
 - `calendar_earnings.py`: Earnings calendar and event data
 - `market_news.py`: News sentiment analysis
 - `fundementals.py`: Fundamental data processing
+- `analyst_updates.py`: Analyst recommendation and rating data
+- `insider_transactions.py`: Corporate insider trading activity
+- `macros.py`: Macroeconomic indicators and data
+- `short_sale.py`: Short interest and borrowing data
 
 ## Models (`Models/`)
 - `hmm_v2.pkl`: Pre-trained Hidden Markov Model for regime detection
@@ -70,7 +77,7 @@ Specialized data fetching and processing modules:
 2. **Prediction Download**: Blob storage manager retrieves prediction files
 3. **Alpha Processing**: Predictions processed through existing alpha pipeline
 4. **Signal Generation**: `alpha_pipeline.py` creates risk-adjusted alpha signals
-5. **Portfolio Construction**: `porfolio_manager.py` optimizes positions
+5. **Portfolio Construction**: `porfolio_manager.py` optimizes positions using Black-Litterman posterior estimation and constrained quadratic programming
 6. **Trade Execution**: Trades executed via Alpaca API
 7. **Audit Logging**: Comprehensive logging to Azure SQL Database
 8. **Cleanup**: Temporary files removed from blob storage

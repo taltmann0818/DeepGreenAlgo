@@ -32,6 +32,16 @@
 - **azure-storage-blob**: Blob storage for data/models
 - **azure-core**: Common Azure functionality
 - **azure-identity**: Authentication
+- **azure-eventgrid**: Event-driven processing integration
+
+### Additional Dependencies
+- **pyarrow**: Efficient data serialization and columnar storage
+- **lxml**: XML/HTML processing for data parsing
+- **typing-extensions**: Enhanced type hints for Python
+- **python-dateutil**: Advanced date/time parsing and manipulation
+- **cryptography**: Cryptographic operations and security
+- **pyOpenSSL**: SSL/TLS support
+- **bcrypt**: Password hashing and authentication
 
 ## Development Commands
 

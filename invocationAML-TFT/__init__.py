@@ -33,6 +33,15 @@ DAYS            = int(os.environ.get("DATA_DAYS", 252))
 SAMPLE_SIZE     = int(os.environ.get("DATA_SAMPLE_SIZE", 100))
 SIZE_FILTER     = int(5.0)
 
+# ETL Performance Optimization Settings
+ENABLE_OPTIMIZATIONS = os.environ.get("ENABLE_ETL_OPTIMIZATIONS", "true").lower() == "true"
+ENABLE_RATE_LIMITING = os.environ.get("ENABLE_RATE_LIMITING", "true").lower() == "true"
+MAX_CONCURRENT_REQUESTS = int(os.environ.get("MAX_CONCURRENT_REQUESTS", 5))
+RATE_LIMIT_PER_MINUTE = int(os.environ.get("RATE_LIMIT_PER_MINUTE", 20))
+ENABLE_STREAMING = os.environ.get("ENABLE_STREAMING", "true").lower() == "true"
+MEMORY_THRESHOLD_MB = int(os.environ.get("MEMORY_THRESHOLD_MB", 500))
+CHUNK_SIZE = int(os.environ.get("CHUNK_SIZE", 1000))
+
 # Alpaca API
 ALPACA_API_KEY  = os.environ.get('ALPACA_API_KEY')
 ALPACA_API_SECRET = os.environ.get('ALPACA_API_SECRET')
@@ -130,7 +139,25 @@ def main(mytimer: func.TimerRequest) -> None:          # Azure Functions entry�
 
         # 2️⃣ Build today’s feature frame -------------------------------
         current_position_tickers = _get_current_positions()
-        dm = DataModule(config=constants, days=DAYS, sample_size=SAMPLE_SIZE)
+        
+        # Create DataModule with optimization parameters
+        dm = DataModule(
+            config=constants, 
+            days=DAYS, 
+            sample_size=SAMPLE_SIZE,
+            enable_optimizations=ENABLE_OPTIMIZATIONS,
+            enable_rate_limiting=ENABLE_RATE_LIMITING,
+            max_concurrent_requests=MAX_CONCURRENT_REQUESTS,
+            rate_limit_per_minute=RATE_LIMIT_PER_MINUTE,
+            enable_streaming=ENABLE_STREAMING,
+            memory_threshold_mb=MEMORY_THRESHOLD_MB,
+            chunk_size=CHUNK_SIZE
+        )
+        
+        logging.info(f"ETL Optimizations enabled: {ENABLE_OPTIMIZATIONS}")
+        logging.info(f"Rate limiting enabled: {ENABLE_RATE_LIMITING}")
+        logging.info(f"Max concurrent requests: {MAX_CONCURRENT_REQUESTS}")
+        
         batch_df: pd.DataFrame = dm.prepare_data(current_position_tickers=current_position_tickers)
         
         file_name = f"batch_{t_start.date()}.parquet"

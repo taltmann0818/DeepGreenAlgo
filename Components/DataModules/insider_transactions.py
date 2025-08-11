@@ -12,6 +12,19 @@ class InsiderTransactions:
         return insiders
 
     @staticmethod
+    def _fetch_insiders_for_tickers_optimized(tickers, data_fetcher):
+        """
+        Fetch insider transactions data using optimized concurrent method if available.
+        Falls back to regular method if concurrent processing is not enabled.
+        """
+        if (hasattr(data_fetcher, 'enable_optimizations') and 
+            data_fetcher.enable_optimizations and 
+            hasattr(data_fetcher, 'get_insider_transactions_concurrent')):
+            return data_fetcher.get_insider_transactions_concurrent(tickers)
+        else:
+            return data_fetcher.get_insider_transactions_data(tickers)
+
+    @staticmethod
     def build_insider_daily(df_raw: pd.DataFrame,
                             prices: pd.DataFrame,
                             index_prices: pd.DataFrame = None
@@ -112,6 +125,51 @@ class InsiderTransactions:
         unique_tickers = df_reset['Ticker'].unique()
 
         insiders = InsiderTransactions._fetch_insiders_for_tickers(unique_tickers, data_fetcher)
+
+        df_reset['close_t-1'] = df_reset.groupby('Ticker')['Close'].shift(1)
+        df_reset['date'] = pd.to_datetime(df_reset['date']).dt.date
+        insider_daily = InsiderTransactions.build_insider_daily(insiders, df_reset[['close_t-1','date','Ticker','share_count']])
+
+        # Merge only the requested indicators
+        df = df_reset.merge(
+            insider_daily[['Ticker', 'date'] + [col for col in needed_features if col in insider_daily.columns]],
+            left_on=['date', 'Ticker'],
+            right_on=['date', 'Ticker'],
+            how='left'
+        ).set_index('date')
+
+        for indicator in needed_features:
+            if indicator in insider_daily.columns:
+                df[indicator] = df[indicator].fillna(0.0)
+
+        return df
+
+    @staticmethod
+    def add_insider_indicators_optimized(df, data_fetcher, indicator_list):
+        """
+        Add insider indicators using optimized concurrent data fetching.
+        Falls back to regular method if optimizations are not available.
+        """
+        # Check if any insider indicators are requested
+        insider_indicators = [
+            'net_inside_shares','net_inside_value', 'inside_buyers_ct', 'inside_sellers_ct','exec_action_flag',
+            'net_inside_value_1d', 'net_inside_value_5d', 'net_inside_value_20d',
+            'net_inside_shares_1d','net_inside_shares_5d', 'net_inside_shares_20d',
+            'inside_buyers_1d', 'inside_buyers_5d', 'inside_buyers_20d',
+            'inside_sellers_1d', 'inside_sellers_5d', 'inside_sellers_20d',
+            'clust_insider_sell_flag_10d','clust_insider_buy_flag_10d','net_shares_pct_float'
+        ]
+        needed_features = [ind for ind in insider_indicators if ind in indicator_list]
+
+        if not needed_features:
+            return df
+
+        # Get unique tickers
+        df_reset = df.reset_index()
+        unique_tickers = df_reset['Ticker'].unique()
+
+        # Use optimized concurrent fetching
+        insiders = InsiderTransactions._fetch_insiders_for_tickers_optimized(unique_tickers, data_fetcher)
 
         df_reset['close_t-1'] = df_reset.groupby('Ticker')['Close'].shift(1)
         df_reset['date'] = pd.to_datetime(df_reset['date']).dt.date
