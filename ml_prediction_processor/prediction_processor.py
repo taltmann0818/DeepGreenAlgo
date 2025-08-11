@@ -102,7 +102,6 @@ class PredictionProcessor:
                 alpaca_api_key=self.alpaca_api_key,
                 alpaca_api_secret=self.alpaca_api_secret,
                 paper=self.paper_trading,
-                risk_aversion=self.risk_aversion,
                 logger=self.logger
             )
             
@@ -285,7 +284,7 @@ class PredictionProcessor:
                 )
                 raise RuntimeError(f"Alpha signal generation failed: {str(e)}")
     
-    def _get_price_data(self, tickers: list) -> Tuple[Dict[str, float], pd.DataFrame]:
+    def _get_price_data(self, tickers: list) -> Dict[str, float]:
         """
         Retrieve current prices and historical price data for given tickers.
         
@@ -304,7 +303,7 @@ class PredictionProcessor:
             stock_data = self.data_retriever.preprocess_data().reset_index()
             stock_data = stock_data[stock_data['Ticker'].isin(tickers)]
     
-            price_history = stock_data.pivot(index="date", columns="Ticker", values="Close").sort_index()
+            #price_history = stock_data.pivot(index="date", columns="Ticker", values="Close").sort_index()
 
             current_prices = {}
             for ticker in tickers:
@@ -313,9 +312,9 @@ class PredictionProcessor:
                     current_prices[ticker] = ticker_data['Close'].iloc[-1]
             
             self.logger.info(f"Retrieved price data for {len(current_prices)} tickers")
-            self.logger.info(f"Price history shape: {price_history.shape}")
+            #self.logger.info(f"Price history shape: {price_history.shape}")
             
-            return current_prices, price_history
+            return current_prices #, price_history
             
         except Exception as e:
             self.logger.error(f"Price data retrieval failed: {str(e)}")
@@ -346,8 +345,14 @@ class PredictionProcessor:
             self.logger.error(f"Portfolio manager connection validation failed: {str(e)}")
             return False
     
-    def _execute_trades_with_fallback(self, alpha_signals: Dict[str, float], price_data: Dict[str, float], 
-                                    price_history: pd.DataFrame) -> Dict[str, Any]:
+    def _execute_trades_with_fallback(
+            self,
+            alpha_signals: Dict[str, float],
+            price_data: Dict[str, float],
+            beta_dict: Dict[str, float],
+            sigma_dict: Dict[str, float],
+            shares_dict: Dict[str, float]
+    ) -> Dict[str, Any]:
         """
         Execute trades with multiple fallback strategies for robustness.
         
@@ -366,9 +371,11 @@ class PredictionProcessor:
             self.logger.info("Attempting primary trade execution...")
  
             trade_results = self.portfolio_manager.rebalance(
-                alpha_signals=pd.Series(alpha_signals, dtype=float),
+                alpha=pd.Series(alpha_signals, dtype=float),
+                sigma=sigma_dict,
+                beta=beta_dict,
+                shares=shares_dict,
                 price_map=price_data,
-                price_history=price_history,
                 max_long_positions=self.max_positions
             )
             self.logger.info(f"Trades Executed: {trade_results}")
@@ -409,15 +416,23 @@ class PredictionProcessor:
             'execution_attempts': execution_attempts
         }
     
-    def execute_trades(self, alpha_signals: Dict, price_data: Dict, price_history: pd.DataFrame) -> Dict[str, Any]:
+    def execute_trades(
+            self,
+            alpha_signals: Dict,
+            price_data: Dict,
+            beta_dict: Dict,
+            sigma_dict: Dict,
+            shares_dict: Dict,
+    ) -> Dict[str, Any]:
         """
         Execute trades based on alpha signals using the portfolio manager with comprehensive error handling.
         
         Args:
             alpha_signals: Alpha signals from generate_alpha_signals
             price_data: Current price data {ticker: price}
-            price_history: Historical price data for risk modeling
-            
+            beta_dict: β = cov(r_i, r_S&P) / var(r_S&P)
+            sigma_dict: (q^max - q^min) / ((2 * ||0.98||) / √t), where t = pred horizon and q = TFT quantiles
+            shares_dict: free floating common class shares
         Returns:
             Dict containing trade execution results and summary statistics
         """
@@ -436,9 +451,12 @@ class PredictionProcessor:
                     )
                     return {'status': 'no_signals', 'trades': {}}
                 
-                # Get the most recent alpha signals
+                # Get the most recent data
                 latest_date = max(alpha_signals.keys())
                 latest_signals = alpha_signals[latest_date]
+                latest_beta = beta_dict[latest_date]
+                latest_sigma = sigma_dict[latest_date]
+                latest_shares = shares_dict[latest_date]
                 
                 self.logger.info(
                     f"Using alpha signals from {latest_date} with {len(latest_signals)} tickers",
@@ -463,7 +481,7 @@ class PredictionProcessor:
                 
                 # Execute trades with fallback logic
                 execution_result = self._execute_trades_with_fallback(
-                    latest_signals, price_data, price_history
+                    latest_signals, price_data, latest_beta, latest_sigma, latest_shares
                 )
                 
                 # Enhance execution summary
@@ -569,9 +587,22 @@ class PredictionProcessor:
                 current_positions = self.portfolio_manager.get_current_positions()
                 current_position_tickers = list(current_positions.keys())
 
-                # Step 1: Generate alpha signals
+                # Step 1: Generate alpha signals and other data
                 pipeline_logger.info("Step 1: Generating alpha signals...")
                 alpha_signals, enriched_df = self.generate_alpha_signals(predictions_df)
+
+                beta_dict = {
+                    d: g.set_index("Ticker")["MktBeta"].to_dict()
+                    for d, g in enriched_df.groupby("date", sort=False)
+                }
+                sigma_dict = {
+                    d: g.set_index("Ticker")["sigma_daily"].to_dict()
+                    for d, g in enriched_df.groupby("date", sort=False)
+                }
+                shares_dict = {
+                    d: g.set_index("Ticker")["share_count"].to_dict()
+                    for d, g in enriched_df.groupby("date", sort=False)
+                }
                 
                 # Step 2: Get unique tickers from alpha signals
                 all_tickers = set()
@@ -589,7 +620,7 @@ class PredictionProcessor:
                 # Step 3: Retrieve price data
                 pipeline_logger.info("Step 2: Retrieving price data...")
                 with pipeline_logger.operation_context("retrieve_price_data", ticker_count=len(all_tickers)):
-                    price_data, price_history = self._get_price_data(all_tickers)
+                    price_data = self._get_price_data(all_tickers)
                 
                 # Log business metrics for price data retrieval
                 pipeline_logger.log_business_metric(
@@ -601,7 +632,7 @@ class PredictionProcessor:
                 
                 # Step 4: Execute trades
                 pipeline_logger.info("Step 3: Executing trades...")
-                trade_results = self.execute_trades(alpha_signals, price_data, price_history)
+                trade_results = self.execute_trades(alpha_signals, price_data, beta_dict, sigma_dict, shares_dict)
                 
                 # Compile complete results with enhanced metrics
                 complete_results = {

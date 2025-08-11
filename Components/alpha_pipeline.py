@@ -268,11 +268,11 @@ class AlphaVectorPipeline:
         predictions['MktBeta'] = predictions['Ticker'].map(betas)
         logging.info("Computed market betas")
 
-        # 4. Add sector information
+        # 4. Add ticker details information
         unique_tickers = predictions['Ticker'].unique()
         ticker_details = SectorAnalysis.create_detail_indicator(unique_tickers, self.data_retriever.data_fetcher)
         details_df = pd.DataFrame(ticker_details).T.reset_index().rename(columns={'index':'Ticker'})
-        predictions = predictions.merge(details_df[['Ticker','sic_sector']], on='Ticker').rename(columns={'sic_sector':'sector'})
+        predictions = predictions.merge(details_df[['Ticker','sic_sector','share_count']], on='Ticker').rename(columns={'sic_sector':'sector'})
 
         # Create sector dummy variables
         sector_dummies = pd.get_dummies(predictions['sector'], prefix='sector', dtype=float)

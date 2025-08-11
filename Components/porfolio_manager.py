@@ -3,23 +3,25 @@ import os
 import numpy as np
 import pandas as pd
 import cvxpy as cp
-import math
-from typing import Dict, List, Optional, Tuple
 from alpaca.trading.client import TradingClient
 from alpaca.trading.requests import MarketOrderRequest
 from alpaca.trading.enums import OrderSide, TimeInForce
 
+def market_cap_weights(
+        prices: pd.Series,  # close price per ticker (same date)
+        shares_freefloat: pd.Series,  # free-float shares outstanding per ticker
+        index: pd.Index  # target ticker index (e.g., Sigma.index)
+) -> pd.Series:
+    caps = (prices.reindex(index) * shares_freefloat.reindex(index)).astype(float)
+    caps = caps.clip(lower=0).dropna()
+    w = caps / caps.sum()
+    return w.reindex(index).fillna(0.0).rename("w_mkt")
+
 class PortfolioManagerAgent:
     """
-    Enterprise-grade portfolio optimizer using Quadratic Programming.
+    Black–Litterman + constrained MVO with costs
 
-    Optimizes the objective: max w^T α - (1/2) λ w^T Σ w - TC(w)
-    where:
-    - w: portfolio weights
-    - α: pure alpha vector (neutralized and scaled)
-    - λ: risk aversion parameter
-    - Σ: covariance matrix
-    - TC(w): transaction costs
+    Rebalances portfolio using pure alpha signals and QP optimization.
 
     Features:
     - Accepts pre-processed alpha vectors from alpha pipeline
@@ -34,15 +36,17 @@ class PortfolioManagerAgent:
         alpaca_api_key: str = None,
         alpaca_api_secret: str = None,
         paper: bool = True,
-        risk_aversion: float = 2.0,  # Increased to prevent hitting bounds
-        turnover_penalty: float = 0.05,  # Increased to reduce excessive turnover
-        max_position_pct: float = 0.20,
-        max_sector_pct: float = 0.25,
-        max_turnover: float = 0.50,
-        transaction_cost_bps: float = 5.0,
-        market_impact_coeff: float = 0.0,
+
+        risk_aversion: float = 3.0,
+        view_confidence: float = 0.7,
+        tau = 0.05,
+        wmin: float = -0.20,
+        wmax: float = 0.20,
+        gamma_risk: float = 5.0,
+        eta_l1: float = 1e-3,
+        gross_leverage: float = 1.0,
         reserve_fraction: float = 0.02,
-        min_position_size: float = 0.01,
+        max_long_positions: int = 30,
         logger = None,
     ):
         # Alpaca client
@@ -65,19 +69,15 @@ class PortfolioManagerAgent:
 
         # QP Optimization parameters
         self.risk_aversion = risk_aversion  # λ in objective function
-        self.turnover_penalty = turnover_penalty
-        self.max_position_pct = max_position_pct
-        self.max_sector_pct = max_sector_pct
-        self.max_turnover = max_turnover
-        self.transaction_cost_bps = transaction_cost_bps / 10000.0  # Convert bps to decimal
-        self.market_impact_coeff = market_impact_coeff
+        self.view_confidence = view_confidence
+        self.tau = tau
+        self.wmin = wmin
+        self.wmax = wmax
+        self.gamma_risk = gamma_risk
+        self.eta_l1 = eta_l1
         self.reserve_fraction = reserve_fraction
-        self.min_position_size = min_position_size
-
-        # Risk model parameters
-        self.volatility_lookback = 252  # 1 year
-        self.correlation_lookback = 126  # 6 months
-        self.half_life = 63  # 3 months for exponential weighting
+        self.gross_leverage = gross_leverage
+        self.max_long_positions = max_long_positions
 
         # Azure logger
         if logger is not None:
@@ -103,7 +103,7 @@ class PortfolioManagerAgent:
         if not self.client:
             return {sym: {'status': 'no-client'} for sym in trade_sizes}
         pv = self.get_account_info()['portfolio_value']
-        cap_val = self.max_position_pct * pv
+        cap_val = self.wmax * pv
         # Sell first
         for sym, delta in trade_sizes.items():
             if delta >= 0: continue
@@ -143,152 +143,139 @@ class PortfolioManagerAgent:
 
         return results
 
-    def _estimate_transaction_costs(
-        self, 
-        current_weights: pd.Series, 
-        target_weights: pd.Series,
-        volumes: Optional[pd.Series] = None
-    ) -> float:
-        """
-        Estimate transaction costs including market impact.
-        TC(w) = c₁ * |Δw| + c₂ * |Δw|^1.5 (market impact)
-        """
-        delta_w = target_weights - current_weights.reindex(target_weights.index).fillna(0.0)
-
-        # Linear transaction costs (bid-ask spread, commissions)
-        linear_costs = self.transaction_cost_bps * np.abs(delta_w).sum()
-
-        # Market impact costs (proportional to trade size^1.5)
-        if volumes is not None:
-            # Scale market impact by inverse of volume (less liquid = higher impact)
-            volume_adj = 1.0 / (volumes.reindex(target_weights.index).fillna(1e6) / 1e6)
-            impact_costs = self.market_impact_coeff * (volume_adj * np.abs(delta_w) ** 1.5).sum()
-        else:
-            impact_costs = self.market_impact_coeff * (np.abs(delta_w) ** 1.5).sum()
-
-        return linear_costs + impact_costs
-
-    def _estimate_risk_model(
+    def black_litterman_posterior(
             self,
-            price_history: pd.DataFrame,
-            *,
-            mode: str = "diagonal",  # "diagonal" (robust) or "shrunk"
-            ewma_halflife: int | None = None,
-            winsor_pct: float = 0.005,  # clip extreme daily returns per asset
-            ridge: float = 1e-6  # tiny ridge for PSD and solver stability
-    ) -> pd.DataFrame:
+            Sigma: pd.DataFrame,      # diagonal covariance Σ = diag(σ^2)
+            mcap_weights: pd.Series,  # market-cap weights (sum to 1)
+            views_Q: pd.Series,       # your alpha views for a subset or all tickers (beta-neutralized)
+    ) -> pd.Series:
         """
-        Build a positive (semi-)definite covariance that is stable in small-sample regimes.
-        Returns DAILY covariance (units match pct_change()).
+        Returns BL posterior mean μ_BL indexed by tickers in Sigma/market.
         """
-        # 1) Daily simple returns, clean
-        prices = price_history.sort_index()
-        rets = prices.pct_change().replace([np.inf, -np.inf], np.nan).dropna(how="all")
+        # Align indices
+        tickers = Sigma.index
+        w_mkt = mcap_weights.reindex(tickers).fillna(0.0).values
+        Sigma_v = Sigma.values
 
-        # 2) Winsorize per asset (robust to outliers)
-        if winsor_pct and 0 < winsor_pct < 0.5:
-            lo = rets.quantile(winsor_pct)
-            hi = rets.quantile(1 - winsor_pct)
-            rets = rets.clip(lower=lo, upper=hi, axis=1)
+        # Reverse-optimise equilibrium π = δ Σ w_mkt
+        pi = self.risk_aversion * (Sigma_v @ w_mkt)  # shape (n,)
 
-        # 3) EWMA variances / covariances
-        hl = ewma_halflife or self.half_life  # e.g., 63 trading days ~ 3 months
-        if mode == "diagonal":
-            # EWMA VAR per asset → diagonal Σ
-            var = rets.ewm(halflife=hl, adjust=False).var().iloc[-1]
-            # robust floor with median var
-            med = np.nanmedian(var[var > 0].values) if np.any(var > 0) else 4e-4
-            var = var.fillna(med)
-            var = np.where(var <= 0, med, var)
-            Sigma = np.diag(var + ridge)
-            return pd.DataFrame(Sigma, index=rets.columns, columns=rets.columns)
+        # Build views: if views cover subset, use P selecting those rows
+        q = views_Q.reindex(tickers).dropna()
+        P = np.zeros((len(q), len(tickers)))
+        row_map = {t: i for i, t in enumerate(tickers)}
+        for r, t in enumerate(q.index):
+            P[r, row_map[t]] = 1.0
+        Q = q.values.reshape(-1, 1)
 
-        elif mode == "shrunk":
-            # Sample cov (EWMA) then shrink to diagonal (identity-style shrink)
-            # Note: pandas ewm().cov() returns a stacked index; simpler: sample cov with shrink
-            cov = rets.cov().fillna(0.0)
-            diag = np.diag(np.diag(cov.values))
-            alpha = 0.5  # shrinkage intensity; tune 0.3–0.8
-            cov_shrunk = alpha * diag + (1 - alpha) * cov.values
-            cov_shrunk += ridge * np.eye(cov.shape[0])
-            return pd.DataFrame(cov_shrunk, index=cov.index, columns=cov.columns)
-
+        # Omega from confidence: diag( (P Σ Pᵀ) * (1 - c)/c )
+        PSigmaPT = P @ Sigma_v @ P.T
+        if np.isscalar(self.view_confidence):
+            c = float(self.view_confidence)
+            conf_vec = np.full((len(q),), c)
         else:
-            raise ValueError(f"Unknown risk model mode: {mode}")
+            conf_vec = self.view_confidence.reindex(q.index).astype(float).values
+        # avoid div-by-zero and negative/zero conf
+        conf_vec = np.clip(conf_vec, 1e-6, 0.999999)
+        scale = (1.0 - conf_vec) / conf_vec
+        Omega = np.diag(np.maximum(np.diag(PSigmaPT) * scale, 1e-12))
+
+        # Posterior: μ = [(τΣ)^{-1} + PᵀΩ^{-1}P]^{-1} [ (τΣ)^{-1}π + PᵀΩ^{-1}Q ]
+        A = np.linalg.inv(self.tau * Sigma_v)
+        mid = A + P.T @ np.linalg.inv(Omega) @ P
+        rhs = A @ pi.reshape(-1, 1) + P.T @ np.linalg.inv(Omega) @ Q
+        mu_bl = np.linalg.solve(mid, rhs).flatten()
+
+        return pd.Series(mu_bl, index=tickers, name="mu_bl")
 
     def solve_qp(
             self,
-            alpha: pd.Series,
-            cov: pd.DataFrame,
-            w_prev: pd.Series,
-            upper_cap: float = 0.20,
-            solver: str = "OSQP",
-    ) -> pd.Series:
+            mu: pd.Series,                      # posterior mean returns (μ_BL)
+            Sigma: pd.DataFrame,                # diagonal covariance Σ = diag(σ^2)
+            w_prev: pd.Series,                  # current weights
+            beta: pd.Series = None,             # market beta exposures per asset (optional)
+            beta_tol: float = 0.0,              # 0.0 => strict neutrality; or small tolerance like 1e-4
+            psi_diag: pd.Series = None,         # per-asset trade cost curvature (diag)
+            kappa_trade: float = 0.0,           # optional quadratic trade penalty coeff
+            turnover_cap: float | None = None,  # optional hard cap on ∑|Δw|
+    ):
         """
-        Quadratic Programming optimization: max_w   Aᵀw - ½ λ wᵀΣw - τ‖w-w₀‖₁
-        s.t.    0 ≤ w ≤ max_position_pct ,  Σ w ≤ 1
-
-        Args:
-            alpha_vector: Pure alpha signals (neutralized and scaled)
-            cov_matrix: Asset return covariance matrix
-            current_weights: Current portfolio weights
-            sector_constraints: Whether to apply sector exposure limits
-
-        Returns:
-            Optimal portfolio weights
+        Solves: max_w  μᵀw - ½ λ wᵀΣw - η‖w - w_prev‖₁ - κ (w - w_prev)ᵀΨ(w - w_prev)
+        s.t.    ∑|w| ≤ L,  w_min ≤ w_i ≤ w_max,  (βᵀw = 0 or |βᵀw| ≤ beta_tol)
         """
-        # ---- Align indexes ----------------------------------------------------
-        tickers = alpha.index
-        Σ = cov.loc[tickers, tickers].values
-        A = alpha.values
-        w0 = w_prev.reindex(tickers).fillna(0.0).values
-        n = len(tickers)
+        # Align
+        idx = Sigma.index
+        mu = mu.reindex(idx).fillna(0.0)
+        w0 = w_prev.reindex(idx).fillna(0.0)
+        S = Sigma.loc[idx, idx].values
+        # jitter for PSD safety
+        S = S + 1e-8 * np.eye(S.shape[0])
+
+        n = len(idx)
         w = cp.Variable(n)
+        dw = w - w0.values
 
-        target_invest = 1.0 - self.reserve_fraction
-        tc_coeff = self.transaction_cost_bps or 0.0005
-        gamma = 0.01
+        obj = mu.values @ w - 0.5 * self.gamma_risk * cp.quad_form(w, S)
+        if self.eta_l1 and self.eta_l1 > 0:
+            obj -= self.eta_l1 * cp.norm1(dw)
+        if kappa_trade and kappa_trade > 0:
+            if psi_diag is None:
+                Psi = np.eye(n)
+            else:
+                Psi = np.diag(psi_diag.reindex(idx).fillna(0.0).values)
+            obj -= kappa_trade * cp.quad_form(dw, Psi)
 
-        risk_term = 0.5 * self.risk_aversion * cp.quad_form(w, Σ)
-        tc_term = tc_coeff * cp.norm1(w - w0)
-        objective = cp.Maximize(A @ w - risk_term - tc_term - gamma * cp.sum_squares(w))
+        cons = []
+        # Box
+        cons += [w >= self.wmin, w <= self.wmax]
+        # Gross leverage
+        cons += [cp.norm1(w) <= self.gross_leverage]
+        # (Optional) beta neutrality hard/soft
+        if beta is not None:
+            b = beta.reindex(idx).fillna(0.0).values
+            if beta_tol == 0.0:
+                cons += [b @ w == 0]
+            else:
+                cons += [cp.abs(b @ w) <= beta_tol]
+        # Optional turnover cap
+        if turnover_cap is not None:
+            cons += [cp.norm1(dw) <= turnover_cap]
 
-        constraints = [
-            cp.sum(w) <= target_invest,
-            w >= 0.0,
-            w <= upper_cap,
-        ]
-
-        prob = cp.Problem(objective, constraints)
-        prob.solve(solver=solver,max_iter=20_000)
-        if prob.status not in {cp.OPTIMAL, cp.OPTIMAL_INACCURATE}:
-            raise ValueError(f"QP solver failed with status {prob.status}")
-        return pd.Series(np.asarray(w.value).ravel(), index=tickers)
+        prob = cp.Problem(cp.Maximize(obj), cons)
+        try:
+            prob.solve(solver=cp.OSQP, eps_abs=1e-8, eps_rel=1e-8, max_iter=100000, warm_start=True)
+        except cp.SolverError:
+            prob.solve(solver=cp.SCS, verbose=False, max_iters=25000)
+            self.logger.warning("Warning: falling back to SCS solver")
+        return pd.Series(np.asarray(w.value).flatten(), index=idx, name="w_opt")
 
     def rebalance(
         self,
-        alpha_signals: pd.Series,
-        price_map: Dict[str, float],
-        price_history: pd.DataFrame,
+        alpha: pd.Series,
+        sigma: dict[str, float],
+        shares: dict[str, float],
+        beta: dict[str, float],
+        price_map: dict[str, float],
         max_long_positions: int = 50,
-        lookback_window: int = 60,
-    ) -> Dict[str, dict]:
+    ) -> dict[str, dict]:
         """
         Rebalance portfolio using beta-neutralised alpha and QP optimisation.
 
         Parameters
         ----------
-        alpha_signals : pd.Series
-            Index = ticker, values = alpha scores (already beta-neutralised).
-        price_map : dict
-            Latest trade price per ticker
-        price_history : pd.DataFrame
-            Wide price frame (columns = tickers) for covariance estimation.
+        :param alpha: dict[str, float] mapping ticker -> α = (I - 𝐴*𝐴^+)*diag(σ)*μ where 𝐴+ is the Moore-Penrose (pseudo-inverse) neutralizing parameter given the 𝐴_β factors matrix
+        :param beta: dict[str, float] mapping ticker -> β = cov(r_i, r_S&P) / var(r_S&P) (from alpha pipeline)
+        :param sigma: dict[str, float] mapping ticker -> σ = (q^max - q^min) / ((2 * ||0.98||) / √t), where t = pred horizon and q = TFT quantiles
+        :param price_map: dict[str, float] mapping ticker -> current price
+        :param shares: dict[str, float] mapping ticker -> free floating common class shares
+        :param max_long_positions: int capping the number of alpha values in the top-k alpha signal vector.
+
+        :return: Dict mapping ticker -> trade order details (e.g. qty, price, value, order_id, order_type)
         """
         # --- 0) Quick sanity – prune missing prices ----------------------
         prices_ser = pd.Series(price_map, dtype=float)
         tradeable  = prices_ser[prices_ser > 0].index
-        alpha_vec  = alpha_signals.reindex(tradeable).fillna(0.0)
+        alpha_vec  = alpha.reindex(tradeable).fillna(0.0)
 
         if alpha_vec.empty:
             self.logger.info("No tradable tickers with prices - aborting rebalance.")
@@ -303,70 +290,62 @@ class PortfolioManagerAgent:
 
         # 2) Final alpha vector ------------------------------------------------
         alpha_vec   = alpha_vec.reindex(universe).fillna(0.0)
+        self.logger.info(f"Alpha stats - mean: {alpha_vec.mean():.4f}, std: {alpha_vec.std():.4f}, min: {alpha_vec.min():.4f}, max: {alpha_vec.max():.4f}")
     
-        # 3) Covariance matrix -------------------------------------------------
-        hist = price_history[price_history.columns.intersection(universe)].tail(lookback_window)
-        if len(hist) < 30:
-            self.logger.info("Insufficient price history for risk estimation.")
-            return {}
-
-        cov = self._estimate_risk_model(
-            hist,
-            mode="diagonal",  # or "shrunk" if you want light correlation
-            ewma_halflife=self.half_life,
-            winsor_pct=0.005,
-            ridge=1e-6
-        )
+        # 3) Sigma matrix -------------------------------------------------
+        sigma_df    = (pd.DataFrame.from_dict(sigma, orient="index")
+                       .apply(pd.to_numeric, errors='coerce')
+                      .sort_index()
+                      .ffill())
+        sigma_vec   = sigma_df.reindex(sigma_df.index.union(universe)).sort_index().dropna()
+        Sigma       = pd.DataFrame(np.diag((sigma_vec ** 2).values),
+                             index=sigma_vec.index, columns=sigma_vec.index)
 
         # 4) Previous weights --------------------------------------------------
-        pv     = self.get_account_info()["portfolio_value"]
-        w_prev = (current_pos.reindex(universe).fillna(0.0) * prices_ser.reindex(universe)) / pv
+        pv          = self.get_account_info()["portfolio_value"]
+        w_prev      = (current_pos.reindex(universe).fillna(0.0) * prices_ser.reindex(universe)) / pv
 
-        # 5) Quadratic programme ----------------------------------------------
-        # Normalize alpha signals to prevent extreme values
-        alpha_normalized = alpha_vec.copy()
-        if alpha_vec.std() > 0:
-            alpha_normalized = (alpha_vec - alpha_vec.mean()) / alpha_vec.std()
+        # 5) Black litterman posterior -----------------------------------------
+        mcap_w      = market_cap_weights(pd.Series(price_map), pd.Series(shares), index=alpha_vec.index)
+        mu_bl       = self.black_litterman_posterior(Sigma, mcap_w, alpha_vec)
 
-        self.logger.info(f"Alpha stats - mean: {alpha_normalized.mean():.4f}, std: {alpha_normalized.std():.4f}, min: {alpha_normalized.min():.4f}, max: {alpha_normalized.max():.4f}")
-        
-        opt_w  = self.solve_qp(alpha_normalized, cov, w_prev)
+        # 6) Quadratic programme ----------------------------------------------
+        opt_w       = self.solve_qp(mu_bl, Sigma, w_prev, pd.Series(beta))
         if opt_w is None:
             self.logger.error("QP failed - rebalance skipped.")
             return {}
-            
         self.logger.info(f"Optimal weights - mean: {opt_w.mean():.4f}, std: {opt_w.std():.4f}, min: {opt_w.min():.4f}, max: {opt_w.max():.4f}")
 
-        # 6) Target share counts ----------------------------------------------
+        # 7) Target share counts ----------------------------------------------
         investable  = pv  # Use total portfolio value for weight calculations
         tgt_value   = opt_w * investable
         tgt_shares  = (tgt_value / prices_ser.reindex(universe)).round(0)  # whole shares
 
-        # 7) Trade list --------------------------------------------------------
-        current_shares = current_pos.reindex(universe).fillna(0.0) # Get current positions in shares (not dollar values)
-        trade_shrs  = (tgt_shares - current_shares).astype(int)
-        filtered_trades = {}
+        # 8) Trade list --------------------------------------------------------
+        curr_shrs   = current_pos.reindex(universe).fillna(0.0) # Get current positions in shares (not dollar values)
+        trade_shrs  = (tgt_shares - curr_shrs).astype(int)
+        filtered    = {}
         for sym, qty_change in trade_shrs.items():
             if abs(qty_change) < 1:
                 continue
-            current_qty = current_shares.get(sym, 0.0)
+            current_qty = curr_shrs.get(sym, 0.0)
             if qty_change < 0:
                 max_sellable = int(current_qty)
                 if abs(qty_change) > max_sellable:
                     if max_sellable > 0:
-                        filtered_trades[sym] = -max_sellable  # Sell what we can
+                        filtered[sym] = -max_sellable  # Sell what we can
                         self.logger.warning(f"Reducing sell order for {sym}: requested {qty_change}, available {max_sellable}")
                     else:
                         self.logger.warning(f"Skipping sell order for {sym}: no shares to sell")
                         continue
                 else:
-                    filtered_trades[sym] = qty_change
+                    filtered[sym] = qty_change
             else:
-                filtered_trades[sym] = qty_change
+                filtered[sym] = qty_change
         
-        trade_shrs = pd.Series(filtered_trades)
+        trade_shrs  = pd.Series(filtered)
         if not trade_shrs.empty:
-            trades  = self.execute_trades(trade_shrs.to_dict(), price_map)
+            trades = self.execute_trades(trade_shrs.to_dict(), price_map)
             weight_change = opt_w.sub(w_prev, fill_value=0.0)  # safe aligned diff
             for sym, d in trades.items():
                 d.update({
@@ -376,5 +355,5 @@ class PortfolioManagerAgent:
                 })
             return trades
         else:
-            self.logger.info("No meaningful trades to execute.")
+            self.logger.warning("No meaningful trades to execute.")
             return {}
