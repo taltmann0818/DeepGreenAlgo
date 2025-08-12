@@ -292,14 +292,10 @@ class PortfolioManagerAgent:
         alpha_vec   = alpha_vec.reindex(universe).fillna(0.0)
         self.logger.info(f"Alpha stats - mean: {alpha_vec.mean():.4f}, std: {alpha_vec.std():.4f}, min: {alpha_vec.min():.4f}, max: {alpha_vec.max():.4f}")
     
-        # 3) Sigma matrix -------------------------------------------------
-        sigma_df    = (pd.DataFrame.from_dict(sigma, orient="index")
-                       .apply(pd.to_numeric, errors='coerce')
-                      .sort_index()
-                      .ffill())
-        sigma_vec   = sigma_df.reindex(sigma_df.index.union(universe)).sort_index().dropna()
-        Sigma       = pd.DataFrame(np.diag((sigma_vec ** 2).values),
-                             index=sigma_vec.index, columns=sigma_vec.index)
+        # 3) Sigma diagonal matrix -------------------------------------------------
+        sigma_ser   = pd.Series(sigma, dtype=float).reindex(universe).dropna()
+        Sigma       = pd.DataFrame(np.diag((sigma_ser.values ** 2).values), index=sigma_ser.index, columns=sigma_ser.index)
+        alpha_vec   = alpha_vec.reindex(Sigma.index).fillna(0.0) # Keep alpha aligned to Sigma’s index
 
         # 4) Previous weights --------------------------------------------------
         pv          = self.get_account_info()["portfolio_value"]
