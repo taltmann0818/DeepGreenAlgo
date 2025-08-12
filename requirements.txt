@@ -14,7 +14,7 @@ cvxpy~=1.6.5
 # Trading and Data Providers SDKs
 yfinance~=0.2.65
 alpaca-py~=0.42.0
-polygon-api-client~=1.15.2
+polygon-api-client~=1.15.3
 curl-cffi~=0.7.3
 
 # Azure SDK

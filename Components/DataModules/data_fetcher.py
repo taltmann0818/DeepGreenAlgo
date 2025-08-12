@@ -364,14 +364,8 @@ class DataFetcher:
         # Combine all DataFrames
         if dfs:
             try:
-                combined_df = pd.concat(dfs, ignore_index=True)
-                
-                # Process the combined DataFrame
-                if 'date' not in combined_df.columns and combined_df.index.name is not None:
-                    combined_df = combined_df.reset_index().rename(columns={'index': 'date'})
-                
-                if 'date' in combined_df.columns:
-                    combined_df['date'] = pd.to_datetime(combined_df['date']).dt.date
+                combined_df = pd.concat(dfs).reset_index().rename(columns={'index': 'date'})
+                combined_df['date'] = pd.to_datetime(combined_df['date']).dt.date
                 
                 execution_time = time.time() - start_time
                 logging.info(f"Completed concurrent analyst data fetch in {execution_time:.2f}s for {len(tickers)} tickers")
