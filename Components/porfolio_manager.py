@@ -295,9 +295,9 @@ class PortfolioManagerAgent:
         # 3) Sigma diagonal matrix -------------------------------------------------
         sigma_ser   = pd.Series(sigma, dtype=float).reindex(universe).dropna()
         Sigma       = pd.DataFrame(np.diag(np.square(sigma_ser.to_numpy())), index=sigma_ser.index, columns=sigma_ser.index)
-        self.logger.inf(f"Sigma: {Sigma}")
+        self.logger.info(f"Sigma: {Sigma}")
         alpha_vec   = alpha_vec.reindex(Sigma.index).fillna(0.0) # Keep alpha aligned to Sigma’s index
-        self.logger.inf(f"Alpha: {alpha_vec}")
+        self.logger.info(f"Alpha: {alpha_vec}")
 
         # 4) Previous weights --------------------------------------------------
         pv          = self.get_account_info()["portfolio_value"]
@@ -305,9 +305,9 @@ class PortfolioManagerAgent:
 
         # 5) Black litterman posterior -----------------------------------------
         mcap_w      = market_cap_weights(pd.Series(price_map), pd.Series(shares), index=alpha_vec.index)
-        self.logger.inf(f"MCAP: {mcap_w}")
+        self.logger.info(f"MCAP: {mcap_w}")
         mu_bl       = self.black_litterman_posterior(Sigma, mcap_w, alpha_vec)
-        self.logger.inf(f"BL Posterior: {mu_bl}")
+        self.logger.info(f"BL Posterior: {mu_bl}")
 
         # 6) Quadratic programme ----------------------------------------------
         opt_w       = self.solve_qp(mu_bl, Sigma, w_prev, pd.Series(beta))
