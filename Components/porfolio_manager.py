@@ -295,9 +295,7 @@ class PortfolioManagerAgent:
         # 3) Sigma diagonal matrix -------------------------------------------------
         sigma_ser   = pd.Series(sigma, dtype=float).reindex(universe).dropna()
         Sigma       = pd.DataFrame(np.diag(np.square(sigma_ser.to_numpy())), index=sigma_ser.index, columns=sigma_ser.index)
-        self.logger.info(f"Sigma: {Sigma}")
         alpha_vec   = alpha_vec.reindex(Sigma.index).fillna(0.0) # Keep alpha aligned to Sigma’s index
-        self.logger.info(f"Alpha: {alpha_vec}")
 
         # 4) Previous weights --------------------------------------------------
         pv          = self.get_account_info()["portfolio_value"]
@@ -305,26 +303,24 @@ class PortfolioManagerAgent:
 
         # 5) Black litterman posterior -----------------------------------------
         mcap_w      = market_cap_weights(pd.Series(price_map), pd.Series(shares), index=alpha_vec.index)
-        self.logger.info(f"MCAP: {mcap_w}")
         mu_bl       = self.black_litterman_posterior(Sigma, mcap_w, alpha_vec)
-        self.logger.info(f"BL Posterior: {mu_bl}")
 
         # 6) Quadratic programme ----------------------------------------------
         opt_w       = self.solve_qp(mu_bl, Sigma, w_prev, pd.Series(beta))
-        opt_w       = opt_w.replace([np.inf, -np.inf], np.nan).fillna(0.0)
         if opt_w is None:
             self.logger.error("QP failed - rebalance skipped.")
             return {}
         self.logger.info(f"Optimal weights - mean: {opt_w.mean():.4f}, std: {opt_w.std():.4f}, min: {opt_w.min():.4f}, max: {opt_w.max():.4f}")
 
         # 7) Target share counts ----------------------------------------------
-        investable  = pv  # Use total portfolio value for weight calculations
+        investable  = pv * (1.0 - self.reserve_fraction)  # Use total portfolio value for weight calculations
         tgt_value   = opt_w * investable
-        tgt_shares  = (tgt_value / prices_ser.reindex(universe)).round(0)  # whole shares
+        px_series = prices_ser.reindex(universe).replace([np.inf, -np.inf], np.nan).dropna()
+        tgt_shares  = (tgt_value / px_series).round(0)  # whole shares
 
         # 8) Trade list --------------------------------------------------------
         curr_shrs   = current_pos.reindex(universe).fillna(0.0) # Get current positions in shares (not dollar values)
-        trade_shrs  = (tgt_shares - curr_shrs).astype(int)
+        trade_shrs  = (tgt_shares - curr_shrs).replace([np.inf, -np.inf], np.nan).fillna(0.0)
         filtered    = {}
         for sym, qty_change in trade_shrs.items():
             if abs(qty_change) < 1:
