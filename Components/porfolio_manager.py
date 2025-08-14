@@ -198,18 +198,18 @@ class PortfolioManagerAgent:
             psi_diag: pd.Series = None,         # per-asset trade cost curvature (diag)
             kappa_trade: float = 0.0,           # optional quadratic trade penalty coeff
             turnover_cap: float | None = None,  # optional hard cap on ∑|Δw|
+            net_exp_tgt: float | None = None,   # enforce sum(w) to a target (e.g., 1 - reserve parameter)
     ):
         """
         Solves: max_w  μᵀw - ½ λ wᵀΣw - η‖w - w_prev‖₁ - κ (w - w_prev)ᵀΨ(w - w_prev)
-        s.t.    ∑|w| ≤ L,  w_min ≤ w_i ≤ w_max,  (βᵀw = 0 or |βᵀw| ≤ beta_tol)
+        s.t.    ∑|w| ≤ L,  w_min ≤ w_i ≤ w_max,  (βᵀw = 0 or |βᵀw| ≤ beta_tol), ∑w = 1 - reserve
         """
         # Align
         idx = Sigma.index
         mu = mu.reindex(idx).fillna(0.0)
         w0 = w_prev.reindex(idx).fillna(0.0)
         S = Sigma.loc[idx, idx].values
-        # jitter for PSD safety
-        S = S + 1e-8 * np.eye(S.shape[0])
+        S = S + 1e-8 * np.eye(S.shape[0]) # jitter for PSD safety
 
         n = len(idx)
         w = cp.Variable(n)
@@ -240,6 +240,9 @@ class PortfolioManagerAgent:
         # Optional turnover cap
         if turnover_cap is not None:
             cons += [cp.norm1(dw) <= turnover_cap]
+        # Optional enforce net exposure/budget to avoid double-reserving cash
+        if net_exp_tgt is not None:
+            cons += [cp.sum(w) == float(net_exp_tgt)]
 
         prob = cp.Problem(cp.Maximize(obj), cons)
         try:
@@ -306,15 +309,15 @@ class PortfolioManagerAgent:
         mu_bl       = self.black_litterman_posterior(Sigma, mcap_w, alpha_vec)
 
         # 6) Quadratic programme ----------------------------------------------
-        opt_w       = self.solve_qp(mu_bl, Sigma, w_prev, pd.Series(beta))
+        net_target = 1.0 - self.reserve_fraction
+        opt_w       = self.solve_qp(mu_bl, Sigma, w_prev, pd.Series(beta), net_exp_tgt=net_target)
         if opt_w is None:
             self.logger.error("QP failed - rebalance skipped.")
             return {}
         self.logger.info(f"Optimal weights - mean: {opt_w.mean():.4f}, std: {opt_w.std():.4f}, min: {opt_w.min():.4f}, max: {opt_w.max():.4f}")
 
         # 7) Target share counts ----------------------------------------------
-        investable  = pv * (1.0 - self.reserve_fraction)  # Use total portfolio value for weight calculations
-        tgt_value   = opt_w * investable
+        tgt_value   = opt_w * pv
         px_series = prices_ser.reindex(universe).replace([np.inf, -np.inf], np.nan).dropna()
         tgt_shares  = (tgt_value / px_series).round(0)  # whole shares
 

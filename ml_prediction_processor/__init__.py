@@ -342,7 +342,7 @@ def _validate_environment(logger=None) -> Dict[str, Any]:
             'validator': lambda x: x.isdigit() and 1 <= int(x) <= 200
         },
         'RISK_AVERSION': {
-            'default': '0.5',
+            'default': '3.0',
             'description': 'Risk aversion parameter for portfolio optimization',
             'validator': lambda x: _is_valid_float(x) and 0.0 <= float(x) <= 2.0
         },
