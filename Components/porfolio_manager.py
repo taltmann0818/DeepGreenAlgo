@@ -310,6 +310,12 @@ class PortfolioManagerAgent:
 
         # 6) Quadratic programme ----------------------------------------------
         net_target = 1.0 - self.reserve_fraction
+        universe_idx = pd.Series(mu_bl).index
+        if w_prev is None or (isinstance(w_prev, pd.Series) and w_prev.empty):
+            w_prev = pd.Series(0.0, index=universe_idx, name="w_prev")
+        else:
+            w_prev = pd.Series(w_prev).reindex(universe_idx).fillna(0.0)
+
         opt_w       = self.solve_qp(mu_bl, Sigma, w_prev, pd.Series(beta), net_exp_tgt=net_target)
         if opt_w is None:
             self.logger.error("QP failed - rebalance skipped.")
