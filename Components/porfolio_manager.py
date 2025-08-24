@@ -3,7 +3,7 @@ import os
 import numpy as np
 import pandas as pd
 import cvxpy as cp
-import robin_stocks.robinhood as RhClient
+import robin_stocks.robinhood as client
 
 def market_cap_weights(
         prices: pd.Series,  # close price per ticker (same date)
@@ -48,9 +48,11 @@ class PortfolioManagerAgent:
     ):
         # Robinhood client
         if rh_username and rh_password:
-            self.client = RhClient.login(username=rh_username, password=rh_password, store_session=True)
+            login = client.login(username=rh_username, password=rh_password, store_session=True)
+            self.client = client
         elif 'RH_USERNAME' in os.environ and 'RH_PASSWORD' in os.environ:
-            self.client = RhClient.login(username=os.environ['RH_USERNAME'], password=os.environ['RH_PASSWORD'], store_session=True)
+            login = client.login(username=os.environ['RH_USERNAME'], password=os.environ['RH_PASSWORD'], store_session=True)
+            self.client = client
         else:
             self.client = None
 
