@@ -315,8 +315,8 @@ def _validate_environment(logger=None) -> Dict[str, Any]:
         'BLOB_KEY': 'Azure Storage account key for authentication',
         'DEEPGREEN_SQL_ODBC': 'SQL database connection string for trade logging',
         'POLYGON_API_KEY': 'Polygon.io API key for market data access',
-        'ALPACA_API_KEY': 'Alpaca API key for trade execution',
-        'ALPACA_API_SECRET': 'Alpaca API secret for trade execution'
+        'RH_USERNAME': 'Robinhood account username for robin-stocks API trade execution',
+        'RH_PASSWORD': 'Robinhood account password for robin-stocks API trade execution'
     }
     
     # Define optional environment variables with defaults and descriptions
@@ -330,11 +330,6 @@ def _validate_environment(logger=None) -> Dict[str, Any]:
             'default': '10',
             'description': 'Maximum execution time in minutes',
             'validator': lambda x: x.isdigit() and 1 <= int(x) <= 60
-        },
-        'ALPACA_PAPER_TRADING': {
-            'default': 'true',
-            'description': 'Whether to use Alpaca paper trading (true/false)',
-            'validator': lambda x: x.lower() in ['true', 'false']
         },
         'MAX_POSITIONS': {
             'default': '50',
@@ -461,11 +456,10 @@ def _validate_environment(logger=None) -> Dict[str, Any]:
         'blob_key': validation_results['required_vars']['BLOB_KEY'],
         'sql_connection': validation_results['required_vars']['DEEPGREEN_SQL_ODBC'],
         'polygon_api_key': validation_results['required_vars']['POLYGON_API_KEY'],
-        'alpaca_api_key': validation_results['required_vars']['ALPACA_API_KEY'],
-        'alpaca_api_secret': validation_results['required_vars']['ALPACA_API_SECRET'],
+        'rh_username': validation_results['required_vars']['RH_USERNAME'],
+        'rh_password': validation_results['required_vars']['RH_PASSWORD'],
         'blob_container': validation_results['optional_vars']['BLOB_CONTAINER'],
         'function_timeout_minutes': int(validation_results['optional_vars']['FUNCTION_TIMEOUT_MINUTES']),
-        'alpaca_paper_trading': validation_results['optional_vars']['ALPACA_PAPER_TRADING'].lower() == 'true',
         'max_positions': int(validation_results['optional_vars']['MAX_POSITIONS']),
         'risk_aversion': float(validation_results['optional_vars']['RISK_AVERSION']),
         'data_days': int(validation_results['optional_vars']['DATA_DAYS']),
@@ -872,9 +866,8 @@ def _execute_full_pipeline(
         blob_manager = BlobStorageManager(blob_name=config['blob_name'], blob_key=config['blob_key'])
         prediction_processor = PredictionProcessor(
             polygon_api_key=config['polygon_api_key'],
-            alpaca_api_key=config['alpaca_api_key'],
-            alpaca_api_secret=config['alpaca_api_secret'],
-            paper_trading=config['alpaca_paper_trading'],
+            rh_username=config['rh_username'],
+            rh_password=config['rh_password'],
             risk_aversion=config['risk_aversion'],
             max_positions=config['max_positions'],
             days=config['data_days'],
