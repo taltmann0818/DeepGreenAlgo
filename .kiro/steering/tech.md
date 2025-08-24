@@ -9,7 +9,7 @@
 
 ### Financial Data & Trading
 - **polygon-api-client**: Market data from Polygon.io
-- **alpaca-py**: Trading execution via Alpaca API
+- **robin-stocks**: Trading execution via Robinhood API
 - **yfinance**: Supplementary market data
 
 ### Data Processing & Analysis
@@ -100,8 +100,8 @@ func azure functionapp publish DeepGreenAlgo --python
 
 #### Core Trading APIs
 - `POLYGON_API_KEY`: Polygon.io API access for market data
-- `ALPACA_API_KEY`: Alpaca trading API key
-- `ALPACA_API_SECRET`: Alpaca trading API secret
+- `RH_USERNAME`: Robinhood account username for robin-stocks trading API
+- `RH_PASSWORD`: Robinhood account password for robin-stocks trading API
 
 #### Azure Storage & Database
 - `BLOB_NAME`: Azure Storage account name for ML predictions
@@ -112,7 +112,6 @@ func azure functionapp publish DeepGreenAlgo --python
 #### Optional Configuration
 - `BLOB_CONTAINER`: Container name for ML outputs (default: `ml-outputs`)
 - `FUNCTION_TIMEOUT_MINUTES`: Maximum execution time (default: `10`)
-- `ALPACA_PAPER_TRADING`: Use paper trading (default: `true`)
 - `MAX_POSITIONS`: Maximum positions to hold (default: `50`)
 - `RISK_AVERSION`: Portfolio optimization risk parameter (default: `0.5`)
 - `LOG_LEVEL`: Logging level (default: `INFO`)

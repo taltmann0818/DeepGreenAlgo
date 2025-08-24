@@ -78,7 +78,7 @@ Specialized data fetching and processing modules:
 3. **Alpha Processing**: Predictions processed through existing alpha pipeline
 4. **Signal Generation**: `alpha_pipeline.py` creates risk-adjusted alpha signals
 5. **Portfolio Construction**: `porfolio_manager.py` optimizes positions using Black-Litterman posterior estimation and constrained quadratic programming
-6. **Trade Execution**: Trades executed via Alpaca API
+6. **Trade Execution**: Trades executed via robin-stocks API
 7. **Audit Logging**: Comprehensive logging to Azure SQL Database
 8. **Cleanup**: Temporary files removed from blob storage
 

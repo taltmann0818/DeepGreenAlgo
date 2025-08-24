@@ -42,9 +42,9 @@ ENABLE_STREAMING = os.environ.get("ENABLE_STREAMING", "true").lower() == "true"
 MEMORY_THRESHOLD_MB = int(os.environ.get("MEMORY_THRESHOLD_MB", 500))
 CHUNK_SIZE = int(os.environ.get("CHUNK_SIZE", 1000))
 
-# Alpaca API
-ALPACA_API_KEY  = os.environ.get('ALPACA_API_KEY')
-ALPACA_API_SECRET = os.environ.get('ALPACA_API_SECRET')
+# robin-stocks API credentials
+RH_USERNAME  = os.environ.get('RH_USERNAME')
+RH_PASSWORD = os.environ.get('RH_PASSWORD')
 
 def _parse_constants(cfg: dict) -> dict:
     """Translate YAML → dict expected by Tempus/TFT pipeline."""
@@ -85,26 +85,33 @@ def _get_latest_model(ml_client, model_name: str):
     latest = max(models, key=lambda m: _version_key(m.version))
     return ml_client.models.get(name=model_name, version=latest.version)
 
-def _get_current_positions():
-    portfolio_manager = PortfolioManagerAgent(
-        alpaca_api_key=ALPACA_API_KEY,
-        alpaca_api_secret=ALPACA_API_SECRET
-    )
-    if portfolio_manager is not None:
-        current_positions = portfolio_manager.get_current_positions()
+def _get_current_positions(manager):
+    if manager is not None:
+        current_positions = manager.get_current_positions()
         current_position_tickers = list(current_positions.keys())
         return current_position_tickers
     else:
-        logging.warning("Unable to pull current positions from Alpaca")
+        logging.warning("Unable to pull current positions from Robinhood.")
         return None
-
 
 def main(mytimer: func.TimerRequest) -> None:          # Azure Functions entry‑point
     t_start = datetime.now(ZoneInfo("America/New_York"))
     logging.info("Daily batch kick-off @ %s", t_start.isoformat())
 
     try:
-        # 1️⃣ Connect to Azure ML & download model artifacts -------------
+        # Start Robinhood client for pulling account data
+        rh_client = PortfolioManagerAgent(
+            rh_username=RH_USERNAME,
+            rh_password=RH_PASSWORD
+        )
+
+        # Check to see if the market is open
+        #today = datetime.now().strftime("%Y-%m-%d")
+        #if not rh_client.client.market.get_market_hours('XNYS',today)['is_open']:
+        #    logging.info("Market is closed. No trades will be made today.")
+        #    return
+
+        # Connect to AzureML & download model artifacts -------------
         cred = ManagedIdentityCredential()
         ml_client = MLClient(
             cred,
@@ -137,10 +144,9 @@ def main(mytimer: func.TimerRequest) -> None:          # Azure Functions entry�
         constants = _parse_constants(cfg_yaml)
         logging.info(f"Config file loaded and parsed at {cfg_path}")
 
-        # 2️⃣ Build today’s feature frame -------------------------------
-        current_position_tickers = _get_current_positions()
-        
-        # Create DataModule with optimization parameters
+        # Build today’s feature frame -------------------------------
+        current_position_tickers = _get_current_positions(rh_client)
+
         dm = DataModule(
             config=constants, 
             days=DAYS, 
@@ -164,7 +170,7 @@ def main(mytimer: func.TimerRequest) -> None:          # Azure Functions entry�
         local_parquet = model_tmp / file_name
         batch_df.to_parquet(local_parquet, index=False)
 
-        # 3️⃣ Upload to blob storage ------------------------------------
+        # Upload to blob storage for consumption by batch endpoint ------------------------------------
         blob_service = BlobServiceClient(account_url=f"https://{BLOB_NAME}.blob.core.windows.net", credential=BLOB_KEY)
         container = blob_service.get_container_client(BLOB_CONTAINER)
         folder_name = f"batch_{t_start.date()}"
@@ -179,8 +185,8 @@ def main(mytimer: func.TimerRequest) -> None:          # Azure Functions entry�
             )
         logging.info("Parquet uploaded to blob: %s", blob_path)
 
-        # 4️⃣ Kick off the batch endpoint -------------------------------
-        job_info = ml_client.batch_endpoints.invoke(
+        # Kick off the batch endpoint -------------------------------
+        ml_client.batch_endpoints.invoke(
             endpoint_name=BATCH_ENDPOINT,
             job_name=f"batch_{t_start.date()}",
             inputs={

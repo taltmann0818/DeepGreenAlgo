@@ -3,9 +3,7 @@ import os
 import numpy as np
 import pandas as pd
 import cvxpy as cp
-from alpaca.trading.client import TradingClient
-from alpaca.trading.requests import MarketOrderRequest
-from alpaca.trading.enums import OrderSide, TimeInForce
+import robin_stocks.robinhood as RhClient
 
 def market_cap_weights(
         prices: pd.Series,  # close price per ticker (same date)
@@ -33,9 +31,8 @@ class PortfolioManagerAgent:
     """
     def __init__(
         self,
-        alpaca_api_key: str = None,
-        alpaca_api_secret: str = None,
-        paper: bool = True,
+        rh_username: str = None,
+        rh_password: str = None,
 
         risk_aversion: float = 3.0,
         view_confidence: float = 0.7,
@@ -49,23 +46,19 @@ class PortfolioManagerAgent:
         max_long_positions: int = 30,
         logger = None,
     ):
-        # Alpaca client
-        if alpaca_api_key and alpaca_api_secret:
-            self.client = TradingClient(alpaca_api_key, alpaca_api_secret, paper=paper)
-        elif 'ALPACA_API_KEY' in os.environ and 'ALPACA_API_SECRET' in os.environ:
-            self.client = TradingClient(
-                os.environ['ALPACA_API_KEY'],
-                os.environ['ALPACA_API_SECRET'],
-                paper=paper
-            )
+        # Robinhood client
+        if rh_username and rh_password:
+            self.client = RhClient.login(username=rh_username, password=rh_password, store_session=True)
+        elif 'RH_USERNAME' in os.environ and 'RH_PASSWORD' in os.environ:
+            self.client = RhClient.login(username=os.environ['RH_USERNAME'], password=os.environ['RH_PASSWORD'], store_session=True)
         else:
             self.client = None
 
-        # Account capital
+        # RH Account cash on hand
         self.capital = 0.0
         if self.client:
-            acct = self.client.get_account()
-            self.capital = float(acct.buying_power)
+            acct = self.client.load_account_profile()
+            self.capital = float(acct['cash'])
 
         # QP Optimization parameters
         self.risk_aversion = risk_aversion  # λ in objective function
@@ -88,15 +81,16 @@ class PortfolioManagerAgent:
         if not self.client:
             return positions
         try:
-            for p in self.client.get_all_positions():
-                positions[p.symbol] = float(p.qty)
+            for p in self.client.get_open_stock_positions():
+                positions[p['symbol']] = float(p['quantity'])
         except Exception as e:
             self.logger.error(f"Error fetching positions: {e}")
         return positions
 
     def get_account_info(self) -> dict:
-        a = self.client.get_account()
-        return {'cash': float(a.buying_power), 'portfolio_value': float(a.portfolio_value)}
+        a = self.client.load_account_profile()
+        p = self.client.load_portfolio_profile()
+        return {'cash': float(a['cash']), 'portfolio_value': float(p['equity'])}
 
     def execute_trades(self, trade_sizes: dict, price_map: dict) -> dict:
         results = {}
@@ -117,8 +111,7 @@ class PortfolioManagerAgent:
                 results[sym] = {'status': 'skipped-minimum', 'message': f'${val:.2f} < $1 min'}
                 continue
             try:
-                req = MarketOrderRequest(symbol=sym, qty=qty, side=OrderSide.SELL, time_in_force=TimeInForce.DAY)
-                order = self.client.submit_order(req)
+                order = self.client.order_sell_market(symbol=sym, qty=qty, timeInForce='gfd')
                 results[sym] = {'side':'sell','qty':qty,'price':price,'value':val,'order_id':order.id,'order_type':order.type}
             except Exception as e:
                 results[sym] = {'status':'order failed', 'message':e}
@@ -135,8 +128,7 @@ class PortfolioManagerAgent:
                 results[sym] = {'status': 'skipped-minimum', 'message': f'${val:.2f} < $1 min'}
                 continue
             try:
-                req = MarketOrderRequest(symbol=sym, qty=qty, side=OrderSide.BUY, time_in_force=TimeInForce.DAY)
-                order = self.client.submit_order(req)
+                order = self.client.order_buy_market(symbol=sym, qty=qty, timeInForce='gfd')
                 results[sym] = {'side':'buy','qty':qty,'price':price,'value':val,'order_id':order.id,'order_type':order.type}
             except Exception as e:
                 results[sym] = {'status':'order failed', 'message':e}

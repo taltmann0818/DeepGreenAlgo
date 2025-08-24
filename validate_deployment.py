@@ -157,7 +157,7 @@ def validate_python_imports():
         "pandas",
         "numpy",
         "sqlalchemy",
-        "alpaca",
+        "robin_stocks.robinhood",
         "polygon",
     ]
     
@@ -193,8 +193,8 @@ def validate_environment_documentation():
     required_vars = [
         "AZURE_STORAGE_CONNECTION_STRING",
         "DEEPGREEN_SQL_ODBC",
-        "ALPACA_API_KEY",
-        "ALPACA_API_SECRET",
+        "RH_USERNAME",
+        "RH_PASSWORD",
         "POLYGON_API_KEY",
     ]
     

@@ -41,9 +41,8 @@ class PredictionProcessor:
     def __init__(
         self,
         polygon_api_key: str = None,
-        alpaca_api_key: str = None,
-        alpaca_api_secret: str = None,
-        paper_trading: bool = True,
+        rh_username: str = None,
+        rh_password: str = None,
         risk_aversion: float = 0.8,
         max_positions: int = 50,
         days: int = 252,
@@ -55,18 +54,16 @@ class PredictionProcessor:
         
         Args:
             polygon_api_key: Polygon.io API key for market data
-            alpaca_api_key: Alpaca API key for trading
-            alpaca_api_secret: Alpaca API secret for trading
-            paper_trading: Whether to use paper trading (default: True)
+            rh_username: Robinhood account username for auth with robin-stocks API
+            rh_password: Robinhood account password for auth with robin-stocks API
             risk_aversion: Risk aversion parameter for portfolio optimization
             max_positions: Maximum number of long positions to hold
             correlation_id: Correlation ID for request tracing
             run_id: ML run ID for business context
         """
         self.polygon_api_key = polygon_api_key or os.environ.get('POLYGON_API_KEY')
-        self.alpaca_api_key = alpaca_api_key or os.environ.get('ALPACA_API_KEY')
-        self.alpaca_api_secret = alpaca_api_secret or os.environ.get('ALPACA_API_SECRET')
-        self.paper_trading = paper_trading
+        self.rh_username = rh_username or os.environ.get('RH_USERNAME')
+        self.rh_password = rh_password or os.environ.get('RH_PASSWORD')
         self.risk_aversion = risk_aversion
         self.max_positions = max_positions
         self.days = days
@@ -99,9 +96,8 @@ class PredictionProcessor:
             
         if not self.portfolio_manager:
             self.portfolio_manager = PortfolioManagerAgent(
-                alpaca_api_key=self.alpaca_api_key,
-                alpaca_api_secret=self.alpaca_api_secret,
-                paper=self.paper_trading,
+                rh_username=self.rh_username,
+                rh_password=self.rh_password,
                 logger=self.logger
             )
             

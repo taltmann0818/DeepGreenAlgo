@@ -21,17 +21,13 @@
   - Required for logging trade execution data and audit records
 
 ### Trading API Configuration
-- **ALPACA_API_KEY**: Alpaca trading API key
-  - Required for executing trades through Alpaca API
-  - Should be paper trading key for development/testing
+- **RH_USERNAME**: robin-stocks Robinhood Username
+  - Required for authenticating with robin-stocks API for Robinhood accounts
+  - Must correspond to the password below
 
-- **ALPACA_API_SECRET**: Alpaca trading API secret
-  - Required for authenticating with Alpaca API
-  - Must correspond to the API key above
-
-- **ALPACA_BASE_URL**: Alpaca API base URL
-  - Default: `https://paper-api.alpaca.markets` (paper trading)
-  - Production: `https://api.alpaca.markets`
+- **RH_PASSWORD**: robin-stocks Robinhood Password
+  - Required for authenticating with robin-stocks API for Robinhood accounts
+  - Must correspond to the username above
 
 ### Market Data Configuration
 - **POLYGON_API_KEY**: Polygon.io API key for market data
@@ -101,9 +97,8 @@ For local development, create a `local.settings.json` file in the function app r
     "BLOB_KEY": "your-storage-account-key",
     "BLOB_CONTAINER": "ml-outputs",
     "DEEPGREEN_SQL_ODBC": "your-sql-connection-string",
-    "ALPACA_API_KEY": "your-alpaca-api-key",
-    "ALPACA_API_SECRET": "your-alpaca-api-secret",
-    "ALPACA_BASE_URL": "https://paper-api.alpaca.markets",
+    "RH_USERNAME": "your-robinhood-username",
+    "RH_PASSWORD": "your-robinhood-password",
     "POLYGON_API_KEY": "your-polygon-api-key",
     "FUNCTION_TIMEOUT_MINUTES": "10",
     "LOG_LEVEL": "DEBUG"

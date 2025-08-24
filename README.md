@@ -1,6 +1,6 @@
 # DeepGreenAlgo
 
-An Azure Function app that runs daily trading operations using financial data analysis, machine learning predictions, and automated trading via Alpaca API.
+An Azure Function app that runs daily trading operations using financial data analysis, machine learning predictions, and automated trading via robin-stocks API.
 
 ## Overview
 
@@ -14,8 +14,8 @@ Performs the following operations every day at 9:00 AM UTC (5:00 AM EST):
 3. Pulls stock price data for these tickers
 4. Generates predictions using a pre-trained machine learning model
 5. Generates trading signals based on the predictions
-6. Calculates position sizes using account data from Alpaca Paper trading API
-7. Executes trades via Alpaca Paper trading API
+6. Calculates position sizes using account data from robin-stocks trading API
+7. Executes trades via robin-stocks trading API
 
 ### ML Prediction Trading Function (EventGrid-triggered)
 A fully implemented event-driven trading system that responds to Azure ML Batch endpoint completion events and executes the complete ML-to-trade pipeline. This function returns None as per EventGrid function requirements and uses exception handling for retry control:
@@ -84,7 +84,7 @@ This function provides a production-ready, event-driven trading system with ente
 - Python 3.11.0
 - Azure Functions Core Tools
 - Polygon API key
-- Alpaca Paper trading API key and secret
+- robin-stocks trading API username and password
 
 ### Local Development
 
@@ -119,8 +119,8 @@ This function provides a production-ready, event-driven trading system with ente
        "AzureWebJobsDisableHomepage": "true",
        "FUNCTIONS_WORKER_RUNTIME": "python",
        "POLYGON_API_KEY": "your_polygon_api_key",
-       "ALPACA_API_KEY": "your_alpaca_api_key",
-       "ALPACA_API_SECRET": "your_alpaca_api_secret"
+       "RH_USERNAME": "your_robinhood_username",
+       "RH_PASSWORD": "your_robinhood_password"
      }
    }
    ```
@@ -149,8 +149,8 @@ This function provides a production-ready, event-driven trading system with ente
 1. Create an Azure Function App in the Azure portal
 2. Configure the following application settings in the Azure portal:
    - POLYGON_API_KEY
-   - ALPACA_API_KEY
-   - ALPACA_API_SECRET
+   - RH_USERNAME
+   - RH_PASSWORD
    - DEEPGREEN_SQL_ODBC (for ML Prediction Trading Function)
 3. **Pre-deployment Testing** (recommended):
    ```bash
@@ -203,8 +203,8 @@ The project includes a Dockerfile for easy containerization and deployment:
    ```
    docker run -p 8080:80 \
      -e POLYGON_API_KEY="your_polygon_api_key" \
-     -e ALPACA_API_KEY="your_alpaca_api_key" \
-     -e ALPACA_API_SECRET="your_alpaca_api_secret" \
+     -e RH_USERNAME="your_robinhood_username" \
+     -e RH_PASSWORD="your_robinhood_password" \
      -e AzureWebJobsStorage="your_storage_connection_string" \
      deepgreenalgo
    ```
@@ -230,8 +230,8 @@ The project includes a Dockerfile for easy containerization and deployment:
      --ports 80 \
      --environment-variables \
        POLYGON_API_KEY="your_polygon_api_key" \
-       ALPACA_API_KEY="your_alpaca_api_key" \
-       ALPACA_API_SECRET="your_alpaca_api_secret" \
+       RH_USERNAME="your_robinhood_username" \
+       RH_PASSWORD="your_robinhood_password" \
        AzureWebJobsStorage="your_storage_connection_string"
    ```
 
@@ -310,7 +310,7 @@ graph TB
     %% External Services
     subgraph "External APIs"
         POLY[Polygon.io API<br/>Market Data]
-        ALPACA[Alpaca API<br/>Trading Execution]
+        ROBINHOOD[robin-stocks API<br/>Trading Execution]
         AZURE_ML[Azure ML<br/>Batch Endpoints]
     end
 
@@ -386,7 +386,7 @@ graph TB
     ALPHA --> PORTFOLIO
     REGIME --> PORTFOLIO
     HMM_MODEL --> REGIME
-    PORTFOLIO --> ALPACA
+    PORTFOLIO --> ROBINHOOD
     
     %% ML Prediction Flow
     AZURE_ML --> EVENTGRID
@@ -414,7 +414,7 @@ graph TB
     classDef ml fill:#fff8e1,stroke:#f57f17,stroke-width:2px
     classDef pipeline fill:#fce4ec,stroke:#880e4f,stroke-width:2px
     
-    class POLY,ALPACA,AZURE_ML external
+    class POLY,ROBINHOOD,AZURE_ML external
     class TIMER,EVENTGRID,BLOB,SQL,FUNC_APP azure
     class DAILY_FUNC,ML_FUNC function
     class TICKER,ALPHA,PORTFOLIO,REGIME,DATA_FETCH,TECH_IND,SECTOR,NEWS,EARNINGS,FUNDAMENTALS component
@@ -504,7 +504,7 @@ The ML Prediction Trading Function includes enterprise-grade monitoring and obse
 **External Service Health**:
 - Azure Blob Storage connectivity
 - SQL Database connection status
-- Alpaca API response times
+- Robinhood API response times
 - Polygon API rate limit monitoring
 
 **Error Tracking**:
@@ -529,8 +529,8 @@ The following environment variables are required for both functions:
 
 - **AzureWebJobsStorage**: Azure Storage connection string (used for function storage and blob operations)
 - **POLYGON_API_KEY**: API key for Polygon.io
-- **ALPACA_API_KEY**: API key for Alpaca Paper trading
-- **ALPACA_API_SECRET**: API secret for Alpaca Paper trading
+- **RH_USERNAME**: Robinhood account username for auth with robin-stocks API
+- **RH_PASSWORD**: Robinhood account password for auth with robin-stocks API
 
 #### Additional Variables for ML Prediction Trading Function
 
@@ -544,7 +544,6 @@ The following variables have default values but can be customized:
 
 - **BLOB_CONTAINER**: Container name for ML outputs (default: "ml-outputs")
 - **FUNCTION_TIMEOUT_MINUTES**: Maximum execution time in minutes (default: "10")
-- **ALPACA_PAPER_TRADING**: Whether to use Alpaca paper trading (default: "true")
 - **MAX_POSITIONS**: Maximum number of positions to hold (default: "50")
 - **RISK_AVERSION**: Risk aversion parameter for portfolio optimization (default: "0.5")
 - **LOG_LEVEL**: Logging level - DEBUG, INFO, WARNING, ERROR (default: "INFO")

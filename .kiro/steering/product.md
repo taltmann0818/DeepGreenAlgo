@@ -18,7 +18,7 @@ Automatically triggered when ML batch jobs complete:
 1. **Prediction Processing**: Downloads and validates ML predictions from blob storage
 2. **Alpha Generation**: Processes predictions through sophisticated alpha pipeline with factor neutralization
 3. **Portfolio Optimization**: Uses Black-Litterman model with constrained mean-variance optimization for risk-adjusted position sizing
-4. **Trade Execution**: Executes trades via Alpaca API with comprehensive error handling and fallbacks
+4. **Trade Execution**: Executes trades via robin-stocks API with comprehensive error handling and fallbacks
 5. **Audit Logging**: Logs complete trade execution data to Azure SQL Database
 6. **Cleanup**: Removes temporary files to optimize storage costs
 
@@ -43,7 +43,7 @@ Automatically triggered when ML batch jobs complete:
 ## APIs & Data Sources
 
 - **Polygon.io**: Primary source for OHLCV data, news, and fundamentals
-- **Alpaca**: Paper and live trading execution with account management
+- **robin-stocks**: Live trading execution with account management
 - **Azure Blob Storage**: ML prediction file storage and temporary data management
 - **Azure SQL Database**: Comprehensive trade execution and audit logging
 - **Azure ML**: Batch endpoint execution for TFT model predictions
