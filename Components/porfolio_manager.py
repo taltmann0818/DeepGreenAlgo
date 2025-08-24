@@ -243,8 +243,31 @@ class PortfolioManagerAgent:
             prob.solve(solver=cp.OSQP, eps_abs=1e-8, eps_rel=1e-8, max_iter=100000, warm_start=True)
         except cp.SolverError:
             prob.solve(solver=cp.SCS, verbose=False, max_iters=25000)
-            self.logger.warning("Warning: falling back to SCS solver")
-        return pd.Series(np.asarray(w.value).flatten(), index=idx, name="w_opt")
+            if hasattr(self, 'logger'):
+                self.logger.warning("Warning: falling back to SCS solver")
+
+        # Check if optimization was successful
+        if prob.status not in ['optimal', 'optimal_inaccurate']:
+            if hasattr(self, 'logger'):
+                self.logger.error(f"Optimization failed with status: {prob.status}")
+            return None
+
+        # Validate the solution
+        if w.value is None:
+            if hasattr(self, 'logger'):
+                self.logger.error("Optimization returned None value")
+            return None
+
+        # Get the solution and ensure it's the right shape
+        solution = np.asarray(w.value).flatten()
+
+        # Verify the solution has the correct length
+        if len(solution) != len(idx):
+            if hasattr(self, 'logger'):
+                self.logger.error(f"Solution length mismatch: got {len(solution)}, expected {len(idx)}")
+            return None
+
+        return pd.Series(solution, index=idx, name="w_opt")
 
     def rebalance(
         self,
@@ -281,6 +304,7 @@ class PortfolioManagerAgent:
         # 1) Universe = top‑K positive alpha ∪ current holdings ---------------
         current_pos = pd.Series(self.get_current_positions(), dtype=float)
         held        = current_pos[current_pos > 0].index
+        self.logger.info(f"Number of Current positions: {len(current_pos)}")
 
         top_alpha   = alpha_vec[alpha_vec > 0].nlargest(max_long_positions).index
         universe    = pd.Index(top_alpha).union(held)
