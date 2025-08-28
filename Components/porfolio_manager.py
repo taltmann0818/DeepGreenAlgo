@@ -114,7 +114,7 @@ class PortfolioManagerAgent:
                 continue
             try:
                 order = self.client.order_sell_market(symbol=sym, quantity=qty, timeInForce='gfd')
-                results[sym] = {'side':'sell','qty':qty,'price':price,'value':val,'order_id':order.id,'order_type':order.type}
+                results[sym] = {'side':'sell','qty':qty,'price':price,'value':val,'order_id':order['id'],'order_type':order['type']}
             except Exception as e:
                 results[sym] = {'status':'order failed', 'message':e}
         # Then buys
@@ -131,7 +131,7 @@ class PortfolioManagerAgent:
                 continue
             try:
                 order = self.client.order_buy_market(symbol=sym, quantity=qty, timeInForce='gfd')
-                results[sym] = {'side':'buy','qty':qty,'price':price,'value':val,'order_id':order.id,'order_type':order.type}
+                results[sym] = {'side':'buy','qty':qty,'price':price,'value':val,'order_id':order['id'],'order_type':order['type']}
             except Exception as e:
                 results[sym] = {'status':'order failed', 'message':e}
 

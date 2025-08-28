@@ -123,6 +123,7 @@ class Tempusv3Inference:
             self,
             data: pd.DataFrame,
             quantiles: tuple[float, ...] = (0.02, 0.10, 0.25, 0.50, 0.75, 0.90, 0.98),
+            t: int = 3,
     ) -> pd.DataFrame:
         """
         Run ONNX-exported TFT on a `TimeSeriesDataSet` and return **quantile**
@@ -252,15 +253,16 @@ class Tempusv3Inference:
 
         print(f"[predict] Building final result DataFrame...")
         result = pd.DataFrame(index=pivot.index)
-        result["Predicted"] = pivot[np.median(quantiles)]  # median
-        result["q_low"] = pivot[np.min(quantiles)]  # 2 % quantile
-        result["q_high"] = pivot[np.max(quantiles)]  # 98 % quantile
-        result["sigma_daily"] = (result["q_high"] - result["q_low"]) / (2 * norm.ppf(0.98)) / np.sqrt(3)
+        result["Predicted"] = pivot[np.median(quantiles)]
+        result['pred_return'] = (result['Predicted'] - result['Close']) / result['Close']  # Updating to use implied returns instead of median quantile raw prediction
+        result["q_low"] = pivot[np.min(quantiles)]
+        result["q_low"] = (result['q_low'] - result['Close']) / result['Close']
+        result["q_high"] = pivot[np.max(quantiles)]
+        result["q_low"] = (result['q_high'] - result['Close']) / result['Close']
+        z = norm.ppf(0.98)
+        result["sigma_daily"] = ((result["q_high"] - result["q_low"]) / (2 * z)) / np.sqrt(t)
         result = result.reset_index().merge(predictions[['Ticker', 'date', 'Close']], on=["Ticker", "date"],
                                             how="left").drop_duplicates()
-        result['pred_return'] = (result['Predicted'] - result['Close']) / result[
-            'Close']  # Updating to use implied returns instead of median quantile raw prediction
-
         print(f"[predict] Final result shape: {result.shape}")
 
         return result
