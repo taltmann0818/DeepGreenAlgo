@@ -17,8 +17,7 @@ The pipeline performs:
 3. Sector classification and dummy variable creation
 4. Market cap and SMB exposure calculation
 5. Alpha vector generation with factor neutralization
-6. Risk scaling and confidence weighting
-7. Output formatting for portfolio optimization
+6. Output formatting for portfolio optimization
 """
 
 from __future__ import annotations
@@ -43,8 +42,9 @@ class AlphaVectorPipeline:
             self,
             volume_threshold: float = 1_000_000.0,
             factor_cols: List[str] | None = None,
-            sigma_col: str = "sigma_daily",
+            sigma_col: str = "sigma_pred_h",
             polygon_api_key: str = None,
+            horizon: int = 3,
     ):
         """Parameters
         ----------
@@ -72,6 +72,8 @@ class AlphaVectorPipeline:
             self.polygon_client = RESTClient(polygon_api_key, num_pools=50)
         else:
             self.polygon_client = None
+
+        self.h = horizon
 
         logging.basicConfig(level=logging.INFO)
 
@@ -134,15 +136,88 @@ class AlphaVectorPipeline:
         """Compute z-score normalization"""
         return (series - series.mean()) / series.std(ddof=0)
 
-    def alpha_signals(self, pred_df: pd.DataFrame) -> Tuple[Dict[pd.Timestamp, Dict[str, float]], pd.DataFrame]:
-        """Execute the full pipeline.
+    def _wls_residuals(self,
+                       X: pd.DataFrame,
+                       y: pd.Series,
+                       w: pd.Series = None) -> pd.Series:
+        """
+        Return residuals of y ~ X under (optional) weights w (WLS).
+        X: n x k, y: n. All index-aligned.
+        w: scalar, Series, or None. If None -> OLS.
+        """
+        # Align & cast
+        X = X.loc[y.index]
+        if isinstance(w, pd.Series):
+            w = w.reindex(y.index).fillna(0.0)
+            W = np.sqrt(w.values)[:, None]
+            Xw = X.values * W
+            yw = y.values * W[:, 0]
+        elif isinstance(w, (int, float)):
+            Xw = X.values * np.sqrt(float(w))
+            yw = y.values * np.sqrt(float(w))
+        else:
+            Xw = X.values
+            yw = y.values
 
+        # β̂ = (X'X)^(-1) X'y   (with weights if provided)
+        XtX = Xw.T @ Xw
+        Xty = Xw.T @ yw
+        beta_hat = np.linalg.pinv(XtX) @ Xty
+        y_hat = pd.Series(X.values @ beta_hat, index=y.index)
+        return y - y_hat
+
+    def sigma_idio_daily_from_factors(
+            self,
+            returns: pd.DataFrame,  # index: dates, cols: tickers (daily active or raw returns)
+            exposures_by_date: dict,  # date -> DataFrame X_t (index: tickers, cols: factors; no intercept)
+            halflife: int = 10,  # EWMA half-life in trading days
+            ridge: float = 1e-3,  # small ridge for X'X stability
+            min_periods: int = 5,  # min obs for EWMA
+            noise_floor: float = 1e-4  # daily var floor (~1% annualized vol ≈ 0.63% daily; tune!)
+    ) -> pd.Series:
+        """
+        Computes per-ticker daily idiosyncratic vol at the most recent date.
+        Steps per day t: r_t = X_t γ_t + e_t  (cross-sectional OLS with ridge)
+                         store residuals e_t; then EWMA over time of e_t^2 → var_idio
+        Returns sigma_idio_daily at the last available date (sqrt of EWMA var).
+        """
+
+        for t in returns.index:
+            r_t = returns.loc[t].dropna()
+            if t not in exposures_by_date:
+                continue
+            X_t = exposures_by_date[t].reindex(r_t.index).fillna(0.0)
+            if X_t.shape[0] < X_t.shape[1] + 1:  # not enough names to fit
+                continue
+
+            # γ_t = (X'X + λI)^{-1} X'r  (ridge-regularized cross-sectional regression)
+            X = X_t.values
+            y = r_t.values
+            XtX = X.T @ X
+            k = XtX.shape[0]
+            beta = np.linalg.pinv(XtX + ridge * np.eye(k)) @ (X.T @ y)
+            y_hat = X @ beta
+            e_t = pd.Series(y - y_hat, index=r_t.index)
+
+            returns.loc[t, e_t.index] = e_t
+
+        # EWMA of residual^2 per name → daily idiosyncratic variance
+        var_idio = returns.pow(2).ewm(halflife=halflife, min_periods=min_periods).mean()
+        sigma_idio_daily = np.sqrt(var_idio.iloc[-1]).rename("sigma_idio_daily")
+        return sigma_idio_daily
+
+    def alpha_signals(self, pred_df: pd.DataFrame) -> Tuple[Dict[pd.Timestamp, Dict[str, float]], pd.DataFrame]:
+        """Execute the full pipeline. Steps:
+              1) price → return (log)
+              2) TFT quantile band → σ_pred(h)
+              3) IR units s = r_hat(h)/σ_pred(h), with optional shrink & winsorize & squash
+              4) De-risk: regress out beta + factors → s_pure
+              5) Convert IR to expected return using risk-model idio vol:
+                 alpha_daily = s_pure/√h * σ_idio_daily
         Parameters
         ----------
         pred_df
             TFT forecast DataFrame (see *Assumptions* above).
-        exposure_df
-            Factor / sector exposure DataFrame.
 
         Returns
         -------
@@ -160,17 +235,9 @@ class AlphaVectorPipeline:
         df = pred_df.copy()
         df["date"] = pd.to_datetime(df["date"])
 
-        # ---------------- 1. Raw expected return -------------------------
-        df["mu"] = df["pred_return"].astype(float)
-
-        # ---------------- 2. Tradability haircut ------------------------
-        #df["haircut"] = np.minimum(1.0, df[self.adv_col] / self.volume_threshold)
-        #df["mu_adj"] = df["mu"] * df["haircut"]
-
         # ---------------- 3. Risk‑scale to IR units ----------------------
-        # Avoid division by zero
         sigma = df[self.sigma_col].replace(0.0, VOL_EPS).astype(float)
-        df["ir"] = df["mu"] / sigma
+        df["ir"] = df["r_hat_h"] / sigma
 
         # ---------------- 4. X‑section normalisation --------------------
         df["ir_norm"] = df.groupby("date")["ir"].transform(
@@ -179,20 +246,18 @@ class AlphaVectorPipeline:
         df["ir_norm"] = df["ir_norm"].clip(-OUTLIER_CLIP, OUTLIER_CLIP)
 
         # ---------------- 5. Factor / sector neutralisation -------------
-        def _neutralise(group: pd.DataFrame) -> pd.Series:
-            y = group["ir_norm"].astype(float)
-            X = group[self.factor_cols].astype(float)
-            X = sm.add_constant(X, has_constant="add")
-            beta = np.linalg.pinv(X.values) @ y.values
-            resid = y - X @ beta
-            return resid
+        X = pd.concat(
+            [pd.Series(df["MktBeta"]), df[self.factor_cols]],
+            axis=1
+        ).fillna(0.0)
 
-        df["alpha_pure"] = df.replace(np.nan, 0.0).groupby("date", group_keys=False).apply(_neutralise)
+        df['alpha_pure'] = self._wls_residuals(X, pd.Series(df["ir_norm"]))
 
-        # ---------------- 6. Shrinkage / confidence weighting ------------
-        width = (df["q_high"] - df["q_low"]).replace(0.0, np.nan)
-        confidence = (1.0 / width).groupby(df["date"]).transform(lambda x: x / x.max())
-        df["alpha_shrunk"] = df["alpha_pure"] * confidence
+        # IR → expected return using **risk-model idiosyncratic** vol
+        returns = df.pivot(index="date", columns="Ticker", values="r_hat_h").fillna(0.0)
+        exposures = {d: sub.set_index("Ticker")[self.factor_cols] for d, sub in df.groupby("date")}
+        df = df.merge(self.sigma_idio_daily_from_factors(returns, exposures), on='Ticker')
+        df['alpha'] = (df['alpha_pure'] / np.sqrt(self.h)) * df['sigma_idio_daily']
 
         # ---------------- 7. Pack for the optimiser ----------------------
         if "date" in df.columns and not pd.api.types.is_datetime64_dtype(df["date"]):
@@ -201,7 +266,7 @@ class AlphaVectorPipeline:
 
         # Pack for optimiser ----------------------------------------------------
         packed: Dict[pd.Timestamp, Dict[str, float]] = {
-            d: g.set_index("Ticker")["alpha_pure"].to_dict()
+            d: g.set_index("Ticker")["alpha"].to_dict()
             for d, g in df.groupby("date", sort=False)
         }
 
