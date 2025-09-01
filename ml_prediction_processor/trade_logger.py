@@ -202,7 +202,7 @@ class TradeLogger:
                 return True  # Empty is valid, just no data to log
                 
             # Check for expected columns
-            expected_columns = ['Ticker', 'pred_return', 'q_low', 'q_high', 'sigma_daily']
+            expected_columns = ['Ticker', 'pred_return', 'q_low', 'q_high', 'sigma_pred_h']
             missing_columns = [col for col in expected_columns if col not in predictions_data.columns]
             if missing_columns:
                 self.logger.warning(f"Predictions data missing expected columns: {missing_columns}")
@@ -296,7 +296,7 @@ class TradeLogger:
                             'PredictedReturn': float(pred_row.get('pred_return', 0) or 0),
                             'PredictionConfidenceLow': float(pred_row.get('q_low', 0) or 0),
                             'PredictionConfidenceHigh': float(pred_row.get('q_high', 0) or 0),
-                            'PredictionSigma': float(pred_row.get('sigma_daily', 0) or 0)
+                            'PredictionSigma': float(pred_row.get('sigma_pred_h', 0) or 0)
                         })
                     else:
                         # Fill with defaults if no prediction data

@@ -254,8 +254,8 @@ class Tempusv3Inference:
         print(f"[predict] Building final result DataFrame...")
         result = pd.DataFrame(index=pivot.index)
         result["Predicted"] = pivot[np.median(quantiles)]
-        result['qr_low'] = pivot[np.min(quantiles)]
-        result['qr_high'] = pivot[np.max(quantiles)]
+        result['q_low'] = pivot[np.min(quantiles)]
+        result['q_high'] = pivot[np.max(quantiles)]
         result['sigma_pred_h'] = ((result['q_high'] - result['q_low']) / (2 * norm.ppf(0.98))) / np.sqrt(h)
 
         result = result.reset_index().merge(predictions[['Ticker', 'date', 'Close']], on=["Ticker", "date"],
