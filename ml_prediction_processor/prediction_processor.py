@@ -120,7 +120,7 @@ class PredictionProcessor:
             bool: True if validation passes, False otherwise
         """
         required_columns = [
-            'date', 'Ticker', 'pred_return', 'q_low', 'q_high', 'sigma_daily'
+            'date', 'Ticker', 'pred_return', 'q_low', 'q_high', 'sigma_pred_h'
         ]
         
         # Check required columns exist
@@ -592,7 +592,7 @@ class PredictionProcessor:
                     for d, g in enriched_df.groupby("date", sort=False)
                 }
                 sigma_dict = {
-                    d: g.set_index("Ticker")["sigma_daily"].to_dict()
+                    d: g.set_index("Ticker")["sigma_pred_h"].to_dict()
                     for d, g in enriched_df.groupby("date", sort=False)
                 }
                 shares_dict = {
@@ -712,7 +712,7 @@ if __name__ == "__main__":
         'pred_return': [0.012, 0.008, 0.015],
         'q_low': [0.005, 0.003, 0.008],
         'q_high': [0.020, 0.015, 0.025],
-        'sigma_daily': [0.018, 0.016, 0.022],
+        'sigma_pred_h': [0.018, 0.016, 0.022],
         'Close': [150.0, 280.0, 2800.0]  # Sample closing prices
     })
     
