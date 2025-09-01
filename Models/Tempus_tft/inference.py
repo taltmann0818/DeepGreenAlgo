@@ -254,15 +254,17 @@ class Tempusv3Inference:
         print(f"[predict] Building final result DataFrame...")
         result = pd.DataFrame(index=pivot.index)
         result["Predicted"] = pivot[np.median(quantiles)]
-        result['pred_return'] = (result['Predicted'] - result['Close']) / result['Close']  # Updating to use implied returns instead of median quantile raw prediction
-
-        result['r_hat_h'] = np.log(result['Predicted']) - np.log(result['Close'])
-        result['qr_low'] = np.log(result['q_low']) - np.log(result['Close'])
-        result['qr_high'] = np.log(result['q_high']) - np.log(result['Close'])
+        result['qr_low'] = pivot[np.min(quantiles)]
+        result['qr_high'] = pivot[np.max(quantiles)]
         result['sigma_pred_h'] = ((result['q_high'] - result['q_low']) / (2 * norm.ppf(0.98))) / np.sqrt(h)
 
         result = result.reset_index().merge(predictions[['Ticker', 'date', 'Close']], on=["Ticker", "date"],
                                             how="left").drop_duplicates()
+        result['pred_return'] = (result['Predicted'] - result['Close']) / result['Close']
+        result['r_hat_h'] = np.log(result['Predicted']) - np.log(result['Close'])
+        result['qr_low'] = np.log(result['q_low']) - np.log(result['Close'])
+        result['qr_high'] = np.log(result['q_high']) - np.log(result['Close'])
+
         print(f"[predict] Final result shape: {result.shape}")
 
         return result
