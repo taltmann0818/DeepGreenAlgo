@@ -42,10 +42,6 @@ ENABLE_STREAMING = os.environ.get("ENABLE_STREAMING", "true").lower() == "true"
 MEMORY_THRESHOLD_MB = int(os.environ.get("MEMORY_THRESHOLD_MB", 500))
 CHUNK_SIZE = int(os.environ.get("CHUNK_SIZE", 1000))
 
-# robin-stocks API credentials
-RH_USERNAME  = os.environ.get('RH_USERNAME')
-RH_PASSWORD = os.environ.get('RH_PASSWORD')
-
 def _parse_constants(cfg: dict) -> dict:
     """Translate YAML â†’ dict expected by Tempus/TFT pipeline."""
     ds = cfg["dataset_parameters"]["value"]
@@ -100,10 +96,7 @@ def main(mytimer: func.TimerRequest) -> None:          # Azure Functions entryâ€
 
     try:
         # Start Robinhood client for pulling account data
-        rh_client = PortfolioManagerAgent(
-            rh_username=RH_USERNAME,
-            rh_password=RH_PASSWORD
-        )
+        rh_client = PortfolioManagerAgent()
 
         # Check to see if the market is open
         #today = datetime.now().strftime("%Y-%m-%d")

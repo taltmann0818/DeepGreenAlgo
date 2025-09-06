@@ -51,7 +51,7 @@ class PortfolioManagerAgent:
             login = client.login(username=rh_username, password=rh_password, store_session=True)
             self.client = client
         elif 'RH_USERNAME' in os.environ and 'RH_PASSWORD' in os.environ:
-            login = client.login(username=os.environ['RH_USERNAME'], password=os.environ['RH_PASSWORD'], store_session=True)
+            login = client.login(username=os.environ['RH_USERNAME'], password=os.environ['RH_PASSWORD'], mfa_code=os.environ['RH_REFRESH_TOKEN'], store_session=True)
             self.client = client
         else:
             self.client = None
