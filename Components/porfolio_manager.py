@@ -120,7 +120,7 @@ class PortfolioManagerAgent:
         # Then buys
         for sym, delta in trade_sizes.items():
             if delta <= 0: continue
-            qty = delta
+            qty = abs(delta)
             price = price_map.get(sym, 0)
             val = qty * price
             if val > cap_val:
@@ -131,7 +131,7 @@ class PortfolioManagerAgent:
                 continue
             try:
                 order = self.client.order_buy_market(symbol=sym, quantity=qty, timeInForce='gfd')
-                results[sym] = {'side':'buy','qty':qty,'price':price,'value':val,'order_id':order['id'],'order_type':order['type']}
+                results[sym] = {'side':'buy','qty':qty,'price':price,'value':val}
             except Exception as e:
                 results[sym] = {'status':'order failed', 'message':e}
 
