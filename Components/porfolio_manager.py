@@ -307,7 +307,10 @@ class PortfolioManagerAgent:
         self.logger.info(f"Number of Current positions: {len(current_pos)}")
 
         top_alpha   = alpha_vec[alpha_vec > 0].nlargest(max_long_positions).index
-        universe    = pd.Index(top_alpha).union(held)
+        if len(held) == 0:
+            universe = pd.Index(top_alpha)
+        else:
+            universe = pd.Index(top_alpha).union(held)
 
         # 2) Final alpha vector ------------------------------------------------
         alpha_vec   = alpha_vec.reindex(universe).fillna(0.0)
