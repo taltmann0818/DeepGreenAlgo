@@ -10,6 +10,7 @@ scipy~=1.13.1
 hmmlearn~=0.3.3
 statsmodels~=0.14.5
 cvxpy~=1.6.5
+PyPortfolioOpt~=1.5.6
 
 # Trading and Data Providers SDKs
 yfinance~=0.2.65
