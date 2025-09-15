@@ -69,6 +69,7 @@ class PortfolioManagerAgent:
         self.reserve_fraction = reserve_fraction
         self.gross_leverage = gross_leverage
         self.max_long_positions = max_long_positions
+        self.wmax = 0.02
 
         # Azure logger
         if logger is not None:
