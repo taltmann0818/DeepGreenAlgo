@@ -279,7 +279,7 @@ class PortfolioManagerAgent:
         available_cash = pv * (1.0 - self.reserve_fraction)
         
         # Use PyPortfolioOpt's discrete allocation
-        da = DiscreteAllocation(opt_weights.to_dict(), prices_ser.reindex(universe).to_dict(), total_portfolio_value=available_cash)
+        da = DiscreteAllocation(opt_weights.to_dict(), prices_ser.reindex(universe), total_portfolio_value=available_cash)
         allocation, leftover = da.greedy_portfolio()
         
         # 9) Calculate trades needed
