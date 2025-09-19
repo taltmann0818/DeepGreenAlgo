@@ -97,6 +97,7 @@ class PortfolioManagerAgent:
             return {sym: {'status': 'no-client'} for sym in trade_sizes}
         pv = self.get_account_info()['portfolio_value']
         cap_val = self.wmax * pv
+        self.logger.info(f"Trades: {trade_sizes}")
         # Sell first
         for sym, delta in trade_sizes.items():
             if delta >= 0: continue
@@ -113,7 +114,7 @@ class PortfolioManagerAgent:
                 order = self.client.order_sell_market(symbol=sym, quantity=qty, timeInForce='gfd')
                 results[sym] = {'side':'sell','qty':qty,'price':price,'value':val,'order_id':order['id'],'order_type':order['type']}
             except Exception as e:
-                results[sym] = {'status':'order failed', 'message':e}
+                results[sym] = {'status':'order failed', 'message':e, 'robinhood':order}
         # Then buys
         for sym, delta in trade_sizes.items():
             if delta <= 0: continue
@@ -289,7 +290,7 @@ class PortfolioManagerAgent:
         trade_shares = target_shares - current_shares
         
         # Filter meaningful trades
-        meaningful_trades = trade_shares[abs(trade_shares) >= 1].to_dict()
+        meaningful_trades = trade_shares[abs(trade_shares) >= 0.01].to_dict()
         
         if not meaningful_trades:
             self.logger.info("No meaningful trades to execute.")
