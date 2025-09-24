@@ -291,7 +291,8 @@ class PortfolioManagerAgent:
         
         # Filter meaningful trades
         meaningful_trades = trade_shares[abs(trade_shares) >= 0.01].to_dict()
-        
+        meaningful_trades = {k: round(v, 8) for k, v in meaningful_trades.items()}
+
         if not meaningful_trades:
             self.logger.info("No meaningful trades to execute.")
             return {}
