@@ -71,6 +71,12 @@ class Tempusv3Inference:
             opts = ort.SessionOptions()
             opts.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
             model_path = self.model_dir / self.const["ONNX_MODEL_PATH"]
+            # The repository keeps the weights one level above onnx_bundle.
+            # Leave the historical Azure bundle layout supported as well.
+            if not model_path.is_file() and model_path.name == self.const["ONNX_MODEL_PATH"]:
+                model_path = self.model_dir.parent / model_path.name
+            if not model_path.is_file():
+                raise FileNotFoundError(f"Missing TFT graph: {model_path}")
             print(f"[onnx] loading {model_path.relative_to(self.model_dir.parent)} …")
             self.session = ort.InferenceSession(model_path, providers=["CPUExecutionProvider"], sess_options=opts)
         return self.session

@@ -24,20 +24,33 @@ The build script runs the tests and the executable’s offline self-test. Altern
 
 The app uses Windows system curl for connectivity. Data lives in `%LOCALAPPDATA%\DeepGreen` unless overridden. Never commit local data or keys. The console must remain running for monitoring and scheduled actions. Check Alpaca directly for pending orders, missing fills or failed exits.
 
+## Run the original TFT
+
+The native runner embeds the [inference configuration](Models/Tempus_tft/onnx_bundle/config.yaml). It requires Rust 1.88 or later to build. The optional CPU ONNX Runtime library is loaded only for model execution. The Windows distribution includes the runtime DLLs. For a source build, supply the official Windows x64 CPU runtime (tested with 1.22.1) beside the executable or point `DG_ORT_LIBRARY` to its absolute path. Keep the [original graph](Models/Tempus_tft/tft_20250803_152503_b5ce4d.onnx) in `Models\Tempus_tft`.
+
+```powershell
+$exe = '.\target\release\DeepGreen.exe'
+& $exe --tft-check .\Models\Tempus_tft
+& $exe --tft-example .\tft-input.json
+& $exe --tft-run .\Models\Tempus_tft .\tft-input.json .\tft-raw.json
+```
+
+Use new output filenames. The check runs the real graph on synthetic tensors. The example writes a synthetic input template. The last command accepts already transformed inputs and returns all three horizons and seven outputs per symbol. It never creates orders or signals. The training export describes the scalers but lacks their fitted parameters. See [section 5](DeepGreen_Implementation_Notes.md#5-models-and-ranking) before preparing real data.
+
 ## Research boundaries
 
-The rank study uses imported outcomes. It does not simulate historical portfolios. The 2027 executable does not yet run Kronos, Chronos-Bolt or the original ONNX weights, and it does not call the earlier factor-neutralization or portfolio-optimization code. Sections 5 and 8 of the implementation notes explain the dependencies and comparison design.
+The rank study uses imported outcomes. It does not simulate historical portfolios. Kronos, Chronos-Bolt, multi-model comparisons, factor neutralization and portfolio optimization remain outside the new runtime. Sections 5 and 8 of the implementation notes explain the dependencies and comparison design.
 
 ## Repository layout
 
 | Area | Purpose |
 |---|---|
 | `src/main.rs`, `ui/` | Local HTTP dashboard, scheduler and task dispatch |
-| `src/engine.rs`, `src/forecast.rs`, `src/pricing.rs` | Screens, rank studies, TFT import and American option scenarios |
+| `src/engine.rs`, `src/forecast.rs`, `src/tft.rs`, `src/pricing.rs` | Screens, rank studies, TFT import and inference, and American option scenarios |
 | `src/alpaca.rs` | Paper-only REST client, order intents and reconciliation |
 | `src/ops.rs`, `src/store.rs` | Public filing watchlist, Ollama, file inbox and persistent state |
 | `src/tests.rs` | Offline tests with a simulated transport |
-| `Components/`, `Models/` and Azure function directories | Legacy research and deployment code retained for comparison |
+| `Components/`, `Models/` and Azure function directories | Original graph and inference config, plus legacy code retained for comparison |
 
 The [previous README](https://github.com/taltmann0818/DeepGreenAlgo/blob/76ae2f9a43effdbfd56d2df10d8636167d83f06b/README.md) documents the old Azure deployment. Building the Rust project does not start those jobs, connect to Robinhood or turn off an already deployed service. Keep old broker processes separate. Review the existing Azure workflow before merging this branch into a deployment branch.
 

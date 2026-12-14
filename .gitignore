@@ -139,4 +139,6 @@ DeepGreen-*.json
 .env.*
 *.pfx
 *.pem
-
+/onnxruntime*.dll
+/tft-input*.json
+/tft-raw*.json

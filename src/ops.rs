@@ -133,7 +133,7 @@ pub fn poll_sec(app: &App) -> R<String> {
             break;
         }
         let url = format!("https://data.sec.gov/submissions/CIK{cik}.json");
-        let body = http(&url, None, &format!("DeepGreen/0.1 {}", cfg.contact))
+        let body = http(&url, None, &format!("DeepGreen/0.2 {}", cfg.contact))
             .map_err(|e| format!("SEC {cik}: {e}"))?;
         let rows = parse_sec(&body, cik)?;
         {
@@ -159,7 +159,7 @@ pub fn poll_sec(app: &App) -> R<String> {
     ))
 }
 pub fn model_ready(model: &str) -> R<String> {
-    let list = http("http://127.0.0.1:11434/api/tags", None, "DeepGreen/0.1")
+    let list = http("http://127.0.0.1:11434/api/tags", None, "DeepGreen/0.2")
         .map_err(|e| format!("Local Ollama unavailable. {e}"))?;
     let models = list["models"]
         .as_array()
@@ -227,7 +227,7 @@ pub fn brief(app: &App, kind: &str, note: &str) -> R<String> {
     let res = http(
         "http://127.0.0.1:11434/api/chat",
         Some(body),
-        "DeepGreen/0.1",
+        "DeepGreen/0.2",
     )?;
     if res["done"] != true || res["done_reason"] == "length" {
         return Err("Truncated local report".into());

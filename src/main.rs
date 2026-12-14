@@ -7,6 +7,7 @@ mod pricing;
 mod store;
 #[cfg(test)]
 mod tests;
+mod tft;
 use engine::*;
 use serde_json::{json, Value};
 use std::{
@@ -354,6 +355,9 @@ fn launch() {
 }
 fn run() -> R<()> {
     let args: Vec<_> = std::env::args().skip(1).collect();
+    if args.first().is_some_and(|x| x.starts_with("--tft-")) {
+        return tft::run(&args);
+    }
     if args.first().is_some_and(|x| x == "--from-tft") {
         return forecast::run(&args);
     }
@@ -361,16 +365,17 @@ fn run() -> R<()> {
         return pricing::print_scenario(&args);
     }
     if args.iter().any(|a| a == "--help") {
-        println!("DeepGreen [--headless] [--data PATH] [--self-test]\nDeepGreen --price put|call SPOT STRIKE DAYS IV RATE\nDeepGreen --from-tft INPUT.json OUTPUT.json");
+        println!("DeepGreen [--headless] [--data PATH] [--self-test]\nDeepGreen --price put|call SPOT STRIKE DAYS IV RATE\nDeepGreen --from-tft INPUT.json OUTPUT.json\nDeepGreen --tft-check MODEL_DIR\nDeepGreen --tft-example OUTPUT.json\nDeepGreen --tft-run MODEL_DIR INPUT.json OUTPUT.json");
         return Ok(());
     }
     if args.iter().any(|a| a == "--self-test") {
+        tft::config()?;
         let a = App::new(PathBuf::new(), true)?;
         let snap = a.db()?.snapshot(DEMO_START)?;
         if snap["rankings"].as_array().is_none_or(|r| r.len() != 10) {
             return Err("Sample failed".into());
         }
-        println!("DeepGreen 0.1 · SQLite and ten-instrument sample passed. No broker access.");
+        println!("DeepGreen 0.2 · TFT configuration, SQLite and ten-instrument sample passed. No broker access.");
         return Ok(());
     }
     let root = if let Some(i) = args.iter().position(|v| v == "--data") {
@@ -394,7 +399,7 @@ fn run() -> R<()> {
         .query_row("SELECT lower(hex(randomblob(32)))", [], |r| r.get(0))
         .map_err(err)?;
     app.event("Startup", "Alpaca Paper · no live route");
-    println!("DeepGreen 0.1   |   Local paper workspace\n{HOME}\nData: {}\nLeave this console open. Press Ctrl+C to stop.",root.display());
+    println!("DeepGreen 0.2   |   Local paper workspace\n{HOME}\nData: {}\nLeave this console open. Press Ctrl+C to stop.",root.display());
     let runner = app.clone();
     thread::spawn(move || {
         let mut next = 0;

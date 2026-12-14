@@ -1,6 +1,6 @@
 # Project DeepGreen | Rust operations and Alpaca Paper
 
-**Spring 2027 · Windows x64 · 0.1.0 · December 14, 2026**
+**Spring 2027 · Windows x64 · 0.2.0 · December 14, 2026**
 
 Run `DeepGreen.exe` on a personal Windows computer. It serves the dashboard locally, records research in SQLite and runs scheduled work while the process stays open. **Alpaca Paper is the only execution venue and the authority for order status, fills, positions, cash and equity.** A local Ollama model reviews evidence and writes reports. It has no broker tools. The Windows program contains no live trading route.
 
@@ -16,7 +16,7 @@ The first experiment asks whether a newly disclosed litigation reserve predicts 
 |---|---|---|
 | Daily desk | Portfolio and fill reconciliation, order status, activity log, entry pause and export | Personal alert delivery and independent uptime monitoring |
 | Filing discovery | SEC submissions polling, accession deduplication and links to the originals | Full text, exhibits, court dockets, ownership XML and footnote extraction |
-| Research | JSON observations, six signed inputs, rank statistics, weekly snapshot and TFT conversion | Clean inputs and realized outcomes supplied by the analyst or a trusted upstream program |
+| Research | JSON observations, six signed inputs, rank statistics, weekly snapshot, native TFT scoring on prepared tensors and panel conversion | Fitted transforms, point-in-time features and realized outcomes supplied upstream |
 | Agent | Local structured daily and Saturday reports, optional public evidence, model digest and prompt hash | Evidence verification stays with the operator. No unattended model promotion |
 | Execution | One long option at a time, refreshed Alpaca quotes, individual confirmation or opt-in paper rules | No multi-asset optimizer, automatic chain discovery, exercise instructions or local fill simulator |
 | Valuation | Standalone two-resolution American option tree | Scenario distributions, dividend adjustments, delta and net estimates come from the research process |
@@ -25,7 +25,7 @@ The first experiment asks whether a newly disclosed litigation reserve predicts 
 
 Use Windows x64 with a current system `curl.exe` in `%SystemRoot%\System32`, an accurate system clock and a browser. SQLite, JavaScript, styling and HTML are embedded in the application. The app has no Python, Node.js, Azure Functions or WSL runtime requirement. Model weights and Ollama are separate so models can be updated without rebuilding the application.
 
-For an existing executable, open it directly or run the following commands from its folder. For a source build, install [Rust](https://rustup.rs/) with the Windows C++ build tools, then run `.\Build.ps1` at the repository root. The equivalent manual build is `cargo test --locked` followed by `cargo build --release --locked`. The default Windows output is `target\release\DeepGreen.exe`. The distributed build targets [Windows GNU x64](https://doc.rust-lang.org/rustc/platform-support/windows-gnu.html). The [Cargo lockfile](https://doc.rust-lang.org/cargo/commands/cargo-build.html) pins dependencies.
+For an existing executable, open it directly or run the following commands from its folder. For a source build, install [Rust](https://rustup.rs/) 1.88 or later with the Windows C++ build tools, then run `.\Build.ps1` at the repository root. The equivalent manual build is `cargo test --locked` followed by `cargo build --release --locked`. The default Windows output is `target\release\DeepGreen.exe`. The distributed build targets [Windows GNU x64](https://doc.rust-lang.org/rustc/platform-support/windows-gnu.html). The [Cargo lockfile](https://doc.rust-lang.org/cargo/commands/cargo-build.html) pins dependencies.
 
 ```powershell
 .\DeepGreen.exe --self-test
@@ -46,7 +46,7 @@ Budget 16 GB system RAM for a small watchlist and short local prompts, preferabl
 | `src/main.rs` | One server on `127.0.0.1:47631`, task scheduling, command dispatch, isolated sample and background workers |
 | `src/store.rs` | Bundled SQLite with WAL, transactional imports, local preferences, snapshots and audit events |
 | `src/engine.rs` | Current observation per symbol, signed feature mean, entry gates, tie-aware rank statistics |
-| `src/forecast.rs` and `src/pricing.rs` | Three-session forecast conversion and standalone option scenario calculator |
+| `src/forecast.rs`, `src/tft.rs` and `src/pricing.rs` | Forecast conversion, native ONNX execution and the option scenario calculator |
 | `src/ops.rs` | SEC metadata, Ollama calls, file inbox, daily and weekend jobs |
 | `src/alpaca.rs` | Paper account binding, contract and quote refresh, order reservations, REST submission and reconciliation |
 
@@ -56,7 +56,7 @@ The repository retains the earlier functions and models. The executable never im
 
 | Existing code in the repository | Original behavior | Behavior in the Windows application |
 |---|---|---|
-| [TFT inference](Models/Tempus_tft/inference.py) | Produces three-session medians, tails and returns, including `Predicted`, `q_low` and `q_high` | Imports a reviewed JSON projection of the forecast panel. No ONNX inference or Parquet reader in this build |
+| [TFT inference](Models/Tempus_tft/inference.py) | Produces three-session medians, tails and returns, including `Predicted`, `q_low` and `q_high` | Runs the original graph on prepared tensors or imports a reviewed forecast panel. No raw feature builder or Parquet reader in this build |
 | [Alpha pipeline](Components/alpha_pipeline.py) | Scales log forecasts by uncertainty, normalizes by date, residualizes against exposures including market beta, sectors and size, then scales by idiosyncratic risk | Uses a signed feature mean and optional forecast rank. **The score is not factor-neutral.** |
 | [Portfolio manager](Components/porfolio_manager.py) | The rebalance path calls PyPortfolioOpt with the alpha vector and diagonal variance, then allocates discrete shares. A separate Black–Litterman helper exists. The rebalance method documents its beta argument as unused | Chooses at most one eligible contract. It does not compute efficient-frontier weights, constrain portfolio beta or rebalance an equity basket |
 | [Prediction processor](ml_prediction_processor/prediction_processor.py) | Passes ranked alpha and account inputs to the portfolio manager, with legacy Robin Stocks execution | Rust sends only paper DAY limit orders to Alpaca. No Robinhood or Azure credential is used |
@@ -263,6 +263,41 @@ The Rust bridge accepts one synchronized panel with `as_of`, `model` and 2–6,0
 
 For each ticker it recomputes `Predicted / Close − 1`, checks the quantile order and maps the cross-sectional return rank to [−1, 1] with tie averaging. Output is unverified, contains only signal six and has no contract. Review the date alignment, particularly the distinction between the forecast origin and target date. Merge reviewed forecasts and events upstream at a common decision time. An already forward-shifted target must not be shifted a second time.
 
+### Run the original ONNX graph
+
+The [shared config](Models/Tempus_tft/onnx_bundle/config.yaml) contains the inference fields from the supplied training run. JSON syntax keeps this YAML document readable by both Rust and the legacy PyYAML loader. The export omits run identifiers, tracking URLs, local paths and unrelated training settings. Rust embeds it at build time. Rebuild if it changes. In the checkout the graph lives at `Models/Tempus_tft/tft_20250803_152503_b5ce4d.onnx`. The legacy loader also accepts its old layout inside `onnx_bundle`.
+
+DeepGreen checks the graph's 89,819,352-byte length and SHA-256 digest before creating a session. The accepted digest is `5c23e14dae8cadacfbcc9376d49b1a3af5cb488f3692166f981a187f77911461`. An incomplete download or a different export fails closed.
+
+The Windows archive includes CPU [ONNX Runtime](https://onnxruntime.ai/docs/install/) 1.22.1. Keep the DLLs beside the executable and use a trusted folder. Windows may require the Microsoft Visual C++ x64 runtime. For a separate installation, set `DG_ORT_LIBRARY` to the full trusted library path. No ONNX library is loaded for the dashboard, the ordinary self-test or the exported-panel converter.
+
+From the repository root, the following PowerShell commands run the synthetic check and exercise the file interface. For the downloaded program, set `$exe` to its full path. The second and third commands require fresh destination filenames.
+
+```powershell
+$exe = '.\target\release\DeepGreen.exe'
+& $exe --tft-check .\Models\Tempus_tft
+& $exe --tft-example .\tft-input.json
+& $exe --tft-run .\Models\Tempus_tft .\tft-input.json .\tft-raw.json
+```
+
+The input is one JSON panel, at most 32 MB and 1–256 unique symbols. Supply the exact `feature_names` sequence printed by the template, `as_of` in Unix seconds, `synthetic`, a versioned `preprocessing_id` and `rows`. Each row records `ticker`, `last_input_at`, `sector`, `target_scale`, `enc_cont` and `dec_cont`. Record the latest time an input became usable, including processing latency. The runner rejects declared future data, duplicate symbols, invalid scales, nonfinite tensors, unrecognized sector labels and reordered features.
+
+| Graph input | Tensor supplied per symbol |
+|---|---|
+| `enc_cont` | 30 × 83 transformed float values, oldest step first. The numeric order is encoder length, 68 features declared known and 14 declared unknown |
+| `dec_cont` | 3 × 83 transformed float values in the same order. Use only values available at the forecast origin and the training convention for unavailable channels |
+| `enc_cat` and `dec_cat` | Rust maps the exact `sector` label to the saved `sic_sector` ID from 0 to 11 and repeats it across both windows |
+| `enc_len` and `dec_len` | Rust emits integer lengths of 30 and 3. This runner uses full windows even though training permitted shorter encoders |
+| `target_scale` | Two prepared numbers per symbol, the center and positive scale associated with the training log-price normalizer |
+
+**What the test establishes.** The Linux build ran the repository graph with two synthetic symbols and returned a finite `[2, 3, 7]` tensor. On a second, nonzero synthetic batch, the Rust output matched all 42 float32 values obtained through the Python binding of the same ONNX Runtime version. This checks the runner and tensor mapping. It does not measure forecast quality or reproduce the original training dataset. With `DG_ORT_LIBRARY` set, `cargo test --locked -- --include-ignored` runs the graph regression alongside the offline tests.
+
+**What is missing.** The upload names `StandardScaler()` for 83 features, with no fitted means and scales. The target normalizer is described as an encoder-based, centered log transform, while the legacy dataset constructor sets `target_normalizer=None`. Obtain the original fitted transforms or serialized training dataset parameters and an aligned reference batch before interpreting results. Never fit a scaler to an evaluation window to fill this gap.
+
+**Look-ahead risk.** The decoder list includes stock returns, insider measures, sentiment and short-volume features. Their realized future values would leak the answer. Establish how those columns were lagged, projected or masked during training. A declared timestamp cannot prove a feature was available. Confirm the horizon at the forecast origin and compare a held-out set of model inputs and predictions with the historical pipeline before relying on them.
+
+The CLI exports `raw_by_horizon` with the input hash, model digest and preprocessing identifier. The earlier loader assumes quantiles of 2%, 10%, 25%, 50%, 75%, 90% and 98%. The config confirms seven channels without independently identifying the quantiles. Keep raw output separate from `--from-tft` and the trading inbox until its units, coverage and timing have been validated. There is no automatic handoff to the paper broker.
+
 ### Parity study for the original alpha and optimizer
 
 Use a frozen panel and archived outputs to compare the two designs. These steps are research specifications. They do not govern paper orders in this release.
@@ -275,7 +310,7 @@ Use a frozen panel and archived outputs to compare the two designs. These steps 
 
 ### Pretrained challengers to evaluate
 
-**No three-model run has been performed by this executable.** It does not load Kronos weights, Chronos-Bolt weights or the original TFT ONNX graph. The repository has `Models/Tempus_tft/tft_20250803_152503_b5ce4d.onnx`, but the previous loader expects `onnx_bundle/config.yaml`. The configuration is absent from the base tree. Recover the matching configuration, feature transforms, category mappings and example input/output tensors before claiming parity.
+**Only the original TFT runs in this release.** Kronos and Chronos-Bolt are candidates for future evaluation. The app does not run those weights or measure their relative performance.
 
 A fair comparison would use one dated universe, identical decision cutoffs, the same third-session labels and the same costs. Freeze model revisions, hashes and pretraining cutoffs. Store one row per model, security, origin and horizon, including missing predictions and elapsed time. Report coverage, daily rank IC, forecast calibration, cost-adjusted spreads and drawdown per model. Compare only shared observations as a sensitivity check. Signal six currently stores one forecast per row. For an exploratory comparison of supplied predictions, isolate each model in its own study directory.
 
