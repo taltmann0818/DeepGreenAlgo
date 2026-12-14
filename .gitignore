@@ -125,3 +125,18 @@ local.settings.json
 # Coding LLM Agents
 .junie
 .kiro
+
+# DeepGreen Windows desk
+/target/
+/DeepGreen.exe
+*.sqlite3
+*.sqlite3-*
+/inbox/
+/processed/
+/rejected/
+DeepGreen-*.json
+*.env
+.env.*
+*.pfx
+*.pem
+

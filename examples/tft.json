@@ -1,0 +1,34 @@
+{
+  "as_of": 1796134500,
+  "model": "illustrative-h3",
+  "rows": [
+    {
+      "Ticker": "EXMPLA",
+      "Close": 10,
+      "Predicted": 10,
+      "q_low": 9.1,
+      "q_high": 11.2
+    },
+    {
+      "Ticker": "EXMPLB",
+      "Close": 10,
+      "Predicted": 10.5,
+      "q_low": 9.1,
+      "q_high": 11.2
+    },
+    {
+      "Ticker": "EXMPLC",
+      "Close": 10,
+      "Predicted": 10,
+      "q_low": 9.1,
+      "q_high": 11.2
+    },
+    {
+      "Ticker": "EXMPLD",
+      "Close": 10,
+      "Predicted": 9.4,
+      "q_low": 9.1,
+      "q_high": 11.2
+    }
+  ]
+}

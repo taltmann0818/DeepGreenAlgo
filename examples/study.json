@@ -1,0 +1,111 @@
+{
+  "rows": [
+    {
+      "ticker": "FICTA",
+      "at": 1796134500,
+      "event_at": 1796134200,
+      "evidence": "Fictional study 1. No broker instructions.",
+      "verified": true,
+      "signals": [
+        -0.4,
+        null,
+        null,
+        null,
+        null,
+        0.15
+      ]
+    },
+    {
+      "ticker": "FICTB",
+      "at": 1796134500,
+      "event_at": 1796134200,
+      "evidence": "Fictional study 2. No broker instructions.",
+      "verified": true,
+      "signals": [
+        0.7,
+        null,
+        null,
+        null,
+        null,
+        -0.2
+      ]
+    },
+    {
+      "ticker": "FICTC",
+      "at": 1796134500,
+      "event_at": 1796134200,
+      "evidence": "Fictional study 3. No broker instructions.",
+      "verified": true,
+      "signals": [
+        -0.35,
+        null,
+        null,
+        null,
+        null,
+        0.25
+      ]
+    },
+    {
+      "ticker": "FICTD",
+      "at": 1796134500,
+      "event_at": 1796134200,
+      "evidence": "Fictional study 4. No broker instructions.",
+      "verified": true,
+      "signals": [
+        0.15,
+        null,
+        null,
+        null,
+        null,
+        0.05
+      ]
+    },
+    {
+      "ticker": "FICTE",
+      "at": 1796134500,
+      "event_at": 1796134200,
+      "evidence": "Fictional study 5. No broker instructions.",
+      "verified": true,
+      "signals": [
+        0.1,
+        null,
+        null,
+        null,
+        null,
+        0.1
+      ]
+    }
+  ],
+  "outcomes": [
+    {
+      "ticker": "FICTA",
+      "at": 1796134500,
+      "known": 1796393700,
+      "excess_bps": -8
+    },
+    {
+      "ticker": "FICTB",
+      "at": 1796134500,
+      "known": 1796393700,
+      "excess_bps": 15
+    },
+    {
+      "ticker": "FICTC",
+      "at": 1796134500,
+      "known": 1796393700,
+      "excess_bps": 7
+    },
+    {
+      "ticker": "FICTD",
+      "at": 1796134500,
+      "known": 1796393700,
+      "excess_bps": 4
+    },
+    {
+      "ticker": "FICTE",
+      "at": 1796134500,
+      "known": 1796393700,
+      "excess_bps": -5
+    }
+  ]
+}
