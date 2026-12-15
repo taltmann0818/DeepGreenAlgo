@@ -89,6 +89,7 @@ try {
     $dirs = @(
         $stage,
         (Join-Path $stage 'examples'),
+        (Join-Path $stage 'Research'),
         (Join-Path $stage 'Models\Tempus_tft\onnx_bundle'),
         (Join-Path $stage 'Models\Kronos-Tokenizer-base'),
         (Join-Path $stage 'notices\onnxruntime'),
@@ -104,8 +105,17 @@ try {
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot '.env.example') -Destination (Join-Path $stage '.env.example') -Force
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'Start-Paper.ps1') -Destination (Join-Path $stage 'Start-Paper.ps1') -Force
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'COLLECTION.md') -Destination (Join-Path $stage 'COLLECTION.md') -Force
-    Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'examples\*.json') -Destination (Join-Path $stage 'examples') -Force
+    Copy-Item -Path (Join-Path $PSScriptRoot 'examples\*.json') -Destination (Join-Path $stage 'examples') -Force
 
+    $research = @(
+        'Research\tft_architecture_rl_experiment.md',
+        'Research\deepgreen_rl_posttraining_experiment_proposal.md',
+        'Research\wandb_backtest.py',
+        'Research\WANDB_SKILLS_LICENSE.txt'
+    )
+    foreach ($item in $research) {
+        Copy-Item -LiteralPath (Join-Path $PSScriptRoot $item) -Destination (Join-Path $stage $item) -Force
+    }
     $reqAssets = @(
         'Models\Tempus_tft\tft_20250803_152503_b5ce4d.onnx',
         'Models\Tempus_tft\onnx_bundle\config.yaml',
@@ -125,10 +135,10 @@ try {
     }
     $modelNotices = Join-Path $PSScriptRoot 'Models\notices'
     if (Test-Path -LiteralPath $modelNotices -PathType Container) {
-        Copy-Item -LiteralPath (Join-Path $modelNotices '*') -Destination (Join-Path $stage 'notices\models') -Force
+        Copy-Item -Path (Join-Path $modelNotices '*') -Destination (Join-Path $stage 'notices\models') -Force
     }
     if (Test-Path -LiteralPath $ortNotices -PathType Container) {
-        Copy-Item -LiteralPath (Join-Path $ortNotices '*') -Destination (Join-Path $stage 'notices\onnxruntime') -Force
+        Copy-Item -Path (Join-Path $ortNotices '*') -Destination (Join-Path $stage 'notices\onnxruntime') -Force
     }
     Set-Content -LiteralPath (Join-Path $stage 'notices\sqlite.txt') -Value "SQLite is in the public domain.`nhttps://www.sqlite.org/copyright.html" -Encoding UTF8
 
@@ -163,6 +173,11 @@ Or launch from PowerShell:
     .\DeepGreen.exe --self-test
     .\DeepGreen.exe --models-check
     .\DeepGreen.exe --data "%USERPROFILE%\DeepGreenStudy"
+
+Local agent and research
+Open a Markdown proposal from Research and choose Start experiment plan.
+W&B skill guides are embedded. Ollama runs locally and cannot launch jobs or upload data.
+The optional wandb_backtest.py helper runs separately in a training environment.
 
 Historical backtesting & read-only MCP server
     .\DeepGreen.exe --backtest examples\backtest.json backtest-report.json
@@ -200,6 +215,7 @@ Built on Windows x64 ($rustcVer, commit $commit). See notices\.
     if (Test-Path -LiteralPath (Join-Path $stage 'onnxruntime_providers_shared.dll') -PathType Leaf) {
         $hashFiles += 'onnxruntime_providers_shared.dll'
     }
+    $hashFiles += $research
     $sumLines = foreach ($rel in $hashFiles) {
         $h = (Get-FileHash -Path (Join-Path $stage $rel) -Algorithm SHA256).Hash.ToLowerInvariant()
         "$h  $rel"

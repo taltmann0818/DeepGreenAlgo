@@ -458,6 +458,7 @@ mkdir -p \
     "$app_dir/Contents/Resources/notices/rust" \
     "$app_dir/Contents/Resources/notices/crates" \
     "$app_dir/Contents/Resources/notices/models" \
+    "$stage/Research" \
     "$stage/examples"
 
 cp -f target/aarch64-apple-darwin/release/DeepGreen "$app_dir/Contents/MacOS/DeepGreen"
@@ -465,6 +466,9 @@ cp -f "$ort_lib" "$app_dir/Contents/Frameworks/libonnxruntime.dylib"
 cp -f "$icns_out" "$app_dir/Contents/Resources/AppIcon.icns"
 cp -f .env.example "$app_dir/Contents/Resources/.env.example"
 cp -f .env.example "$stage/.env.example"
+cp -f Research/WANDB_SKILLS_LICENSE.txt "$app_dir/Contents/Resources/notices/"
+cp -f Research/tft_architecture_rl_experiment.md Research/deepgreen_rl_posttraining_experiment_proposal.md \
+    Research/wandb_backtest.py Research/WANDB_SKILLS_LICENSE.txt "$stage/Research/"
 cp -f examples/*.json "$app_dir/Contents/Resources/examples/"
 cp -f examples/*.json "$stage/examples/"
 cp -f Start-Paper.command Start-Collection.command COLLECTION.md "$stage/"
@@ -606,6 +610,11 @@ Enter an SEC contact in Settings. CIKs follow the signal watchlist automatically
 Enable monitoring, the document archive and the desired feeds.
 Review source coverage on SEC filings.
 
+Local agent and research
+Open a Markdown proposal from Research and choose Start experiment plan.
+W&B skill guides are embedded. Ollama runs locally and cannot launch jobs or upload data.
+The optional wandb_backtest.py helper runs separately in a training environment.
+
 Historical backtesting & read-only MCP server
     ./DeepGreen.app/Contents/MacOS/DeepGreen --backtest examples/backtest.json backtest-report.json
     ./DeepGreen.app/Contents/MacOS/DeepGreen --backtest-verify examples/backtest.json
@@ -641,6 +650,7 @@ EOF
         DeepGreen.app/Contents/Resources/Models/Kronos-Tokenizer-base/config.json \
         DeepGreen.app/Contents/Resources/Models/chronos-bolt-small.safetensors \
         DeepGreen.app/Contents/Resources/Models/chronos-bolt-small.config.json \
+        Research/* \
         Start-Paper.command Start-Collection.command > SHA256SUMS.txt
     /usr/bin/shasum -a 256 -c SHA256SUMS.txt
 )

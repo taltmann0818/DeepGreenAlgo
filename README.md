@@ -54,12 +54,34 @@ The build script runs the tests and the executable’s offline self-test. Altern
 
 ## Connect one service at a time
 
-1. For local inference, install [Ollama for macOS](https://docs.ollama.com/macos) or [Windows](https://docs.ollama.com/windows), run `ollama pull qwen3:4b`, then use **Local agent → Check model**. Enable scheduled briefs in Settings. The model has no tools or order permissions.
+1. For local inference, install [Ollama for macOS](https://docs.ollama.com/macos) or [Windows](https://docs.ollama.com/windows), run `ollama pull qwen3:4b`, then use **Local agent → Check model**. The backtest audit has read-only research tools. The agent cannot change settings, approve evidence or place orders.
 2. To collect SEC filing links, enter an identifying contact with email and enable SEC monitoring. Leave automatic CIK matching enabled for the forecast watchlist. Enable the archive to collect complete submissions and review exact passages.
 3. For the broker, stop the app and run `./Start-Paper.command Monitor` on Mac or `.\Start-Paper.ps1 -Mode Monitor` on Windows from the source checkout. Enter a dedicated **Alpaca Paper** key ID and secret locally. Enable paper synchronization in Settings and verify the account, positions and orders. Use `Confirm` only when ready for individual paper orders. `Automatic` also requires a separate in-app opt-in. See the guide for quote entitlements, controls, exit timing and recovery.
 4. **Signals → Import JSON & Built-in Generator** accepts normalized observations and runs the built-in end-to-end Rust pipeline (`--generate-signals` / `--generate-signals-live` / **Signals → Generate signals**): **Tempus TFT** (ONNX) + **NeoQuasar/Kronos-small** + **amazon/chronos-bolt-small** (`safetensors`), followed by cross-sectional beta/sector/SMB neutralization, Black-Litterman + constrained MVO portfolio optimization, and Section 6 option pricing. Click **Start full automation** on the dashboard Overview to continuously run signal generation, MVO optimization, local Ollama briefs, and Alpaca Paper operations (subject to `DG_PAPER_ORDERS=1` and `DG_PAPER_AUTOMATION=1`).
 
 The app uses system curl. Data lives in `~/Library/Application Support/DeepGreen` on macOS or `%LOCALAPPDATA%\DeepGreen` on Windows. Use `--data PATH` to override it. Never commit local data or keys. Keep the desktop window (or `--headless` process) open for monitoring and scheduled actions. Check Alpaca directly for pending orders, missing fills or failed exits.
+
+## Work with the local agent
+
+**On demand** lets you choose a daily brief, weekend review or backtest audit. Add a public question if needed. **Automatic reviews** shows the next scheduled window, what triggered the latest automatic review and what the agent is doing. Scheduled reviews use neither your notes nor an open proposal.
+
+On the Paper desk, **Model & schedule** controls scheduled briefs. While DeepGreen is open, it attempts one brief per weekday from 13:00 UTC on quotes, positions and filings, and one Saturday review from 15:00 UTC on signal coverage and missing outcomes. With Autopilot and scheduled briefs enabled, a successful signal run also triggers a brief if the agent is free. Stopping Autopilot leaves scheduled briefs enabled. The sample desk runs on demand only.
+
+### Start a research experiment
+
+1. Open **Local agent → Open Markdown…** and select the [TFT architecture and RL study](Research/tft_architecture_rl_experiment.md) or [Kronos and Chronos study](Research/deepgreen_rl_posttraining_experiment_proposal.md). Use a public UTF-8 Markdown file up to 64 KiB.
+2. Choose **Start experiment plan**. DeepGreen checks historical replay on the active desk. Ollama uses guidance from the embedded W&B skills to prepare a local plan. **Browse skill catalog** lists all five guides and their references. These work without a source checkout or API key.
+3. In **Recent reports**, review the replay source and chronology, then **Export plan…** to a new JSON file. The sample replay uses fictional data. A preflight cannot establish candidate performance.
+4. In a separate authorized training environment, use [run_trial](Research/wandb_backtest.py) with the matching proposal, a reviewed training or scoring callback and a frozen evaluation dataset. It checks the proposal hash and logs each model's Rust replay alongside the training metrics. The proposals specify the trainer interfaces and evaluation gates. The desktop never runs Python or uploads results.
+
+For online tracking, set `WANDB_API_KEY` privately in the worker environment or a local `.env` supplied explicitly to the helper. The defaults are `WANDB_ENTITY=taltmann0818-wake-forest-university` and `WANDB_PROJECT=DeepGreen`. Use `./DeepGreen --env-file .env --check-env` to check local key presence without testing authentication. Keep secrets out of Markdown, configs and reports.
+
+For a local integration check, install `wandb` and `python-dotenv` in an isolated worker environment. From the checkout after a Mac build, run
+
+```bash
+DEEPGREEN_TEST_BINARY="$PWD/target/aarch64-apple-darwin/release/DeepGreen" \
+  WANDB_MODE=offline python -m unittest discover -v -s tests
+```
 
 ## Run the original TFT
 
@@ -95,7 +117,7 @@ DeepGreen includes a point-in-time historical replay engine implementing the res
 ./DeepGreen --backtest-verify examples/backtest.json
 ```
 
-- **Read-only MCP & local agent**: Launch `./DeepGreen --mcp [--data PATH]` for a stdio JSON-RPC 2.0 MCP server exposing `run_backtest`, `verify_backtest_chronology`, `list_backtest_runs`, `get_backtest_run`, `price_option_scenario`, and `get_research_summary`. In the dashboard **Local agent** tab, **Backtest audit (MCP)** invokes those same read-only tools with local Ollama. Simulated historical fills live in isolated SQLite tables (`backtest_runs`, `backtest_trades`) and never enter Alpaca order or fill tables. No broker or order tools are exposed to MCP or Ollama.
+- **Read-only MCP and local agent**. Launch `./DeepGreen --mcp [--data PATH]` for a stdio JSON-RPC 2.0 MCP server exposing `run_backtest`, `verify_backtest_chronology`, `list_backtest_runs`, `get_backtest_run`, `price_option_scenario`, `get_research_summary` and `read_wandb_skill`. In **Local agent**, **Backtest audit** can use these tools through local Ollama. Pass `{}` to `read_wandb_skill` to list embedded documents, then request a page with `{"document":"wandb-autoresearch/SKILL.md","offset":0}`. Follow `next_offset` until null. Simulated historical fills live in isolated SQLite tables (`backtest_runs`, `backtest_trades`) and never enter Alpaca order or fill tables.
 
 ## Research boundaries
 

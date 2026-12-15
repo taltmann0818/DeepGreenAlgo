@@ -506,7 +506,7 @@ pub fn global_banners<'a>(app: &'a DesktopApp, p: GlassPalette) -> Element<'a, M
             p,
             AlertTone::Ok,
             format!(
-                "Autopilot active: running TFT + Kronos + Chronos signals, Beta-Neutral MVO, local Ollama reviews, and Alpaca monitor every {mins} min."
+                "Autopilot runs signals and portfolio optimization every {mins} min. See Local agent for the review schedule."
             ),
         ));
     }
@@ -752,11 +752,14 @@ fn autopilot_focus_card<'a>(app: &'a DesktopApp, p: GlassPalette) -> Element<'a,
 
     let sub = if active {
         format!(
-            "Loop active every {mins} min across {wl_desc}: TFT + Kronos-small + Chronos-Bolt-small → Beta Neutralization & MVO → Local Ollama agent → Alpaca Paper {}",
+            "Signals and portfolio optimization every {mins} min across {wl_desc}. Agent reviews {}. Alpaca Paper {}",
+            if c["agent"] == true { "on" } else { "off" },
             if c["automation"].as_bool() == Some(true) && trade_ready {
-                "(auto orders live)."
+                "orders enabled."
+            } else if c["alpaca"] != true || s["paper_keys"] != true {
+                "sync off."
             } else {
-                "(monitoring / sync mode)."
+                "monitoring enabled."
             }
         )
     } else {
@@ -3669,145 +3672,472 @@ fn scenario_calculator_card<'a>(app: &'a DesktopApp, p: GlassPalette) -> Element
 
 /* ---------- Tab 6: Local Agent ---------- */
 
+fn agent_job(kind: &Value) -> &'static str {
+    match kind.as_str() {
+        Some("daily") => "Daily brief",
+        Some("research") => "Weekend review",
+        Some("backtest") => "Backtest audit",
+        Some("experiment") => "Experiment plan",
+        Some("probe") => "Model check",
+        _ => "Review",
+    }
+}
+
+fn monitoring_card<'a>(app: &'a DesktopApp, p: GlassPalette) -> Element<'a, Message> {
+    let s = &app.snapshot;
+    let cfg = &s["config"];
+    let scheduled = !app.demo && cfg["agent"] == true;
+    let after_signals = scheduled && cfg["autopilot"] == true;
+    let last = &s["agent_activity"]["automatic"];
+    let due = s["next_brief"].as_i64().unwrap_or_default();
+    let cadence = if app.demo {
+        "Sample reviews run on demand. The Paper desk keeps its own schedule.".into()
+    } else if !scheduled {
+        "Enable scheduled briefs in Settings to review quotes, positions and filings while DeepGreen runs.".into()
+    } else {
+        let next = if due <= s["at"].as_i64().unwrap_or(0) {
+            "Due when the agent is free".to_string()
+        } else {
+            format!("Next window · {}", fmt_dt(due))
+        };
+        format!("{next}\nWeekdays from 13:00 UTC · quotes, positions and filings.\nSaturday from 15:00 UTC · signal coverage and missing outcomes.")
+    };
+    let follow = if after_signals {
+        let interval = cfg["signal_interval_mins"]
+            .as_i64()
+            .unwrap_or(60)
+            .clamp(5, 1440);
+        let status = if s["signal_busy"] == true {
+            "Signals running"
+        } else {
+            "Autopilot on"
+        };
+        format!("{status} · {interval} min interval. Each successful signal run requests a daily brief if the agent is free.")
+    } else if scheduled {
+        "After signals · Off. Autopilot is off. Scheduled briefs still run.".into()
+    } else {
+        "After signals · Off".into()
+    };
+    let mut body = column![
+        text(cadence).size(13).color(p.ink_2),
+        rule_divider(p),
+        text(follow).size(13).color(p.ink_2),
+        text("Automated reviews never use your notes or proposals. The agent cannot place orders.")
+            .size(12)
+            .color(p.muted),
+    ]
+    .spacing(10);
+    if !last.is_null() {
+        body = body
+            .push(rule_divider(p))
+            .push(
+                text(format!(
+                    "{} · {}",
+                    val_str(&last["trigger"]),
+                    fmt_dt(last["finished"].as_i64().unwrap_or(0))
+                ))
+                .size(12)
+                .font(FONT_SEMIBOLD)
+                .color(p.muted),
+            )
+            .push(
+                text(val_str(&last["detail"]))
+                    .size(13)
+                    .color(if last["ok"] == false { p.neg } else { p.ink }),
+            );
+    }
+    padded_card(
+        p,
+        "Automatic reviews",
+        "While DeepGreen is running",
+        Some(
+            tag_pill(
+                p,
+                if after_signals {
+                    "Schedule + signals"
+                } else if scheduled {
+                    "Scheduled"
+                } else {
+                    "Off"
+                },
+                if scheduled {
+                    TagTone::Pos
+                } else {
+                    TagTone::Neutral
+                },
+            )
+            .into(),
+        ),
+        container(body).padding([16, 20]).into(),
+    )
+}
+
 fn agent_tab<'a>(app: &'a DesktopApp, p: GlassPalette) -> Element<'a, Message> {
     let s = &app.snapshot;
-    let llm_busy = s["llm_busy"].as_bool() == Some(true);
-    let model_name = val_str(&s["config"]["model"]);
-
+    let busy = s["llm_busy"] == true;
+    let latest = &s["agent_activity"]["latest"];
     let head = page_head(
         p,
-        "Local research agent",
-        if llm_busy {
-            "Working locally…".into()
-        } else {
-            format!("{model_name} · 127.0.0.1:11434")
-        },
-        vec![capsule_btn(
-            p,
-            "Model settings",
-            BtnKind::Default,
-            (!app.demo).then_some(Message::SelectTab(8)),
-            true,
-        )
-        .into()],
+        "Local agent",
+        format!("Ollama · {} · read-only", val_str(&s["config"]["model"])),
+        vec![
+            capsule_btn(
+                p,
+                "Check model",
+                BtnKind::Default,
+                (!busy).then(|| Message::RunJob("probe".into())),
+                true,
+            )
+            .into(),
+            capsule_btn(
+                p,
+                "Model & schedule",
+                BtnKind::Default,
+                (!app.demo).then_some(Message::SelectTab(8)),
+                true,
+            )
+            .into(),
+        ],
     );
+    let (label, tone) = if busy {
+        ("Running", TagTone::Accent)
+    } else if latest["ok"] == false {
+        ("Failed", TagTone::Bad)
+    } else if latest["ok"] == true {
+        ("Complete", TagTone::Pos)
+    } else {
+        ("Idle", TagTone::Neutral)
+    };
+    let state = if latest.is_null() {
+        "Choose a review or open a research proposal to start.".to_string()
+    } else {
+        let stamp = latest[if busy { "started" } else { "finished" }]
+            .as_i64()
+            .unwrap_or_default();
+        format!(
+            "{} · {} · {}    {}",
+            val_str(&latest["trigger"]),
+            agent_job(&latest["kind"]),
+            fmt_dt(stamp),
+            val_str(&latest["detail"])
+        )
+    };
+    let status = container(
+        row![
+            tag_pill(p, label, tone),
+            text(state).size(13).color(p.ink).width(Length::Fill)
+        ]
+        .spacing(10)
+        .align_y(Alignment::Center),
+    )
+    .padding([10, 14])
+    .width(Length::Fill)
+    .style(well_style(p, 14.0));
 
+    let kind = app.brief_kind;
+    let (run, hint) = match kind {
+        "research" => (
+            "Run weekend review",
+            "Check all six signal families for missing outcomes and fragile results.",
+        ),
+        "backtest" => (
+            "Run backtest audit",
+            "Use read-only MCP tools to compare both ledgers, chronology and controls.",
+        ),
+        _ => (
+            "Run daily brief",
+            "Review stale quotes, open positions and new filings.",
+        ),
+    };
+    let count = app.note_content.text().chars().count();
     let prompt_card = padded_card(
         p,
-        "Research prompt",
-        "Public-data synthesis & audit",
+        "On demand",
+        "Choose a task and optionally add public context.",
         None,
         container(
             column![
-                text("Runs against local Ollama. Only use public notes. Backtest audit can invoke read-only MCP tools. The agent cannot place trades.")
-                    .size(13)
-                    .color(p.muted),
-                column![
-                    text("Optional public evidence").size(12.5).font(FONT_SEMIBOLD).color(p.ink),
-                    text_editor(&app.note_content)
-                        .placeholder("Paste disclosure excerpts or a question to investigate.")
-                        .on_action(Message::NoteAction)
-                        .height(115)
-                        .padding([10, 12])
-                        .style(glass_editor_style(p)),
-                ]
-                .spacing(6),
+                container(
+                    row![
+                        seg_chip(
+                            p,
+                            "Daily brief",
+                            kind == "daily",
+                            Message::SelectBrief("daily")
+                        ),
+                        seg_chip(
+                            p,
+                            "Weekend review",
+                            kind == "research",
+                            Message::SelectBrief("research")
+                        ),
+                        seg_chip(
+                            p,
+                            "Backtest audit",
+                            kind == "backtest",
+                            Message::SelectBrief("backtest")
+                        ),
+                    ]
+                    .spacing(2)
+                )
+                .padding(3)
+                .style(well_style(p, 999.0)),
+                text(hint).size(13).color(p.ink_2),
+                text_editor(&app.note_content)
+                    .placeholder("Public notes or a question for this review…")
+                    .on_action(Message::NoteAction)
+                    .height(80)
+                    .padding([10, 12])
+                    .style(glass_editor_style(p)),
                 row![
-                    capsule_btn(p, "Daily brief", BtnKind::Primary, (!llm_busy).then(|| Message::RunJob("daily".into())), false),
-                    capsule_btn(p, "Weekend review", BtnKind::Default, (!llm_busy).then(|| Message::RunJob("research".into())), false),
-                    capsule_btn(p, "Backtest audit (MCP)", BtnKind::Default, (!llm_busy).then(|| Message::RunJob("backtest".into())), false),
-                    capsule_btn(p, "Check model", BtnKind::Default, (!llm_busy).then(|| Message::RunJob("probe".into())), false),
+                    capsule_btn(
+                        p,
+                        run,
+                        BtnKind::Primary,
+                        (!busy && count <= 3500).then(|| Message::RunJob(kind.into())),
+                        false
+                    ),
+                    space::horizontal(),
+                    text(format!("{count} / 3,500"))
+                        .size(12)
+                        .color(if count > 3500 { p.neg } else { p.muted }),
                 ]
-                .spacing(8),
+                .align_y(Alignment::Center)
             ]
-            .spacing(12),
+            .spacing(10),
         )
         .padding([16, 20])
         .into(),
     );
 
-    let mut left_col = column![prompt_card].spacing(16).width(Length::FillPortion(2));
-    if let Some(briefs) = s["briefs"].as_array() {
-        for b in briefs {
-            let kind = match b["kind"].as_str().unwrap_or("") {
-                "daily" => "Daily brief",
-                "backtest" => "Backtest audit (MCP)",
-                _ => "Weekend review",
-            };
-            let mcp_used = b["mcp_tools"]
-                .as_array()
-                .filter(|a| !a.is_empty())
-                .map(|a| {
-                    format!(
-                        " · MCP: {}",
-                        a.iter().filter_map(|x| x.as_str()).collect::<Vec<_>>().join(", ")
+    let mut setup = column![
+        text(if app.demo {
+            "Check the fictional replay and prepare a plan with W&B guidance. Use the Paper desk for workspace data."
+        } else {
+            "Check workspace replay chronology and prepare a plan with W&B guidance. Training and uploads run separately."
+        }).size(13).color(p.ink_2),
+    ].spacing(10);
+    if let Some((name, contents)) = &app.proposal {
+        let title = contents
+            .lines()
+            .find(|s| s.starts_with("# "))
+            .unwrap_or(name);
+        setup = setup
+            .push(
+                container(
+                    column![
+                        text(
+                            title
+                                .trim_start_matches("# ")
+                                .chars()
+                                .take(110)
+                                .collect::<String>()
+                        )
+                        .size(13)
+                        .font(FONT_SEMIBOLD)
+                        .color(p.ink),
+                        text(format!("{name} · {} bytes", contents.len()))
+                            .size(12)
+                            .color(p.muted)
+                    ]
+                    .spacing(4),
+                )
+                .padding(10)
+                .width(Length::Fill)
+                .style(well_style(p, 10.0)),
+            )
+            .push(
+                row![
+                    capsule_btn(
+                        p,
+                        "Start experiment plan",
+                        BtnKind::Primary,
+                        (!busy).then(|| Message::RunJob("experiment".into())),
+                        false
+                    ),
+                    capsule_btn(
+                        p,
+                        "Remove",
+                        BtnKind::Default,
+                        Some(Message::ClearProposal),
+                        true
                     )
-                })
-                .unwrap_or_default();
-            let sub = format!(
-                "{} · {}{}",
-                fmt_dt(b["at"].as_i64().unwrap_or(0)),
-                val_str(&b["model"]),
-                mcp_used
+                ]
+                .spacing(8)
+                .align_y(Alignment::Center),
             );
+    }
+    let proposal = padded_card(
+        p,
+        "Research proposal",
+        "Public Markdown · up to 64 KiB",
+        Some(
+            capsule_btn(
+                p,
+                if app.proposal.is_some() {
+                    "Replace…"
+                } else {
+                    "Open Markdown…"
+                },
+                BtnKind::Default,
+                Some(Message::PickProposal),
+                true,
+            )
+            .into(),
+        ),
+        container(setup).padding([16, 20]).into(),
+    );
+
+    let mut left_col = column![
+        prompt_card,
+        proposal,
+        text("Recent reports")
+            .size(18)
+            .font(FONT_SEMIBOLD)
+            .color(p.ink)
+    ]
+    .spacing(16)
+    .width(Length::FillPortion(3));
+    if let Some(briefs) = s["briefs"].as_array() {
+        if briefs.is_empty() {
+            left_col = left_col.push(
+                text("Completed reviews and experiment plans will appear here.")
+                    .size(13)
+                    .color(p.muted),
+            );
+        }
+        for b in briefs {
+            let kind = agent_job(&b["kind"]);
+            let mut sub = format!(
+                "{} · {}",
+                fmt_dt(b["at"].as_i64().unwrap_or(0)),
+                val_str(&b["model"])
+            );
+            if let Some(tools) = b["mcp_tools"].as_array().filter(|a| !a.is_empty()) {
+                sub.push_str(&format!(
+                    " · {}",
+                    tools
+                        .iter()
+                        .filter_map(Value::as_str)
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                ));
+            }
             let rep = &b["report"];
+            let mut details = column![].spacing(6);
+            if let Some(check) = b.get("preflight") {
+                let hash = b["proposal_sha256"]
+                    .as_str()
+                    .unwrap_or("")
+                    .chars()
+                    .take(12)
+                    .collect::<String>();
+                let mut result = format!(
+                    "{} · {} · SHA-256 {hash}",
+                    val_str(&check["source"]),
+                    val_str(&check["status"])
+                );
+                if let Some(n) = check["decisions"].as_u64() {
+                    result.push_str(&format!(
+                        "\n{n} decisions · {} quarantined · {} capped / {} uncapped fills",
+                        check["quarantined"], check["capped_fills"], check["uncapped_fills"]
+                    ));
+                }
+                details = details
+                    .push(text(result).size(12).font(FONT_SEMIBOLD).color(p.ink_2))
+                    .push(
+                        text("Existing data only · no candidate trained or uploaded")
+                            .size(12)
+                            .color(p.muted),
+                    )
+                    .push(capsule_btn(
+                        p,
+                        "Export plan…",
+                        BtnKind::Default,
+                        Some(Message::ExportPlan(b.clone())),
+                        true,
+                    ))
+                    .push(rule_divider(p));
+            }
+            for (label, key) in [
+                ("Summary", "summary"),
+                ("Risk", "risk"),
+                ("Next test", "next_test"),
+            ] {
+                details = details
+                    .push(text(label).size(13).font(FONT_BOLD).color(p.ink))
+                    .push(text(val_str(&rep[key])).size(13).color(p.ink_2));
+            }
             left_col = left_col.push(padded_card(
                 p,
                 kind,
                 sub,
-                None,
-                container(
-                    column![
-                        text("Summary").size(13).font(FONT_BOLD).color(p.ink),
-                        text(val_str(&rep["summary"])).size(13).color(p.ink_2),
-                        text("Risk").size(13).font(FONT_BOLD).color(p.ink),
-                        text(val_str(&rep["risk"])).size(13).color(p.ink_2),
-                        text("Next test").size(13).font(FONT_BOLD).color(p.ink),
-                        text(val_str(&rep["next_test"])).size(13).color(p.ink_2),
-                    ]
-                    .spacing(6),
-                )
-                .padding([16, 20])
-                .into(),
+                Some(
+                    tag_pill(
+                        p,
+                        b["trigger"].as_str().unwrap_or("Earlier report"),
+                        TagTone::Neutral,
+                    )
+                    .into(),
+                ),
+                container(details).padding([16, 20]).into(),
             ));
         }
     }
-
+    let skills = padded_card(p, "W&B skills", "Embedded in DeepGreen", None,
+        container(column![
+            text("Plans use Autoresearch for trial limits, Primary for run comparisons and Eval Tables for review.").size(13).color(p.ink_2),
+            text(if app.demo { "Sample desk · offline guidance" }
+                else if s["sources"]["wandb"] == true { "API key set · access untested" }
+                else { "API key unset · local plans still work" }).size(12).color(p.muted),
+            capsule_btn(p, "Browse skill catalog", BtnKind::Default, app.mcp_tools.as_ref().map(|_| Message::InspectMcp("read_wandb_skill".into())), true)
+        ].spacing(10)).padding([16, 20]).into());
     let dir = val_str(&s["directory"]);
     let mcp_cmd = if app.demo {
         "DeepGreen --mcp".to_string()
     } else {
-        format!("DeepGreen --mcp --data {dir}")
+        format!("DeepGreen --mcp --data \"{dir}\"")
     };
     let mut mcp_col = column![
         container(text(mcp_cmd).size(12).font(FONT_MONO).color(p.ink))
             .width(Length::Fill)
             .padding([10, 12])
             .style(well_style(p, 11.0)),
-        text("Exposes only read-only tools: run_backtest, verify_backtest_chronology, list_backtest_runs, get_backtest_run, price_option_scenario, get_research_summary.")
+        text("Inspect local studies, test scenarios or read a bundled guide. No broker access.")
             .size(12.5)
             .color(p.muted),
-        capsule_btn(p, "Inspect MCP schema", BtnKind::Primary, Some(Message::LoadMcpTools), true),
+        capsule_btn(
+            p,
+            "Inspect MCP schema",
+            BtnKind::Primary,
+            Some(Message::LoadMcpTools),
+            true
+        ),
     ]
     .spacing(10);
 
     if let Some(tools) = &app.mcp_tools {
-        for (idx, t) in tools.iter().enumerate() {
-            if idx == 0 {
-                mcp_col = mcp_col.push(rule_divider(p));
-            } else {
-                mcp_col = mcp_col.push(rule_divider(p));
-            }
+        for t in tools {
+            mcp_col = mcp_col.push(rule_divider(p));
             let tname = val_str(&t["name"]);
             mcp_col = mcp_col.push(
                 row![
                     column![
-                        text(tname.clone()).size(13).font(FONT_SEMIBOLD).color(p.ink),
+                        text(tname.clone())
+                            .size(13)
+                            .font(FONT_SEMIBOLD)
+                            .color(p.ink),
                         text(val_str(&t["description"])).size(11.5).color(p.muted),
                     ]
                     .spacing(2)
                     .width(Length::Fill),
-                    capsule_btn(p, "Run", BtnKind::Default, Some(Message::InspectMcp(tname)), true),
+                    capsule_btn(
+                        p,
+                        "Run",
+                        BtnKind::Default,
+                        Some(Message::InspectMcp(tname)),
+                        true
+                    ),
                 ]
                 .align_y(Alignment::Center)
                 .spacing(10),
@@ -3823,12 +4153,13 @@ fn agent_tab<'a>(app: &'a DesktopApp, p: GlassPalette) -> Element<'a, Message> {
         container(mcp_col).padding([16, 20]).into(),
     );
 
-    let right_col = column![mcp_card, logs_card(app, p, 4)]
+    let right_col = column![monitoring_card(app, p), skills, mcp_card]
         .spacing(16)
-        .width(Length::FillPortion(1));
+        .width(Length::FillPortion(2));
 
     column![
         head,
+        status,
         row![left_col, right_col].spacing(16).width(Length::Fill),
     ]
     .spacing(16)
@@ -3969,7 +4300,7 @@ fn settings_tab<'a>(app: &'a DesktopApp, p: GlassPalette) -> Element<'a, Message
                     |v| Message::UpdateSettingsForm(SettingsField::Model(v)),
                 ),
                 rule_divider(p),
-                settings_toggle(p, "Schedule daily and weekend briefs", sf.agent, |b| Message::UpdateSettingsForm(SettingsField::Agent(b))),
+                settings_toggle(p, "Schedule briefs and review successful Autopilot signals", sf.agent, |b| Message::UpdateSettingsForm(SettingsField::Agent(b))),
                 text("Weekdays at 13:00 UTC and Saturdays at 15:00 UTC while the application is running.")
                     .size(12)
                     .color(p.muted),

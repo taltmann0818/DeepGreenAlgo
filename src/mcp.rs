@@ -103,6 +103,18 @@ pub fn tool_definitions() -> Value {
             }
         },
         {
+            "name": "read_wandb_skill",
+            "description": "Read bundled W&B guidance only. Omit document to list IDs. Pass an exact returned ID and optional character offset to read a page. No filesystem, code execution or API access.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "document": {"type":"string"},
+                    "offset": {"type":"integer", "minimum":0}
+                },
+                "additionalProperties": false
+            }
+        },
+        {
             "name": "get_research_summary",
             "description": "Read current cross-sectional Spearman IC, top-minus-bottom spreads, and observation counts from the research ledger.",
             "inputSchema": {
@@ -223,6 +235,7 @@ pub fn compact_report(report: &BacktestReport) -> Value {
 
 pub fn call_tool(app: &App, name: &str, args: &Value) -> R<Value> {
     match name {
+        "read_wandb_skill" => crate::experiment::read_skill(args),
         "run_backtest" => {
             let ds = resolve_dataset(app, args)?;
             let mut cfg = parse_config(args)?;
@@ -427,6 +440,7 @@ mod tests {
             .map(|t| t["name"].as_str().unwrap())
             .collect();
         assert!(names.contains(&"run_backtest"));
+        assert!(names.contains(&"read_wandb_skill"));
         assert!(names.contains(&"verify_backtest_chronology"));
         assert!(names.contains(&"price_option_scenario"));
         assert!(!names.iter().any(|n| n.contains("order") || n.contains("buy") || n.contains("sell")));

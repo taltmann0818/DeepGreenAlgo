@@ -1039,6 +1039,10 @@ pub fn collect_payload(app: &App, instance_override: Option<&str>) -> R<Telemetr
             let (brief_id, at_utc, raw_json) = item.map_err(err)?;
             next_wm.last_brief_id = next_wm.last_brief_id.max(brief_id);
             let b: Value = serde_json::from_str(&raw_json).unwrap_or(Value::Null);
+            // Experiment plans can quote user-selected Markdown. Keep them local.
+            if b["kind"] == "experiment" {
+                continue;
+            }
             briefs.push(BriefRow {
                 brief_id,
                 at_utc,
@@ -2180,6 +2184,9 @@ mod tests {
             )
             .unwrap();
 
+        db.conn.execute("INSERT INTO briefs(t,v) VALUES(?1,?2)",
+            params![t, json!({"kind":"experiment","report":{"summary":"Local proposal"}}).to_string()]
+        ).unwrap();
         // Latest alpha output (allowed) + raw signal_history.inputs (MUST be excluded!)
         put(
             &db.conn,

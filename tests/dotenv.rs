@@ -28,6 +28,7 @@ fn init_and_check_are_offline_private_and_portable() {
         for (k, _) in env::vars_os() {
             if [
                 "DG_",
+                "WANDB_",
                 "FRED_",
                 "COURTLISTENER_",
                 "POLYGON_",
@@ -63,7 +64,8 @@ fn init_and_check_are_offline_private_and_portable() {
         assert_eq!(fs::metadata(&path).unwrap().permissions().mode() & 0o077, 0);
     }
     let original="\u{feff}DG_ALPACA_PAPER_KEY=privatetest1\r\nDG_ALPACA_PAPER_SECRET=privatetest2\r\nDG_SEC_USER_AGENT='Name privatetest@example.org'\r\nFRED_API_KEY=privatetest3\r\nDG_AZURE_SQL_SERVER=test.database.windows.net\r\nDG_AZURE_SQL_DATABASE=deepgreen_ops\r\nDG_AZURE_SQL_USER=dg_ops\r\nDG_AZURE_SQL_PASSWORD=privatetest4\r\nDG_AZURE_SQL_ENABLED=1\r\n";
-    fs::write(&path, original).unwrap();
+    let original = format!("{original}WANDB_API_KEY=privatetest5\r\n");
+    fs::write(&path, &original).unwrap();
     run(&["--init-env"], false);
     assert_eq!(fs::read_to_string(&path).unwrap(), original);
     let status = run(&["--check-env"], true);
@@ -71,6 +73,7 @@ fn init_and_check_are_offline_private_and_portable() {
         status.contains("Alpaca Paper  set")
             && status.contains("Alpaca market data  set")
             && status.contains("FRED  set")
+            && status.contains("Weights & Biases API key  set")
             && status.contains("Azure SQL telemetry  set")
             && status.contains("Azure SQL switch  1")
     );

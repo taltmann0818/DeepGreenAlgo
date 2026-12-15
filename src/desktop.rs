@@ -573,6 +573,14 @@ pub enum Message {
     PriceScenario,
 
     NoteAction(text_editor::Action),
+    SelectBrief(&'static str),
+    PickProposal,
+    ProposalPicked {
+        for_demo: bool,
+        result: Option<R<(String, String)>>,
+    },
+    ClearProposal,
+    ExportPlan(Value),
     LoadMcpTools,
     InspectMcp(String),
     McpArgsAction(text_editor::Action),
@@ -633,6 +641,8 @@ pub struct DesktopApp {
     pub eq_hover: Option<(i64, Option<f64>, Option<f64>)>,
 
     pub note_content: text_editor::Content,
+    pub brief_kind: &'static str,
+    pub proposal: Option<(String, String)>,
     pub mcp_tools: Option<Vec<Value>>,
     pub mcp_args_content: text_editor::Content,
 
@@ -710,6 +720,8 @@ impl DesktopApp {
             bt_scenario: None,
             eq_hover: None,
             note_content: text_editor::Content::new(),
+            brief_kind: "daily",
+            proposal: None,
             mcp_tools: None,
             mcp_args_content: text_editor::Content::with_text("{}"),
             settings_form,
@@ -1402,6 +1414,8 @@ impl DesktopApp {
                     return Task::none();
                 }
                 self.demo = demo;
+                self.proposal = None;
+                self.note_content = text_editor::Content::new();
                 self.inspector = None;
                 self.confirm = None;
                 self.closing_sheet = false;
@@ -1830,10 +1844,13 @@ impl DesktopApp {
             Message::RunJob(kind) => {
                 let for_demo = self.demo;
                 let app = self.current_app();
-                let note = if matches!(kind.as_str(), "daily" | "research" | "backtest" | "probe") {
-                    self.note_content.text()
-                } else {
-                    String::new()
+                let note = match kind.as_str() {
+                    "experiment" => {
+                        let Some((_, text)) = &self.proposal else { return Task::none() };
+                        text.clone()
+                    }
+                    "daily" | "research" | "backtest" => self.note_content.text(),
+                    _ => String::new(),
                 };
                 spawn_dispatch(
                     app,
@@ -1955,6 +1972,48 @@ impl DesktopApp {
                 self.note_content.perform(action);
                 Task::none()
             }
+            Message::SelectBrief(kind) => {
+                self.brief_kind = kind;
+                Task::none()
+            }
+            Message::PickProposal => {
+                let for_demo = self.demo;
+                Task::perform(pick_proposal(), move |result| Message::ProposalPicked {
+                    for_demo,
+                    result,
+                })
+            }
+            Message::ProposalPicked { for_demo, result } => {
+                if for_demo == self.demo {
+                    match result {
+                        Some(Ok(file)) => self.proposal = Some(file),
+                        Some(Err(e)) => {
+                            self.proposal = None;
+                            self.show_toast(e, true);
+                        }
+                        None => {}
+                    }
+                }
+                Task::none()
+            }
+            Message::ClearProposal => {
+                self.proposal = None;
+                Task::none()
+            }
+            Message::ExportPlan(plan) => Task::perform(
+                async move {
+                    use std::io::Write;
+                    let Some(path) = save_json_file("DeepGreen-plan.json".into()).await else {
+                        return Ok("Export cancelled".into());
+                    };
+                    let bytes = serde_json::to_vec_pretty(&plan).map_err(|e| e.to_string())?;
+                    std::fs::File::create_new(&path)
+                        .and_then(|mut f| f.write_all(&bytes))
+                        .map_err(|e| format!("Choose a new file for this plan ({})", e.kind()))?;
+                    Ok("Saved experiment plan".into())
+                },
+                Message::ExportWorkspaceDone,
+            ),
             Message::LoadMcpTools => {
                 let app = self.current_app();
                 spawn_dispatch(
@@ -1965,7 +2024,14 @@ impl DesktopApp {
             }
             Message::InspectMcp(name) => {
                 self.mcp_args_content = text_editor::Content::with_text(default_mcp_args(&name));
-                self.open_sheet(InspectorKind::McpTool { name, output: None });
+                let output = if name == "read_wandb_skill" {
+                    crate::experiment::read_skill(&json!({}))
+                        .ok()
+                        .and_then(|v| serde_json::to_string_pretty(&v).ok())
+                } else {
+                    None
+                };
+                self.open_sheet(InspectorKind::McpTool { name, output });
                 Task::none()
             }
             Message::McpArgsAction(action) => {
@@ -2317,6 +2383,23 @@ fn heartbeat_stream() -> impl iced::futures::Stream<Item = Message> {
     })
 }
 
+async fn pick_proposal() -> Option<R<(String, String)>> {
+    let mut dialog = rfd::AsyncFileDialog::new().add_filter("Research proposal", &["md"]);
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = exe
+            .ancestors()
+            .skip(1)
+            .take(4)
+            .map(|dir| dir.join("Research"))
+            .find(|dir| dir.is_dir())
+        {
+            dialog = dialog.set_directory(dir);
+        }
+    }
+    let handle = dialog.pick_file().await?;
+    Some(crate::experiment::load(handle.path()).map(|text| (handle.file_name(), text)))
+}
+
 async fn pick_json_file() -> Option<PathBuf> {
     let handle = rfd::AsyncFileDialog::new()
         .add_filter("JSON", &["json"])
@@ -2356,7 +2439,7 @@ fn default_mcp_args(name: &str) -> &'static str {
     match name {
         "run_backtest" | "verify_backtest_chronology" => "{\n  \"source\": \"sample\"\n}",
         "list_backtest_runs" => "{\n  \"limit\": 10\n}",
-        "get_backtest_run" => "{\n  \"id\": \"\"\n}",
+        "get_backtest_run" => "{\n  \"run_id\": \"\"\n}",
         "price_option_scenario" => "{\n  \"right\": \"put\",\n  \"entry_spot\": 10.0,\n  \"exit_spot\": 9.7,\n  \"strike\": 10.0,\n  \"entry_days\": 35,\n  \"exit_days\": 28,\n  \"entry_bid\": 0.46,\n  \"entry_ask\": 0.49\n}",
         _ => "{}",
     }
@@ -2434,4 +2517,41 @@ pub fn run(normal: Arc<App>, demo_app: Arc<App>) -> R<()> {
     .antialiasing(true)
     .run()
     .map_err(|e| format!("Desktop UI error: {e}"))
+}
+
+#[cfg(test)]
+mod agent_view_tests {
+    use super::*;
+
+    #[test]
+    fn agent_tab_accepts_both_plans_and_clears_on_desk_change() {
+        let desk = || Arc::new(App::new(PathBuf::new(), true).unwrap());
+        let (mut ui, _) = DesktopApp::boot(desk(), desk());
+        let _ = ui.update(Message::SelectTab(6));
+        for file in [
+            "Research/tft_architecture_rl_experiment.md",
+            "Research/deepgreen_rl_posttraining_experiment_proposal.md",
+        ] {
+            let proposal = crate::experiment::load(std::path::Path::new(file)).unwrap();
+            let _ = ui.update(Message::ProposalPicked {
+                for_demo: false,
+                result: Some(Ok((file.to_string(), proposal))),
+            });
+            assert!(ui.proposal.is_some());
+            ui.snapshot["config"]["agent"] = json!(true);
+            ui.snapshot["config"]["autopilot"] = json!(true);
+            ui.snapshot["agent_activity"]["latest"] = json!({
+                "trigger":"After signals", "kind":"daily", "started":DEMO_START, "detail":"Reviewing filings"
+            });
+            ui.snapshot["llm_busy"] = json!(true);
+            let _ = ui.view();
+        }
+        let _ = ui.update(Message::SetDemoMode(true));
+        assert!(ui.proposal.is_none());
+        let _ = ui.update(Message::ProposalPicked {
+            for_demo: false,
+            result: Some(Ok(("late.md".into(), "old desk".into()))),
+        });
+        assert!(ui.proposal.is_none());
+    }
 }

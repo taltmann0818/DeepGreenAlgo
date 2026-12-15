@@ -10,6 +10,7 @@ mod chronos;
 mod desktop;
 mod engine;
 mod environment;
+mod experiment;
 mod forecast;
 mod glass;
 mod ingest;
@@ -61,6 +62,7 @@ pub struct App {
     sec_busy: AtomicBool,
     paper_busy: AtomicBool,
     llm_busy: AtomicBool,
+    agent_activity: Mutex<Value>,
     signal_busy: AtomicBool,
     azure_busy: AtomicBool,
     progress: Mutex<Value>,
@@ -87,6 +89,7 @@ impl App {
             sec_busy: AtomicBool::new(false),
             paper_busy: AtomicBool::new(false),
             llm_busy: AtomicBool::new(false),
+            agent_activity: Mutex::new(json!({})),
             signal_busy: AtomicBool::new(false),
             azure_busy: AtomicBool::new(false),
             progress: Mutex::new(json!({
@@ -280,15 +283,31 @@ impl App {
         });
         Ok(())
     }
+    fn agent_step(&self, detail: &str) {
+        if let Ok(mut activity) = self.agent_activity.lock() {
+            activity["latest"]["detail"] = json!(detail);
+        }
+    }
     fn start(self: &Arc<Self>, job: &str, note: String) -> R<()> {
+        self.start_from(job, note, "Manual")
+    }
+    fn start_from(self: &Arc<Self>, job: &str, note: String, trigger: &'static str) -> R<()> {
         if !matches!(
             job,
-            "research" | "daily" | "backtest" | "sec" | "probe" | "signals"
+            "research" | "daily" | "backtest" | "experiment" | "sec" | "probe" | "signals"
         ) {
             return Err("Unknown job".into());
         }
         let sec = job == "sec";
         let sig = job == "signals";
+        if job == "experiment" {
+            experiment::validate(&note)?;
+        } else if !sec
+            && !sig
+            && (note.chars().count() > 3500 || environment::contains_secret(&note))
+        {
+            return Err("Use up to 3,500 characters of public notes without credentials".into());
+        }
         let busy = if sec {
             &self.sec_busy
         } else if sig {
@@ -298,6 +317,12 @@ impl App {
         };
         if busy.swap(true, Ordering::AcqRel) {
             return Err("Job already running".into());
+        }
+        if !sec && !sig {
+            if let Ok(mut activity) = self.agent_activity.lock() {
+                activity["latest"] = json!({"trigger": trigger, "kind": job, "started": now(),
+                    "detail": "Checking the configured Ollama model"});
+            }
         }
         let job = job.to_string();
         let app = Arc::clone(self);
@@ -315,7 +340,7 @@ impl App {
                     if let Ok(cfg) = app_clone_config(&app) {
                         if cfg.autopilot {
                             if cfg.agent && !app.llm_busy.load(Ordering::Acquire) {
-                                let _ = app.start("daily", String::new());
+                                let _ = app.start_from("daily", String::new(), "After signals");
                             }
                             if cfg.alpaca
                                 && alpaca::enabled()
@@ -352,13 +377,24 @@ impl App {
                 })()
             } else {
                 app.append_progress_step("agent", &format!("Running local agent ({job})"));
-                let r = ops::brief(&app, &job, &note);
+                let r = ops::brief(&app, &job, &note, trigger);
                 match &r {
                     Ok(m) => app.append_progress_step("agent", m),
                     Err(e) => app.append_progress_step("agent", e),
                 }
                 r
             };
+            if !sec && !sig {
+                if let Ok(mut activity) = app.agent_activity.lock() {
+                    let detail = result.as_ref().unwrap_or_else(|e| e);
+                    activity["latest"]["detail"] = json!(environment::redact_secrets(detail));
+                    activity["latest"]["ok"] = json!(result.is_ok());
+                    activity["latest"]["finished"] = json!(now());
+                    if trigger != "Manual" {
+                        activity["automatic"] = activity["latest"].clone();
+                    }
+                }
+            }
             match result {
                 Ok(s) => app.event(&job, &s),
                 Err(e) => app.event("Error", &format!("{job} · {e}")),
@@ -430,7 +466,7 @@ fn schedule_pass(app: &Arc<App>) -> R<()> {
         }
         let k = format!("auto-{key}");
         if cfg.agent && !get(&app.db()?.conn, &k, false)? && !app.llm_busy.load(Ordering::Acquire) {
-            app.start(kind, String::new())?;
+            app.start_from(kind, String::new(), "Scheduled")?;
             put(&app.db()?.conn, &k, &true)?;
         }
     }
@@ -469,6 +505,14 @@ pub(crate) fn dispatch(app: &Arc<App>, v: &Value) -> R<Value> {
             view["paper_busy"] = json!(app.paper_busy.load(Ordering::Acquire));
             view["sec_busy"] = json!(app.sec_busy.load(Ordering::Acquire));
             view["llm_busy"] = json!(app.llm_busy.load(Ordering::Acquire));
+            view["agent_activity"] = app.agent_activity.lock().map_err(|_| "Agent status unavailable")?.clone();
+            if !app.demo && view["config"]["agent"] == true {
+                let attempted = match ops::schedule(t) {
+                    Some(kind) => get(&db.conn, &format!("auto-{kind}-{}", day(t)), false)?,
+                    None => false,
+                };
+                view["next_brief"] = json!(ops::next_brief(t, attempted));
+            }
             view["signal_busy"] = json!(app.signal_busy.load(Ordering::Acquire));
             view["azure_ready"] = json!(!app.demo && environment::azure_ready());
             view["azure_enabled"] = json!(!app.demo && environment::azure_enabled());
@@ -745,7 +789,7 @@ pub(crate) fn dispatch(app: &Arc<App>, v: &Value) -> R<Value> {
             azure::trigger_if_active(app);
             "Saved local preferences".into()
         }
-        "research" | "daily" | "backtest" | "probe" | "sec" => {
+        "research" | "daily" | "backtest" | "experiment" | "probe" | "sec" => {
             if action == "sec" {
                 let last = get(&app.db()?.conn, "last_attempt", 0i64)?;
                 if t - last < 60 {
@@ -754,7 +798,7 @@ pub(crate) fn dispatch(app: &Arc<App>, v: &Value) -> R<Value> {
                 put(&app.db()?.conn, "last_attempt", &t)?;
             }
             app.start(action, v["note"].as_str().unwrap_or("").to_owned())?;
-            "Started. See the activity log for results.".into()
+            if action == "sec" { "Started SEC check.".into() } else { "Started. Follow progress on Local agent.".into() }
         }
         _ => return Err("Action unavailable in this workspace".into()),
     };
@@ -873,6 +917,7 @@ fn run() -> R<()> {
     }
     if args.iter().any(|a| a == "--self-test") {
         tft::config()?;
+        experiment::check_bundle()?;
         let a = App::new(PathBuf::new(), true)?;
         let snap = a.db()?.snapshot(DEMO_START)?;
         if snap["rankings"].as_array().is_none_or(|r| r.len() != 10) {
