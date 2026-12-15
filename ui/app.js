@@ -1685,7 +1685,7 @@ function filings() {
   return (
     title(
       "SEC filings",
-      "Metadata from EDGAR for your watchlist. Review the original document before drawing conclusions.",
+      "Public submissions and evidence reviews for the monitored issuers.",
       btn(
         state.sec_busy ? "Checking…" : "Check SEC",
         "sec",
@@ -1694,6 +1694,7 @@ function filings() {
         state.sec_busy || !state.config.edgar,
       ) + go(8, "Edit watchlist"),
     ) +
+    (!demo ? archiveCard() : "") +
     card(
       "Recent records",
       "Up to 60 records ordered by first local observation.",
@@ -1714,7 +1715,7 @@ function filings() {
           )
         : blank(
             "No SEC records yet",
-            "Enable the SEC monitor and add an issuer CIK to begin collecting records.",
+            "Enable SEC monitoring in Settings to collect filings for the signal watchlist.",
             go(8, "Configure"),
           ),
     ) +
@@ -2583,7 +2584,7 @@ function settings() {
               "watchlist",
               "Signal watchlist",
               (c.watchlist || []).join(", "),
-              'Use "UNIVERSE" (or "*") for full US equity universe discovery, or up to 1,500 comma-separated symbols.',
+              'Use "UNIVERSE" for the forecast screen of up to 150 US equities, or list up to 1,500 comma-separated symbols.',
             ) +
               field(
                 "signal_interval_mins",
@@ -2603,18 +2604,14 @@ function settings() {
                 String(c.max_positions ?? 30),
                 "Maximum active target positions (1–100).",
               ) +
-              check("autopilot", "Enable autonomous signal + agent + broker loop") +
-              check(
-                "auto_verify_events",
-                "Auto-verify generated rows backed by fresh SEC / News / Court evidence",
-              ),
+              check("autopilot", "Schedule signals independently of evidence review"),
           ),
         ),
     ) +
     stack(
       card(
-        "SEC watchlist",
-        "Public filing metadata only",
+        "SEC collection",
+        "Evidence archive · collection works with automation off",
         pad(
           field(
             "contact",
@@ -2624,13 +2621,19 @@ function settings() {
               ? "DG_SEC_USER_AGENT overrides this saved contact."
               : "Include your name and an email address for SEC requests.",
           ) +
-            field(
-              "ciks",
-              "Issuer CIKs",
-              c.ciks.join(", "),
-              "Up to 20 identifiers, separated by commas.",
-            ) +
-            check("edgar", "Check EDGAR every 30 minutes"),
+            check("follow_watchlist", "Resolve CIKs from the signal watchlist") +
+            '<small>Uses every selected forecast symbol, even when the model scheduler is off. See SEC filings for matches and unresolved symbols.</small>' +
+            check("edgar", "Monitor SEC submissions") +
+            check("archive", "Archive complete filings and make daily backups") +
+            check("massive_filings", "Reconcile daily with the Massive EDGAR index") +
+            field("history_days", "Filing history in days", String(c.history_days), "1–3650 days. SEC-only history depends on the recent submissions list.") +
+            '<details><summary>Optional extra CIKs and issuer overrides</summary>' +
+            field("ciks", "Additional CIKs", c.ciks.join(", "), "Optional filing-only additions, separated by commas.") +
+            '<label class="field">Reviewed issuer mappings<textarea rows="5" name="issuer_book" placeholder="320193 | AAPL | Technology | Large | common">' +
+            esc(c.issuer_book || "") +
+            '</textarea><small>One line per security. Enter CIK | ticker | sector | size group | class | aliases | subsidiaries. Only CIK and ticker are required. These rows take priority over automatic matches. Use a stable class across renames.</small></label></details>' +
+            check("capture_quotes", "Record IEX prices and option chains for mapped issuers") +
+            '<small>Confirm market data retention rights first. Uses your selected option feed and paper credentials. Leave orders and full automation off for collection.</small>',
         ),
       ) +
         card(
@@ -3083,6 +3086,29 @@ async function refresh(force = true) {
 
 /* ---------- Action Dispatcher ---------- */
 async function action(a, k, originEl = null) {
+  if (a === "queue" || a === "queue_all") return showQueue(a === "queue_all", Number(k));
+  if (a === "document") return showDocument(k);
+  if (a === "copy_span") {
+    const src = $("archived-source");
+    if (src.selectionStart === src.selectionEnd) throw Error("Select a passage in the source first.");
+    $("review-passage").value = src.value.slice(src.selectionStart, src.selectionEnd);
+    return;
+  }
+  if (a === "review") {
+    const form = $("filing-review");
+    if (!form.reportValidity()) return;
+    const review = Object.fromEntries(new FormData(form));
+    review.key = k;
+    review.signal = review.signal === "" ? null : Number(review.signal);
+    originEl.disabled = true;
+    try {
+      const result = await request("review", { review });
+      closeSheet();
+      toast(result.message);
+      await refresh(true);
+    } finally { originEl.disabled = false; }
+    return;
+  }
   if (a === "nav") {
     tab = Number(k);
     window.scrollTo({ top: 0, behavior: prefersReducedMotion() ? "auto" : "smooth" });
@@ -3183,7 +3209,6 @@ async function action(a, k, originEl = null) {
     if (!ok) return;
     const res = await request("autopilot_start", {
       auto_trade: Boolean(state.automation_enabled && state.writes),
-      auto_verify: true,
     });
     toast(res.message);
     await refresh(true);
@@ -3297,10 +3322,15 @@ async function action(a, k, originEl = null) {
       "indicative",
       "automation",
       "autopilot",
-      "auto_verify_events",
+      "archive",
+      "capture_quotes",
+      "follow_watchlist",
+      "massive_filings",
     ])
       config[key] = f.has(key);
     config.contact = f.get("contact").trim();
+    config.issuer_book = f.get("issuer_book").trim();
+    config.history_days = Number(f.get("history_days"));
     config.model = f.get("model").trim();
     config.ciks = f
       .get("ciks")
@@ -3364,7 +3394,7 @@ async function action(a, k, originEl = null) {
   const r = await request(a, payload);
   toast(r.message);
   await refresh(true);
-  if (a === "verify_row" && sheetOpen) openSignalInspector(k);
+  if (a === "verify_row" && sheetOpen) closeSheet();
   if ((a === "buy" || a === "sell") && sheetOpen) closeSheet(0);
 }
 
@@ -3477,3 +3507,107 @@ setInterval(() => {
     state?.automation_progress?.active;
   if (activeRun || autoPollTick === 0) refresh(false);
 }, 1500);
+
+function issuerCoverage(a) {
+  const u = a.universe;
+  const header = state.config.follow_watchlist
+    ? u
+      ? "<p>" + u.resolved + " of " + u.selected + " forecast symbols matched · " +
+        esc(u.source) + " directory " + esc(dt(u.directory_at)) +
+        " · Screen " + esc(dt(u.selected_at)) + "</p>" +
+        (Object.keys(u.filing_only || {}).length
+          ? "<p>Filing history only · " + esc(Object.entries(u.filing_only)
+              .map(([ticker, cik]) => ticker + " (" + cik + ")").join(", ")) + "</p>" : "") +
+        (u.missing.length ? "<p>Missing CIK · " + esc(u.missing.join(", ")) + "</p>" : "") +
+        (u.ambiguous.length ? "<p>Multiple CIKs · " + esc(u.ambiguous.join(", ")) + "</p>" : "") +
+        (u.overrides.length ? "<p>Manual overrides · " + esc(u.overrides.join(", ")) + "</p>" : "")
+      : "<p>Automatic CIK matching runs on the next SEC check.</p>"
+    : "";
+  return header + (a.issuers.length
+    ? "<details><summary>" + a.issuers.length + " unique CIKs · " + a.mapped.length +
+      " mapped securities</summary>" +
+      (a.mapped.length ? table(["Ticker", "CIK"], a.mapped.map(([ticker, cik]) =>
+        [esc(ticker), esc(cik)])) : "") +
+      (state.config.ciks.length ? "<p>Additional CIKs · " + esc(state.config.ciks.join(", ")) + "</p>" : "") +
+      "</details>"
+    : "");
+}
+
+function archiveCard() {
+  const a = state.archive;
+  const last = a.last_capture;
+  const sources = a.sources.map(s => [
+    esc(s.source), esc(dt(s.attempt)), esc(dt(s.success)),
+    s.error ? tag(s.error, "warn") : tag("OK"),
+  ]);
+  return card("Evidence archive", state.config.archive
+    ? "Ten-minute SEC checks · daily backups · review required"
+    : "Enable document collection in Settings",
+    pad(issuerCoverage(a) + '<div class="actions">' +
+      tag(a.filings + " filings") + tag(a.documents + " documents") +
+      tag(a.pending + " queued") + tag(a.retrying + " retrying", a.retrying ? "warn" : "") +
+      tag(a.reviews + " reviews") + "</div>" +
+      "<p>" + a.panels + " frozen sessions · " + a.measurements + " outcomes · " +
+      a.waiting + " pending · " + a.gaps + " missing</p>" +
+      (a.missed.length ? "<p>Missed sessions · " + esc(a.missed.join(", ")) + "</p>" : "") +
+      a.retries.map(r => "<p>" + esc(r.key) + " · " + esc(r.error) + " · Retry " + esc(dt(r.retry)) + "</p>").join("") +
+      (last ? "<p>Last IEX sample " + esc(dt(last.at)) + " · " + last.fresh + " of " +
+        last.requested + " fresh</p>" : "") +
+      '<div class="actions">' + btn("Review queue", "queue", "0", "primary") +
+      btn("All documents", "queue_all", "0", "secondary") +
+      btn("Back up now", "backup", "", "secondary") + "</div>") +
+    (sources.length ? "<details><summary>Source checks · " +
+      a.sources.filter(s => s.error).length + " errors</summary>" +
+      table(["Source", "Checked", "Last success", "Status"], sources) + "</details>" : ""));
+}
+
+async function showQueue(all, offset) {
+  const rows = await request("queue", { all, offset });
+  const action = all ? "queue_all" : "queue";
+  const body = rows.slice(0, 30).map(row => {
+    const f = row.filing;
+    return card(esc(f.issuer || f.cik), esc(f.type) + " · " + esc(f.filed),
+      pad("<p>" + esc(row.key) + "</p><p>First seen " + esc(dt(row.seen)) +
+        " · Saved " + esc(dt(row.retrieved)) + "</p>" +
+        (row.last ? tag(row.last) : "") + btn("Inspect", "document", row.key, "secondary")));
+  }).join("");
+  openSheet({
+    eyebrow: "Evidence archive",
+    title: all ? "All documents" : "Awaiting review",
+    html: body || "<p>No matching documents.</p>",
+    footerHtml: btn("Previous", action, String(offset - 30), "secondary", !offset) +
+      btn("Next", action, String(offset + 30), "secondary", rows.length <= 30),
+  });
+  $("sheet-body").scrollTop = 0;
+}
+
+async function showDocument(key) {
+  const d = await request("document", { key });
+  const choices = (name, label, values) =>
+    '<label class="field">' + label + '<select name="' + name + '" required>' +
+    values.map(x => "<option>" + esc(x) + "</option>").join("") + "</select></label>";
+  openSheet({
+    eyebrow: "Complete SEC submission",
+    title: key,
+    html: '<a target="_blank" rel="noreferrer" href="' + esc(d.url) + '">View on SEC.gov</a>' +
+      '<p class="code-box">SHA-256 ' + esc(d.hash) + "</p>" +
+      d.reviews.map(r => "<p>" + esc(dt(r.validated)) + " · " + esc(r.label) +
+        " · " + esc(r.status) + " · " + esc(r.note) + "</p>").join("") +
+      '<label class="field">Archived source<textarea readonly id="archived-source" rows="12" spellcheck="false"></textarea></label>' +
+      (d.symbols.length ? btn("Use selected passage", "copy_span", "", "secondary") +
+      '<form id="filing-review"><input type="hidden" name="hash" value="' + esc(d.hash) + '">' +
+      '<label class="field">Exact evidence passage<textarea id="review-passage" required name="passage" rows="4"></textarea></label>' +
+      choices("ticker", "Security", d.symbols) +
+      choices("family", "Family", ["legal", "footnotes", "earnings", "insiders", "bdc"]) +
+      choices("label", "Finding", ["ambiguous", "changed", "unchanged", "rejected", "withdrawn"]) +
+      '<label class="field">Signed score for a change<input name="signal" type="number" min="-1" max="1" step="any"></label>' +
+      '<label class="field">Matter ID<input name="matter" maxlength="100"></label>' +
+      '<label class="field">Original key for an amendment or correction<input name="parent" placeholder="CIK/accession"></label>' +
+      '<label class="field">Review note<textarea name="note" required rows="3"></textarea></label></form>' +
+      '<p>Missing timing evidence, old filings and ambiguous findings are quarantined. A new revision applies only to future decisions.</p>'
+      : "<p>Map this CIK to a security in Settings before reviewing it.</p>"),
+    footerHtml: d.symbols.length ? btn("Save review", "review", key, "primary") : "",
+  });
+  $("archived-source").value = d.text;
+  $("sheet-body").scrollTop = 0;
+}

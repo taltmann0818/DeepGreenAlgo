@@ -273,11 +273,12 @@ rustc_ver="$(rustc --version)"
 sysroot="$(rustc --print sysroot)"
 
 pkg_name="DeepGreen_Apple_Silicon"
-stage="dist/$pkg_name"
+outdir="dist/$version"
+stage="$outdir/$pkg_name"
 app_name="DeepGreen.app"
 app_dir="$stage/$app_name"
-standalone_app="dist/$app_name"
-zip_out="dist/${pkg_name}.zip"
+standalone_app="$outdir/$app_name"
+zip_out="$outdir/${pkg_name}.zip"
 rm -rf "$stage" "$standalone_app" "$zip_out"
 
 mkdir -p \
@@ -299,7 +300,7 @@ cp -f .env.example "$app_dir/Contents/Resources/.env.example"
 cp -f .env.example "$stage/.env.example"
 cp -f examples/*.json "$app_dir/Contents/Resources/examples/"
 cp -f examples/*.json "$stage/examples/"
-cp -f Start-Paper.command "$stage/Start-Paper.command"
+cp -f Start-Paper.command Start-Collection.command COLLECTION.md "$stage/"
 
 for req in \
     Models/Tempus_tft/tft_20250803_152503_b5ce4d.onnx \
@@ -395,7 +396,7 @@ PY
 chmod 755 \
     "$app_dir/Contents/MacOS/DeepGreen" \
     "$app_dir/Contents/Frameworks/libonnxruntime.dylib" \
-    "$stage/Start-Paper.command"
+    "$stage/Start-Paper.command" "$stage/Start-Collection.command"
 
 /usr/bin/codesign --force --sign - "$app_dir/Contents/Frameworks/libonnxruntime.dylib" >/dev/null
 /usr/bin/codesign --force --sign - "$app_dir/Contents/MacOS/DeepGreen" >/dev/null
@@ -430,6 +431,13 @@ Or launch from Terminal:
     ./DeepGreen.app/Contents/MacOS/DeepGreen --self-test
     ./DeepGreen.app/Contents/MacOS/DeepGreen --models-check
     ./DeepGreen.app/Contents/MacOS/DeepGreen --data "\$HOME/DeepGreenStudy"
+
+Collection with order submission disabled
+    ./Start-Collection.command --check-env
+    ./Start-Collection.command
+Enter an SEC contact in Settings. CIKs follow the signal watchlist automatically.
+Enable monitoring, the document archive and the desired feeds.
+Review source coverage on SEC filings.
 
 Historical backtesting & read-only MCP server
     ./DeepGreen.app/Contents/MacOS/DeepGreen --backtest examples/backtest.json backtest-report.json
@@ -466,7 +474,7 @@ EOF
         DeepGreen.app/Contents/Resources/Models/Kronos-Tokenizer-base/config.json \
         DeepGreen.app/Contents/Resources/Models/chronos-bolt-small.safetensors \
         DeepGreen.app/Contents/Resources/Models/chronos-bolt-small.config.json \
-        Start-Paper.command > SHA256SUMS.txt
+        Start-Paper.command Start-Collection.command > SHA256SUMS.txt
     /usr/bin/shasum -a 256 -c SHA256SUMS.txt
 )
 
@@ -474,7 +482,7 @@ xattr -cr "$stage" 2>/dev/null || true
 ditto "$app_dir" "$standalone_app"
 /usr/bin/codesign --verify --deep --strict "$standalone_app"
 (
-    cd dist
+    cd "$outdir"
     /usr/bin/zip -r -y -q -X "${pkg_name}.zip" "$pkg_name"
 )
 

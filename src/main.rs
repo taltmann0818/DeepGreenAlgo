@@ -1,13 +1,17 @@
 //! One local operator, one process, one writable paper ledger.
 mod alpaca;
 mod alpha;
+mod archive;
+mod archive_schema;
 mod backtest;
 mod calendar;
 mod chronos;
 mod engine;
 mod environment;
 mod forecast;
+mod ingest;
 mod kronos;
+mod market;
 mod mcp;
 mod ops;
 mod pricing;
@@ -18,6 +22,7 @@ mod store;
 #[cfg(test)]
 mod tests;
 mod tft;
+mod universe;
 use engine::*;
 use serde_json::{json, Value};
 use std::{
@@ -41,10 +46,17 @@ pub fn now() -> i64 {
         .unwrap()
         .as_secs() as i64
 }
+#[derive(Clone, Copy)]
+enum CollectionJob {
+    Stocks,
+    Options,
+    Backup { automatic: bool },
+}
 pub struct App {
     db: Mutex<Store>,
     demo: bool,
     root: PathBuf,
+    collectors: [AtomicBool; 3],
     sec_busy: AtomicBool,
     paper_busy: AtomicBool,
     llm_busy: AtomicBool,
@@ -68,6 +80,7 @@ impl App {
             db: Mutex::new(db),
             demo,
             root,
+            collectors: Default::default(),
             sec_busy: AtomicBool::new(false),
             paper_busy: AtomicBool::new(false),
             llm_busy: AtomicBool::new(false),
@@ -223,8 +236,50 @@ impl App {
             let _ = audit(&db.conn, t, kind, msg);
         }
     }
+    fn collect(self: &Arc<Self>, job: CollectionJob, interval: i64, t: i64) -> R<()> {
+        let (index, name) = match job {
+            CollectionJob::Stocks => (0, "Stock quotes"),
+            CollectionJob::Options => (1, "Option chains"),
+            CollectionJob::Backup { .. } => (2, "Backup"),
+        };
+        if self.demo || self.collectors[index].load(Ordering::Acquire) {
+            return Ok(());
+        }
+        let key = format!("attempt/{name}");
+        if t - get(&self.db()?.conn, &key, 0i64)? < interval {
+            return Ok(());
+        }
+        if self.collectors[index].swap(true, Ordering::AcqRel) {
+            return Ok(());
+        }
+        let app = Arc::clone(self);
+        thread::spawn(move || {
+            let result = app.db().and_then(|db| put(&db.conn, &key, &t));
+            let result = result.and_then(|_| match job {
+                CollectionJob::Stocks => market::stocks(&app),
+                CollectionJob::Options => market::options(&app),
+                CollectionJob::Backup { automatic } => archive::backup(&app, automatic),
+            });
+            if let Ok(db) = app.db() {
+                let _ = archive_schema::mark(
+                    &db.conn,
+                    name,
+                    now(),
+                    result.as_ref().err().map(String::as_str),
+                );
+                if index != 0 || result.is_err() {
+                    let _ = audit(&db.conn, now(), name, &result.unwrap_or_else(|e| e));
+                }
+            }
+            app.collectors[index].store(false, Ordering::Release);
+        });
+        Ok(())
+    }
     fn start(self: &Arc<Self>, job: &str, note: String) -> R<()> {
-        if !matches!(job, "research" | "daily" | "backtest" | "sec" | "probe" | "signals") {
+        if !matches!(
+            job,
+            "research" | "daily" | "backtest" | "sec" | "probe" | "signals"
+        ) {
             return Err("Unknown job".into());
         }
         let sec = job == "sec";
@@ -243,7 +298,7 @@ impl App {
         let app = Arc::clone(self);
         thread::spawn(move || {
             let result = if sec {
-                let r = ops::poll_sec(&app);
+                let r = ingest::poll(&app);
                 match &r {
                     Ok(m) => app.append_progress_step("edgar", m),
                     Err(e) => app.append_progress_step("edgar", e),
@@ -323,10 +378,24 @@ fn schedule_pass(app: &Arc<App>) -> R<()> {
     let cfg = app.db()?.config()?;
     if cfg.edgar && !app.sec_busy.load(Ordering::Acquire) {
         let last = get(&app.db()?.conn, "last_attempt", 0i64)?;
-        if t - last >= 1800 {
+        if t - last >= if cfg.archive { 600 } else { 1800 } {
             put(&app.db()?.conn, "last_attempt", &t)?;
             app.start("sec", String::new())?;
         }
+    }
+    if cfg.capture_quotes {
+        market::detect_gaps(&app.db()?.conn, t)?;
+        if let Some((interval, near)) = market::schedule(t) {
+            app.collect(CollectionJob::Stocks, interval, t)?;
+            if near {
+                app.collect(CollectionJob::Options, 60, t)?
+            }
+        } else if t - get(&app.db()?.conn, "action_check", 0i64)? >= 3600 {
+            app.collect(CollectionJob::Stocks, 900, t)?;
+        }
+    }
+    if cfg.archive && t - get(&app.db()?.conn, "last_backup", 0i64)? >= 86400 {
+        app.collect(CollectionJob::Backup { automatic: true }, 1800, t)?;
     }
     if cfg.autopilot && !app.signal_busy.load(Ordering::Acquire) {
         let last_sig = get(&app.db()?.conn, "last_signals_attempt", 0i64)?;
@@ -521,6 +590,19 @@ fn dispatch(app: &Arc<App>, v: &Value) -> R<Value> {
                 "Started end-to-end model & MVO signal generation in background.".into()
             }
         }
+        "queue" if !app.demo => {
+            return archive::queue(
+                &app.db()?.conn,
+                v["offset"].as_i64().unwrap_or(0),
+                v["all"] == true,
+            )
+        }
+        "document" if !app.demo => return archive::document(&app.db()?.conn, key),
+        "review" if !app.demo => archive::review(&mut *app.db()?, &v["review"], t)?,
+        "backup" if !app.demo => {
+            app.collect(CollectionJob::Backup { automatic: false }, 60, t)?;
+            "Check backup status in SEC filings".into()
+        }
         "verify_row" => app.db()?.verify_row(key, t)?,
         "autopilot_start" if !app.demo => {
             let mut cfg = app.db()?.config()?;
@@ -535,10 +617,8 @@ fn dispatch(app: &Arc<App>, v: &Value) -> R<Value> {
                     cfg.automation = true;
                 }
             }
-            if v["auto_verify"].as_bool() == Some(true) {
-                cfg.auto_verify_events = true;
-            }
-            if !cfg.ciks.is_empty()
+            cfg.auto_verify_events = false;
+            if (cfg.follow_watchlist || !cfg.ciks.is_empty() || !cfg.issuer_book.trim().is_empty())
                 && (cfg.contact.contains('@') || environment::get(environment::SEC).is_some())
             {
                 cfg.edgar = true;
@@ -622,11 +702,7 @@ fn dispatch(app: &Arc<App>, v: &Value) -> R<Value> {
             cfg.watchlist.sort();
             cfg.watchlist.dedup();
             cfg.validate()?;
-            {
-                let db = app.db()?;
-                put(&db.conn, "config", &cfg)?;
-                audit(&db.conn, t, "Settings", "Local preferences updated")?;
-            }
+            archive_schema::save_settings(&mut app.db()?.conn, &cfg, t)?;
             "Saved local preferences".into()
         }
         "research" | "daily" | "backtest" | "probe" | "sec" => {
@@ -789,11 +865,30 @@ fn run() -> R<()> {
     let mut args: Vec<_> = std::env::args().skip(1).collect();
     args.retain(|a| !a.starts_with("-psn_"));
     if args.first().is_some_and(|a| a == "--help") {
-        println!("DeepGreen [--env-file PATH | --no-env] [--init-env | --check-env | --headless | --self-test | --mcp] [--data PATH]\nDeepGreen --models-check [MODELS_DIR]\nDeepGreen --generate-signals-example OUTPUT.json\nDeepGreen --generate-signals INPUT.json OUTPUT.json [MODELS_DIR]\nDeepGreen --generate-signals-live SYM1,SYM2,... OUTPUT.json\nDeepGreen --enrich-backtest BACKTEST.json STUDY.json OUTPUT.json\nDeepGreen --price put|call SPOT STRIKE DAYS IV RATE\nDeepGreen --from-tft INPUT.json OUTPUT.json\nDeepGreen --tft-check MODEL_DIR\nDeepGreen --tft-example OUTPUT.json\nDeepGreen --tft-run MODEL_DIR INPUT.json OUTPUT.json\nDeepGreen --backtest-example OUTPUT.json\nDeepGreen --backtest INPUT.json OUTPUT.json [--cap-cents N] [--controls N] [--delay-secs N] [--spread-mult F] [--research-cost-cents N] [--hold-sessions N]\nDeepGreen --backtest-verify INPUT.json [--cutoff UNIX_SECS]\n{}", sources::USAGE);
+        println!("DeepGreen [--env-file PATH | --no-env] [--init-env | --check-env | --headless | --self-test | --mcp] [--data PATH]\nDeepGreen --check-universe UNIVERSE|SYM1,SYM2,...\nDeepGreen --check-collection CIK SYMBOL\nDeepGreen --models-check [MODELS_DIR]\nDeepGreen --generate-signals-example OUTPUT.json\nDeepGreen --generate-signals INPUT.json OUTPUT.json [MODELS_DIR]\nDeepGreen --generate-signals-live SYM1,SYM2,... OUTPUT.json\nDeepGreen --enrich-backtest BACKTEST.json STUDY.json OUTPUT.json\nDeepGreen --price put|call SPOT STRIKE DAYS IV RATE\nDeepGreen --from-tft INPUT.json OUTPUT.json\nDeepGreen --tft-check MODEL_DIR\nDeepGreen --tft-example OUTPUT.json\nDeepGreen --tft-run MODEL_DIR INPUT.json OUTPUT.json\nDeepGreen --backtest-example OUTPUT.json\nDeepGreen --backtest INPUT.json OUTPUT.json [--cap-cents N] [--controls N] [--delay-secs N] [--spread-mult F] [--research-cost-cents N] [--hold-sessions N]\nDeepGreen --backtest-verify INPUT.json [--cutoff UNIX_SECS]\n{}", sources::USAGE);
         return Ok(());
     }
     if environment::configure(&mut args)? {
         return Ok(());
+    }
+    if let [flag, list] = args.as_slice() {
+        if flag == "--check-universe" {
+            return universe::check(list);
+        }
+    }
+    if let [flag, cik, ticker] = args.as_slice() {
+        if flag == "--check-collection" {
+            if !(1..=10).contains(&cik.len())
+                || !cik.bytes().all(|b| b.is_ascii_digit())
+                || !symbol(ticker)
+                || ticker.contains("..")
+            {
+                return Err("Use --check-collection CIK SYMBOL".into());
+            }
+            let filings = ingest::check(&format!("{cik:0>10}"), now())?;
+            println!("Massive · {filings} supported filings in the first page of the last 60 days");
+            return market::check(ticker);
+        }
     }
     if signals::run(&args)? {
         return Ok(());
@@ -872,7 +967,7 @@ fn run() -> R<()> {
         if !bt_rep.chronology.passed {
             return Err("Backtest chronology check failed".into());
         }
-        println!("DeepGreen 0.2.1 · TFT configuration, SQLite, ten-instrument sample, and historical backtest engine passed. No broker access.");
+        println!("DeepGreen 0.3.0 · TFT configuration, SQLite, ten-instrument sample, and historical backtest engine passed. No broker access.");
         return Ok(());
     }
     let root = if let Some(i) = args.iter().position(|v| v == "--data") {
@@ -910,7 +1005,7 @@ fn run() -> R<()> {
         .query_row("SELECT lower(hex(randomblob(32)))", [], |r| r.get(0))
         .map_err(err)?;
     app.event("Startup", "Alpaca Paper · no live route");
-    println!("DeepGreen 0.2.1   |   Local paper workspace\n{HOME}\nData: {}\nLeave this console open. Press Ctrl+C to stop.",root.display());
+    println!("DeepGreen 0.3.0   |   Local paper workspace\n{HOME}\nData: {}\nLeave this console open. Press Ctrl+C to stop.",root.display());
     let runner = app.clone();
     thread::spawn(move || {
         let mut next = 0;

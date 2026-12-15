@@ -67,6 +67,8 @@ pub struct OptionCandidateInput {
     pub quote_at: i64,
     pub spot_at: i64,
     #[serde(default)]
+    pub spot_mid: Option<f64>,
+    #[serde(default)]
     pub iv: Option<f64>,
 }
 
@@ -115,7 +117,6 @@ pub struct SignalGenConfig {
     pub iv_shock: f64,
     pub spread_multiplier: f64,
     pub fee_cents_per_contract: i64,
-    pub auto_verify_with_public_evidence: bool,
     pub alpha: AlphaConfig,
 }
 
@@ -133,7 +134,6 @@ impl Default for SignalGenConfig {
             iv_shock: 0.10,
             spread_multiplier: 2.0,
             fee_cents_per_contract: 65,
-            auto_verify_with_public_evidence: false,
             alpha: AlphaConfig::default(),
         }
     }
@@ -308,7 +308,7 @@ fn infer_sector_from_name(name: &str) -> &'static str {
     }
 }
 
-fn sector_for_symbol(sym: &str, asset_name: Option<&str>) -> String {
+pub(crate) fn sector_for_symbol(sym: &str, asset_name: Option<&str>) -> String {
     if let Some(&(_, sec)) = MAIN_UNIVERSE_ENTRIES.iter().find(|&&(s, _)| s == sym) {
         return sec.to_string();
     }
@@ -711,7 +711,7 @@ fn select_best_option(
     let as_of_date = Utc.timestamp_opt(as_of, 0).single()?.date_naive();
     // Conservative spot projection driven solely by beta-neutralized pure alpha move over horizon sessions
     let expected_log_move = (alpha_daily * horizon as f64).clamp(-0.35, 0.35);
-    let mut exit_spot = spot * expected_log_move.exp();
+    let exit_spot = spot * expected_log_move.exp();
     // Ensure exit_spot aligns with option direction when pure alpha predicts that move cleanly
     if target_right == "call" && exit_spot <= spot {
         return None;
@@ -720,20 +720,21 @@ fn select_best_option(
         return None;
     }
 
-    let mut best: Option<Quote> = None;
+    let mut best: Option<(&OptionCandidateInput, i64)> = None;
     for opt in &item.options {
         if opt.right != target_right
             || !opt.standard
             || opt.quote_at > as_of
             || opt.spot_at > as_of
-            || (as_of - opt.quote_at) > 900
-            || (as_of - opt.spot_at) > 900
+            || (as_of - opt.quote_at) > 5
+            || (as_of - opt.spot_at) > 5
+            || opt.spot_at.abs_diff(opt.quote_at) > 2
+            || (opt.right == "put") != (opt.delta < 0.)
             || opt.bid <= 0
             || opt.ask <= opt.bid
-            || opt.ask * 100 > cfg.budget_cents
             || opt.size < 1
             || opt.oi < 100
-            || !(0.30..=0.55).contains(&opt.delta.abs())
+            || !(0.30..=0.60).contains(&opt.delta.abs())
         {
             continue;
         }
@@ -748,66 +749,74 @@ fn select_best_option(
             Err(_) => continue,
         };
         let dte = (exp_date - as_of_date).num_days();
-        if !(21..=45).contains(&dte) {
+        if !(30..=60).contains(&dte) {
             continue;
         }
         let mid_cents = 0.5 * (opt.bid + opt.ask) as f64;
-        if mid_cents <= 0.0 || ((opt.ask - opt.bid) as f64 / mid_cents) > 0.35 {
+        if mid_cents <= 0.0
+            || ((opt.ask - opt.bid) as f64 / mid_cents) > 0.15
+            || opt.ask - opt.bid > 5
+        {
             continue;
         }
 
-        let scenario = pricing::ScenarioInput {
-            right: opt.right.clone(),
-            entry_spot: spot,
-            exit_spot: exit_spot.max(0.01),
-            strike: (opt.strike as f64) / 100.0,
-            entry_days: dte as u32,
-            exit_days: (dte - horizon as i64).max(1) as u32,
-            rate,
-            entry_bid: (opt.bid as f64) / 100.0,
-            entry_ask: (opt.ask as f64) / 100.0,
-            entry_iv: opt.iv,
-            iv_shock: cfg.iv_shock,
-            spread_multiplier: cfg.spread_multiplier,
-            contracts: 1,
-            multiplier: 100,
-            fees_cents: cfg.fee_cents_per_contract,
-            steps: 400,
+        let rank = |q: &OptionCandidateInput, days: i64| {
+            (
+                q.ask - q.bid,
+                (q.delta.abs() - 0.45).abs(),
+                (days - 45).abs(),
+                q.strike,
+            )
         };
-        let out = match pricing::evaluate_scenario(&scenario) {
-            Ok(v) => v,
-            Err(_) => continue,
-        };
-        if out.base_net_cents <= 0 || out.stress_net_cents <= 0 {
-            continue;
-        }
-        // Extra safety: prevent negative infinite drift on exit_spot check
-        let _ = &mut exit_spot;
-        let q = Quote {
-            expiry: opt.expiry.clone(),
-            strike: opt.strike,
-            right: opt.right.clone(),
-            bid: opt.bid,
-            ask: opt.ask,
-            delta: opt.delta,
-            size: opt.size,
-            oi: opt.oi,
-            standard: opt.standard,
-            feed: opt.feed.clone(),
-            quote_at: opt.quote_at,
-            spot_at: opt.spot_at,
-            base_net: out.base_net_cents,
-            stress_net: out.stress_net_cents,
-        };
-        let replace = match &best {
-            None => true,
-            Some(prev) => q.stress_net > prev.stress_net,
-        };
-        if replace {
-            best = Some(q);
+        if best.is_none_or(|(prev, days)| rank(opt, dte) < rank(prev, days)) {
+            best = Some((opt, dte))
         }
     }
-    best
+    let (opt, dte) = best?;
+    let spot = opt.spot_mid.unwrap_or(spot);
+    if !spot.is_finite() || spot <= 0. {
+        return None;
+    }
+    let exit_spot = spot * expected_log_move.exp();
+    let scenario = pricing::ScenarioInput {
+        right: opt.right.clone(),
+        entry_spot: spot,
+        exit_spot: exit_spot.max(0.01),
+        strike: (opt.strike as f64) / 100.0,
+        entry_days: dte as u32,
+        exit_days: (dte - horizon as i64).max(1) as u32,
+        rate,
+        entry_bid: (opt.bid as f64) / 100.0,
+        entry_ask: (opt.ask as f64) / 100.0,
+        entry_iv: opt.iv,
+        iv_shock: cfg.iv_shock,
+        spread_multiplier: cfg.spread_multiplier,
+        contracts: 1,
+        multiplier: 100,
+        fees_cents: cfg.fee_cents_per_contract,
+        steps: 400,
+    };
+    let out = match pricing::evaluate_scenario(&scenario) {
+        Ok(v) => v,
+        Err(_) => return None,
+    };
+    let q = Quote {
+        expiry: opt.expiry.clone(),
+        strike: opt.strike,
+        right: opt.right.clone(),
+        bid: opt.bid,
+        ask: opt.ask,
+        delta: opt.delta,
+        size: opt.size,
+        oi: opt.oi,
+        standard: opt.standard,
+        feed: opt.feed.clone(),
+        quote_at: opt.quote_at,
+        spot_at: opt.spot_at,
+        base_net: out.base_net_cents,
+        stress_net: out.stress_net_cents,
+    };
+    Some(q)
 }
 
 /// Core end-to-end generator: runs Tempus TFT + Kronos-small + Chronos-Bolt-small,
@@ -1281,7 +1290,9 @@ pub fn generate_signals_with_progress(
             let sb = alpha_out.assets[b].opt_weight.abs() * 100.0 + alpha_out.assets[b].option_signal.abs();
             sb.total_cmp(&sa)
         });
-        ranked_cands.truncate(10);
+        if input.tickers.len() > 20 {
+            ranked_cands.truncate(10);
+        }
         let opt_total = ranked_cands.len();
         for (k, &idx) in ranked_cands.iter().enumerate() {
             let sym = &input.tickers[idx].ticker;
@@ -1293,20 +1304,24 @@ pub fn generate_signals_with_progress(
         }
     }
 
+    // Live runs freeze after quote receipt. Prepared studies retain their supplied cutoff.
+    let decision_at = if live_options.is_some() {
+        crate::now()
+    } else {
+        input.as_of
+    };
     // 6. Emit DeepGreen ledger Batch with optional Section 6-priced options
-    on_progress("pricing", n_tickers, n_tickers, "Section 6 binomial pricing & batch build");
+    on_progress(
+        "pricing",
+        n_tickers,
+        n_tickers,
+        "Section 6 binomial pricing & batch build",
+    );
     let rate = input.risk_free_rate.unwrap_or(0.04).clamp(0.0, 0.25);
     let mut batch_rows = Vec::with_capacity(input.tickers.len());
     for (i, a) in alpha_out.assets.iter().enumerate() {
         let t = &input.tickers[i];
         let evt = t.event.as_ref().filter(|e| e.event_at <= input.as_of);
-        let has_event_signal = evt.is_some_and(|e| {
-            e.legal.is_some()
-                || e.earnings.is_some()
-                || e.footnotes.is_some()
-                || e.insiders.is_some()
-                || e.bdc.is_some()
-        });
         let event_at = evt.map_or(causal_bars[i].last().unwrap().at, |e| e.event_at);
         let evidence = if let Some(e) = evt {
             format!(
@@ -1326,9 +1341,7 @@ pub fn generate_signals_with_progress(
                 a.opt_weight
             )
         };
-        let verified = evt.is_some_and(|e| {
-            e.verified || (cfg.auto_verify_with_public_evidence && has_event_signal && !e.evidence.trim().is_empty())
-        });
+        let verified = evt.is_some_and(|e| e.verified);
         let mut owned_t;
         let t_for_opt = if let Some(extra) = fetched_opts.get(&i) {
             owned_t = t.clone();
@@ -1342,14 +1355,14 @@ pub fn generate_signals_with_progress(
             a.alpha_daily,
             a.option_signal,
             cfg.horizon,
-            input.as_of,
+            decision_at,
             a.close,
             rate,
             cfg,
         );
         batch_rows.push(Row {
             ticker: t.ticker.clone(),
-            at: input.as_of,
+            at: decision_at,
             event_at,
             evidence: evidence.chars().take(1300).collect(),
             verified,
@@ -1367,7 +1380,7 @@ pub fn generate_signals_with_progress(
 
     // Ensure alpha.assets keep `"alpha_pure"` score recorded in details if needed
     Ok(SignalGenerationOutput {
-        as_of: input.as_of,
+        as_of: decision_at,
         models_used,
         model_warnings: warnings,
         details,
@@ -1499,8 +1512,14 @@ fn massive_available_now() -> bool {
     env::get(env::MASSIVE).is_some() && now() >= MASSIVE_COOLDOWN_UNTIL.load(Ordering::Relaxed)
 }
 
-fn massive_get(path_and_query: &str) -> R<Value> {
+pub(crate) fn massive_get(path_and_query: &str) -> R<Value> {
     let token = env::get(env::MASSIVE).ok_or("Missing DG_MASSIVE_API_KEY")?;
+    if !token
+        .bytes()
+        .all(|b| b.is_ascii_alphanumeric() || b"-._~+/=".contains(&b))
+    {
+        return Err("Check Massive key format".into());
+    }
     let cur = now();
     if cur < MASSIVE_COOLDOWN_UNTIL.load(Ordering::Relaxed) {
         return Err("Massive API in 429 rate-limit cooldown; using Alpaca primary feeds".into());
@@ -1800,165 +1819,12 @@ fn fetch_courtlistener_event(sym: &str, as_of: i64) -> Option<(i64, f64, String)
     None
 }
 
-fn fetch_alpaca_options(sym: &str, as_of: i64, indicative: bool) -> Vec<OptionCandidateInput> {
-    let Some(as_of_date) = Utc.timestamp_opt(as_of, 0).single().map(|d| d.date_naive()) else {
-        return Vec::new();
-    };
-    let gte = (as_of_date + chrono::Days::new(21)).format("%Y-%m-%d").to_string();
-    let lte = (as_of_date + chrono::Days::new(45)).format("%Y-%m-%d").to_string();
-    let route = format!(
-        "/v2/options/contracts?underlying_symbols={sym}&status=active&expiration_date_gte={gte}&expiration_date_lte={lte}&limit=40"
-    );
-    let Ok(contracts_resp) = Paper.send(&route, None) else {
-        return Vec::new();
-    };
-    let Some(contracts) = contracts_resp["option_contracts"].as_array() else {
-        return Vec::new();
-    };
-    let mut meta = BTreeMap::new();
-    let mut occs = Vec::new();
-    for c in contracts {
-        let occ = match c["symbol"].as_str() {
-            Some(s) if !s.is_empty() => s.to_string(),
-            _ => continue,
-        };
-        let tradable = c["tradable"].as_bool().unwrap_or(true);
-        let style = c["style"].as_str().unwrap_or("american");
-        if !tradable || style != "american" {
-            continue;
-        }
-        let expiry = c["expiration_date"].as_str().unwrap_or("").to_string();
-        let right = c["type"].as_str().unwrap_or("").to_string();
-        let strike_dollars = c["strike_price"]
-            .as_str()
-            .and_then(|s| s.parse::<f64>().ok())
-            .or_else(|| c["strike_price"].as_f64())
-            .unwrap_or(0.0);
-        let oi = c["open_interest"]
-            .as_str()
-            .and_then(|s| s.parse::<i64>().ok())
-            .or_else(|| c["open_interest"].as_i64())
-            .unwrap_or(0);
-        let strike = (strike_dollars * 100.0).round() as i64;
-        if expiry.len() == 10 && matches!(right.as_str(), "call" | "put") && strike > 0 && oi >= 100 {
-            meta.insert(occ.clone(), (expiry, strike, right, oi));
-            occs.push(occ);
-            if occs.len() >= 25 {
-                break;
-            }
-        }
-    }
-    if occs.is_empty() {
-        return Vec::new();
-    }
-    let feed = if indicative { "indicative" } else { "opra" };
-    let q_route = format!(
-        "/v1beta1/options/quotes/latest?symbols={}&feed={feed}",
-        sources::encode(&occs.join(","))
-    );
-    let Ok(q_resp) = Paper.send(&q_route, None) else {
-        return Vec::new();
-    };
-    let Some(quotes_map) = q_resp["quotes"].as_object() else {
-        return Vec::new();
-    };
-    let mut out = Vec::new();
-    for (occ, qv) in quotes_map {
-        let Some((expiry, strike, right, oi)) = meta.get(occ) else {
-            continue;
-        };
-        let bid = ((qv["bp"].as_f64().unwrap_or(0.0)) * 100.0).round() as i64;
-        let ask = ((qv["ap"].as_f64().unwrap_or(0.0)) * 100.0).round() as i64;
-        let bs = qv["bs"].as_i64().unwrap_or(0);
-        let ask_sz = qv["as"].as_i64().unwrap_or(0);
-        let q_at = qv["t"].as_str().and_then(parse_iso_unix).unwrap_or(as_of).min(as_of);
-        if bid > 0 && ask > bid {
-            out.push(OptionCandidateInput {
-                expiry: expiry.clone(),
-                strike: *strike,
-                right: right.clone(),
-                bid,
-                ask,
-                delta: if right == "call" { 0.42 } else { -0.42 },
-                size: bs.min(ask_sz).max(1),
-                oi: *oi,
-                standard: true,
-                feed: if feed == "indicative" { "indicative".into() } else { "confirmed".into() },
-                quote_at: q_at,
-                spot_at: q_at,
-                iv: None,
-            });
-        }
-    }
-    out
-}
-
-fn fetch_tradier_options(sym: &str, as_of: i64) -> Vec<OptionCandidateInput> {
-    let Some(key) = env::get(env::TRADIER) else {
-        return Vec::new();
-    };
-    let Some(exp_date) = Utc
-        .timestamp_opt(as_of, 0)
-        .single()
-        .map(|d| (d.date_naive() + chrono::Days::new(30)).format("%Y-%m-%d").to_string())
-    else {
-        return Vec::new();
-    };
-    let cfg_req = format!(
-        "header = \"Accept: application/json\"\nheader = \"Authorization: Bearer {key}\"\nurl = \"https://api.tradier.com/v1/markets/options/chains?symbol={sym}&expiration={exp_date}&greeks=true\"\n"
-    );
-    let Ok(tv) = sources::download(&cfg_req) else {
-        return Vec::new();
-    };
-    let Some(arr) = tv["options"]["option"].as_array() else {
-        return Vec::new();
-    };
-    let mut options = Vec::new();
-    for o in arr.iter().take(25) {
-        let bid = ((o["bid"].as_f64().unwrap_or(0.0)) * 100.0).round() as i64;
-        let ask = ((o["ask"].as_f64().unwrap_or(0.0)) * 100.0).round() as i64;
-        let strike = ((o["strike"].as_f64().unwrap_or(0.0)) * 100.0).round() as i64;
-        let right = o["option_type"].as_str().unwrap_or("").to_string();
-        let oi = o["open_interest"].as_i64().unwrap_or(0);
-        let sz = o["bidsize"]
-            .as_i64()
-            .unwrap_or(1)
-            .min(o["asksize"].as_i64().unwrap_or(1))
-            .max(1);
-        let delta = o["greeks"]["delta"]
-            .as_f64()
-            .unwrap_or(if right == "call" { 0.42 } else { -0.42 });
-        if bid > 0 && ask > bid && strike > 0 && matches!(right.as_str(), "call" | "put") {
-            options.push(OptionCandidateInput {
-                expiry: o["expiration_date"].as_str().unwrap_or(&exp_date).to_string(),
-                strike,
-                right,
-                bid,
-                ask,
-                delta,
-                size: sz,
-                oi,
-                standard: true,
-                feed: "indicative".into(),
-                quote_at: as_of,
-                spot_at: as_of,
-                iv: o["greeks"]["mid_iv"].as_f64(),
-            });
-        }
-    }
-    options
-}
-
-fn fetch_live_options_for_sym(sym: &str, as_of: i64, indicative: bool) -> Vec<OptionCandidateInput> {
-    let mut options = if env::pair(true).is_some() {
-        fetch_alpaca_options(sym, as_of, indicative)
-    } else {
-        Vec::new()
-    };
-    if options.is_empty() {
-        options = fetch_tradier_options(sym, as_of);
-    }
-    options
+fn fetch_live_options_for_sym(
+    sym: &str,
+    as_of: i64,
+    indicative: bool,
+) -> Vec<OptionCandidateInput> {
+    crate::market::live_candidates(sym, as_of, indicative).unwrap_or_default()
 }
 
 fn is_universe_token(s: &str) -> bool {
@@ -2113,35 +1979,22 @@ fn discover_alpaca_universe(
     (candidates, asset_names)
 }
 
-/// Builds a live SignalStudyInput from Alpaca Paper/Market Data (`bars`, `news`, `assets`,
-/// `options`), `FRED`, and recent SEC filings without relying on rate-limited Massive endpoints.
-#[allow(dead_code)]
-pub fn fetch_live_study_input(
-    watchlist: &[String],
-    as_of: i64,
-    indicative: bool,
-    recent_sec_filings: &[(String, String, i64)],
-) -> R<SignalStudyInput> {
-    fetch_live_study_input_with_progress(
-        watchlist,
-        as_of,
-        indicative,
-        recent_sec_filings,
-        true,
-        &mut |_, _, _, _| {},
-    )
+/// The full forecast screen, before data availability, model and portfolio filters.
+#[derive(Serialize, Deserialize)]
+pub struct Selection {
+    pub watchlist: Vec<String>,
+    pub at: i64,
+    pub syms: Vec<String>,
+    pub asset_names: BTreeMap<String, String>,
+    pub use_universe: bool,
 }
 
-pub fn fetch_live_study_input_with_progress(
+pub fn select_watchlist(
     watchlist: &[String],
-    as_of: i64,
-    indicative: bool,
-    recent_sec_filings: &[(String, String, i64)],
-    defer_large_options: bool,
     on_progress: &mut dyn FnMut(&str, usize, usize, &str),
-) -> R<SignalStudyInput> {
+) -> Selection {
     let use_universe = watchlist.is_empty() || watchlist.iter().any(|s| is_universe_token(s));
-    let (syms, asset_names): (Vec<String>, BTreeMap<String, String>) = if use_universe {
+    let (syms, mut asset_names): (Vec<String>, BTreeMap<String, String>) = if use_universe {
         discover_alpaca_universe(on_progress)
     } else {
         let mut s: Vec<String> = watchlist
@@ -2153,6 +2006,45 @@ pub fn fetch_live_study_input_with_progress(
         s.dedup();
         (s, BTreeMap::new())
     };
+    let selected: BTreeSet<_> = syms.iter().collect();
+    asset_names.retain(|symbol, _| selected.contains(symbol));
+    Selection {
+        watchlist: watchlist.to_vec(),
+        at: now(),
+        syms,
+        asset_names,
+        use_universe,
+    }
+}
+
+/// Builds a live SignalStudyInput from Alpaca Paper/Market Data (`bars`, `news`, `assets`,
+/// `options`), `FRED`, and recent SEC filings without relying on rate-limited Massive endpoints.
+#[allow(dead_code)]
+pub fn fetch_live_study_input(
+    watchlist: &[String],
+    as_of: i64,
+    indicative: bool,
+    recent_sec_filings: &[crate::backtest::EventVersion],
+) -> R<SignalStudyInput> {
+    fetch_live_study_input_with_progress(
+        select_watchlist(watchlist, &mut |_, _, _, _| {}),
+        as_of,
+        indicative,
+        recent_sec_filings,
+        true,
+        &mut |_, _, _, _| {},
+    )
+}
+
+pub fn fetch_live_study_input_with_progress(
+    selection: Selection,
+    as_of: i64,
+    indicative: bool,
+    recent_sec_filings: &[crate::backtest::EventVersion],
+    defer_large_options: bool,
+    on_progress: &mut dyn FnMut(&str, usize, usize, &str),
+) -> R<SignalStudyInput> {
+    let Selection { syms, asset_names, use_universe, .. } = selection;
     if syms.len() < 2 {
         return Err("Provide \"UNIVERSE\" or at least 2 valid watchlist symbols for cross-sectional alpha neutralization".into());
     }
@@ -2197,7 +2089,7 @@ pub fn fetch_live_study_input_with_progress(
         BTreeMap::new()
     };
 
-    let fetch_options_upfront = !defer_large_options || syms.len() <= 12;
+    let fetch_options_upfront = !defer_large_options;
     let total_syms = syms.len();
     let mut tickers = Vec::new();
     for (idx, sym) in syms.iter().enumerate() {
@@ -2231,7 +2123,7 @@ pub fn fetch_live_study_input_with_progress(
         let mut ev_pieces = Vec::new();
         let mut best_event_at = bars.last().unwrap().at;
         let mut legal_sig = None;
-        let mut earnings_sig = None;
+
         let mut sentiment_sig = None;
 
         if let Some((nat, sent, line)) = alpaca_news.get(sym) {
@@ -2252,22 +2144,31 @@ pub fn fetch_live_study_input_with_progress(
                 ev_pieces.push(line);
             }
         }
-        for (company, form_desc, acc_at) in recent_sec_filings {
-            if *acc_at <= as_of && (as_of - *acc_at) <= 14 * 86400 {
-                let upper = company.to_ascii_uppercase();
-                if upper.contains(sym.as_str()) {
-                    earnings_sig = Some(0.15);
-                    best_event_at = (*acc_at).min(as_of);
-                    ev_pieces.push(format!("EDGAR {form_desc} ({acc_at})"));
-                    break;
-                }
+        let event = if let Some(ev) = recent_sec_filings.iter().find(|e| {
+            e.ticker == *sym
+                && e.status == "verified"
+                && e.usable_at
+                    .is_some_and(|u| u <= as_of && as_of - u <= 172800)
+        }) {
+            let mut scores = [None; 6];
+            if let Some(i) = crate::backtest::family_index(&ev.family) {
+                scores[i] = ev.signal
             }
-        }
-
-        let event = if !ev_pieces.is_empty() {
+            Some(EventEvidenceInput {
+                legal: scores[0],
+                earnings: scores[1],
+                footnotes: scores[2],
+                insiders: scores[3],
+                bdc: scores[4],
+                sentiment: sentiment_sig,
+                event_at: ev.usable_at.unwrap(),
+                evidence: ev.evidence.clone(),
+                verified: true,
+            })
+        } else if !ev_pieces.is_empty() {
             Some(EventEvidenceInput {
                 legal: legal_sig,
-                earnings: earnings_sig,
+                earnings: None,
                 footnotes: None,
                 insiders: None,
                 bdc: None,
@@ -2377,6 +2278,7 @@ impl SignalStudyInput {
                 oi: 850,
                 standard: true,
                 feed: "indicative".into(),
+                spot_mid: None,
                 quote_at: as_of - 5,
                 spot_at: as_of - 5,
                 iv: None,
@@ -2509,18 +2411,14 @@ pub fn run(args: &[String]) -> R<bool> {
             let watchlist: Vec<String> = syms_csv.split(',').map(|s| s.trim().to_string()).collect();
             let as_of_ts = now();
             let study = fetch_live_study_input_with_progress(
-                &watchlist,
+                select_watchlist(&watchlist, &mut |_, _, _, _| {}),
                 as_of_ts,
                 true,
                 &[],
                 true,
                 &mut |_, _, _, _| {},
             )?;
-            let live_opts = if study.tickers.len() > 12 {
-                Some((as_of_ts, true))
-            } else {
-                None
-            };
+            let live_opts = Some((as_of_ts, true));
             let result = generate_signals_with_progress(
                 &study,
                 None,
@@ -2575,6 +2473,36 @@ mod tests {
     use super::*;
 
     #[test]
+    fn candidate_rank_is_frozen_before_affordability() {
+        let at = crate::DEMO_START;
+        let mut item = SignalStudyInput::sample(at).tickers.remove(0);
+        let mut preferred = item.options[0].clone();
+        preferred.expiry = crate::engine::day(at + 45 * 86400).to_string();
+        preferred.strike = 10000;
+        preferred.quote_at = at;
+        preferred.spot_at = at;
+        preferred.standard = true;
+        preferred.feed = "indicative".into();
+        preferred.right = "call".into();
+        preferred.delta = 0.45;
+        preferred.oi = 150;
+        preferred.size = 2;
+        preferred.bid = 349;
+        preferred.ask = 350;
+        preferred.iv = Some(0.25);
+        let mut cheap = preferred.clone();
+        cheap.delta = 0.3;
+        cheap.bid = 8;
+        cheap.ask = 9;
+        item.options = vec![cheap, preferred];
+        let mut cfg = SignalGenConfig::default();
+        cfg.budget_cents = 1000;
+        let q = select_best_option(&item, 0.02, 1., 3, at, 100., 0.04, &cfg).unwrap();
+        assert_eq!(q.ask, 350);
+        assert!(q.ask * 100 > cfg.budget_cents);
+    }
+
+    #[test]
     fn sample_signals_run_models_and_beta_neutral_mvo_without_lookahead() {
         let models_dir = Path::new("Models");
         if !models_dir.join("chronos-bolt-small.safetensors").is_file() {
@@ -2592,7 +2520,7 @@ mod tests {
         assert!(out1.alpha.portfolio.alpha_beta_corr.abs() < 1e-6);
         assert!(out1.alpha.portfolio.net_beta.abs() < 1e-3);
         for row in &out1.batch.rows {
-            // Default unverified until operator reviews or opts into auto-verify
+            // Metadata alone is never evidence approval.
             assert!(!row.verified);
             let s6 = row.signals[5].unwrap();
             assert!((-1.0..=1.0).contains(&s6));
