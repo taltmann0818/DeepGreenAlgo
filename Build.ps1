@@ -18,8 +18,11 @@ try {
     if ($env:DG_ORT_LIBRARY -or (Test-Path -LiteralPath $releaseOrt -PathType Leaf)) {
         & $exe --tft-check (Join-Path $PSScriptRoot 'Models\Tempus_tft')
         if ($LASTEXITCODE -ne 0) { throw 'TFT check failed' }
-        & $exe --models-check (Join-Path $PSScriptRoot 'Models') | Out-Null
-        if ($LASTEXITCODE -ne 0) { throw 'Models check failed' }
+        if ((Test-Path -LiteralPath (Join-Path $PSScriptRoot 'Models\Kronos-small.safetensors') -PathType Leaf) -and
+            (Test-Path -LiteralPath (Join-Path $PSScriptRoot 'Models\chronos-bolt-small.safetensors') -PathType Leaf)) {
+            & $exe --models-check (Join-Path $PSScriptRoot 'Models') | Out-Null
+            if ($LASTEXITCODE -ne 0) { throw 'Models check failed' }
+        }
     }
     Get-FileHash -Path $exe -Algorithm SHA256
     Write-Host 'Run .\target\release\DeepGreen.exe to open the DeepGreen desktop app.'

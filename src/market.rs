@@ -1,0 +1,789 @@
+//! Read-only Alpaca capture. Quotes are archived before scoring or screening.
+use crate::{
+    alpaca::{Api, Paper},
+    archive,
+    archive_schema::{self, Member},
+    backtest::{self, HistoricalOptionQuote, HistoricalStockQuote},
+    calendar::{et_date, et_seconds_since_midnight, utc_from_et, SessionCalendar},
+    engine::{id, parse_date, Outcome, Row, R},
+    now,
+    signals::OptionCandidateInput,
+    sources,
+    store::*,
+    App,
+};
+use chrono::{DateTime, Duration};
+use rusqlite::{params, Connection, OptionalExtension};
+use serde_json::{json, Value};
+use std::collections::{BTreeMap, BTreeSet};
+
+fn pages(api: &impl Api, path: &str, mut visit: impl FnMut(&Value) -> R<()>) -> R<()> {
+    let mut route = path.to_string();
+    let mut seen = BTreeSet::new();
+    loop {
+        let v = api.send(&route, None)?;
+        visit(&v)?;
+        if v["next_page_token"].is_null() {
+            return Ok(());
+        }
+        let token = v["next_page_token"].as_str().ok_or("Invalid Alpaca page")?;
+        if token.is_empty()
+            || token.len() > 4096
+            || !seen.insert(token.to_string())
+            || seen.len() > 1000
+        {
+            return Err("Invalid or repeated Alpaca page".into());
+        }
+        route = format!("{path}&page_token={}", sources::encode(token));
+    }
+}
+fn number(v: &Value) -> Option<f64> {
+    v.as_f64()
+        .or_else(|| v.as_str()?.parse().ok())
+        .filter(|x| x.is_finite() && x.abs() < 1e10)
+}
+fn cents(v: &Value) -> Option<i64> {
+    number(v)
+        .filter(|p| *p >= 0.)
+        .map(|p| (p * 100.).round() as i64)
+}
+fn stamp(v: &Value, received: i64) -> Option<i64> {
+    DateTime::parse_from_rfc3339(v.as_str()?)
+        .ok()
+        .map(|t| t.timestamp())
+        .filter(|&t| t > 0 && t <= received)
+}
+fn feed(indicative: bool) -> &'static str {
+    if indicative {
+        "indicative"
+    } else {
+        "opra"
+    }
+}
+struct Chain {
+    contracts: BTreeMap<String, Value>,
+    snapshots: BTreeMap<String, Value>,
+    received: i64,
+}
+fn chain(api: &impl Api, sym: &str, t: i64, indicative: bool, min_days: i64) -> R<Chain> {
+    let date = et_date(t);
+    let window = format!(
+        "expiration_date_gte={}&expiration_date_lte={}&limit=1000",
+        date + Duration::days(min_days),
+        date + Duration::days(60)
+    );
+    let mut contracts = BTreeMap::new();
+    pages(api,&format!("/v2/options/contracts?underlying_symbols={sym}&status=active&show_deliverables=true&{window}"),|v|{
+        for c in v["option_contracts"].as_array().ok_or("Missing contracts")?{
+            contracts.insert(c["symbol"].as_str().ok_or("Missing contract symbol")?.to_owned(),c.clone());
+        }
+        Ok(())
+    })?;
+    let mut snapshots = BTreeMap::new();
+    if !contracts.is_empty() {
+        pages(
+            api,
+            &format!(
+                "/v1beta1/options/snapshots/{sym}?feed={}&{window}",
+                feed(indicative)
+            ),
+            |v| {
+                for (k, s) in v["snapshots"].as_object().ok_or("Missing snapshots")? {
+                    snapshots.insert(k.clone(), s.clone());
+                }
+                Ok(())
+            },
+        )?;
+    }
+    Ok(Chain {
+        contracts,
+        snapshots,
+        received: now(),
+    })
+}
+fn normalize(
+    sym: &str,
+    occ: &str,
+    meta: &Value,
+    snap: &Value,
+    received: i64,
+    indicative: bool,
+) -> Option<HistoricalOptionQuote> {
+    let q = &snap["latestQuote"];
+    let expiry = meta["expiration_date"].as_str()?;
+    parse_date(expiry).ok()?;
+    let strike = cents(&meta["strike_price"]).filter(|x| *x > 0 && *x < 100_000_000)?;
+    let right = meta["type"]
+        .as_str()
+        .filter(|v| matches!(*v, "put" | "call"))?;
+    let multiplier = number(&meta["size"]).map(|x| x as i64);
+    let standard = meta["tradable"] == true
+        && meta["style"] == "american"
+        && meta["underlying_symbol"] == sym
+        && multiplier == Some(100)
+        && backtest::build_occ_symbol(sym, expiry, right, strike)
+            .ok()
+            .as_deref()
+            == Some(occ)
+        && meta["deliverables"].as_array().is_none_or(|d| {
+            d.is_empty()
+                || d.len() == 1 && d[0]["symbol"] == sym && number(&d[0]["amount"]) == Some(100.)
+        });
+    Some(HistoricalOptionQuote {
+        symbol: occ.into(),
+        underlying: sym.into(),
+        issuer_id: None,
+        expiry: expiry.into(),
+        strike,
+        right: right.into(),
+        at: stamp(&q["t"], received)?,
+        received_at: Some(received),
+        bid: cents(&q["bp"])?,
+        ask: cents(&q["ap"])?,
+        bid_size: q["bs"].as_i64().unwrap_or(0),
+        ask_size: q["as"].as_i64().unwrap_or(0),
+        oi: number(&meta["open_interest"]).unwrap_or_default() as i64,
+        oi_date: meta["open_interest_date"].as_str().map(String::from),
+        delta: number(&snap["greeks"]["delta"]),
+        iv: number(&snap["impliedVolatility"]),
+        standard,
+        feed: if indicative {
+            "indicative".into()
+        } else {
+            "confirmed".into()
+        },
+        multiplier,
+        base_net: None,
+        stress_net: None,
+    })
+}
+fn stock(sym: &str, q: &Value, received: i64) -> Option<HistoricalStockQuote> {
+    let bid = number(&q["bp"])?;
+    let ask = number(&q["ap"])?;
+    if bid <= 0. || ask < bid {
+        return None;
+    }
+    Some(HistoricalStockQuote {
+        ticker: sym.into(),
+        issuer_id: None,
+        at: stamp(&q["t"], received)?,
+        received_at: Some(received),
+        bid,
+        ask,
+        close: None,
+        total_return_factor: None,
+    })
+}
+pub fn oi_current(q: &HistoricalOptionQuote, t: i64) -> bool {
+    q.oi_date
+        .as_deref()
+        .and_then(|s| parse_date(s).ok())
+        .is_some_and(|d| (0..=7).contains(&(et_date(t) - d).num_days()))
+}
+pub fn live_candidates(sym: &str, t: i64, indicative: bool) -> R<Vec<OptionCandidateInput>> {
+    let data = chain(&Paper, sym, t, indicative, 30)?;
+    let spot = Paper.send(
+        &format!("/v2/stocks/quotes/latest?symbols={sym}&feed=iex"),
+        None,
+    )?;
+    let underlying = stock(sym, &spot["quotes"][sym], now()).ok_or("Missing IEX quote")?;
+    let received = now();
+    Ok(data
+        .contracts
+        .iter()
+        .filter_map(|(k, m)| {
+            let q = normalize(sym, k, m, data.snapshots.get(k)?, data.received, indicative)?;
+            if !oi_current(&q, received) {
+                return None;
+            }
+            Some(OptionCandidateInput {
+                expiry: q.expiry,
+                strike: q.strike,
+                right: q.right,
+                bid: q.bid,
+                ask: q.ask,
+                delta: q.delta?,
+                size: q.ask_size.min(q.bid_size),
+                oi: q.oi,
+                standard: q.standard,
+                feed: q.feed,
+                quote_at: q.at,
+                spot_at: underlying.at,
+                spot_mid: Some((underlying.ask + underlying.bid) / 2.),
+                iv: q.iv,
+            })
+        })
+        .collect())
+}
+
+pub fn check(sym: &str) -> R<()> {
+    let t = now();
+    let data = Paper.send(
+        &format!("/v2/stocks/quotes/latest?symbols={sym}&feed=iex"),
+        None,
+    )?;
+    stock(sym, &data["quotes"][sym], now()).ok_or("Missing or invalid IEX quote")?;
+    let chain = chain(&Paper, sym, t, true, 30)?;
+    let quotes = chain
+        .contracts
+        .iter()
+        .filter_map(|(k, m)| normalize(sym, k, m, chain.snapshots.get(k)?, chain.received, true))
+        .collect::<Vec<_>>();
+    println!(
+        "IEX quote received · {} contracts · {} indicative quotes · {} standard with delta",
+        chain.contracts.len(),
+        quotes.len(),
+        quotes
+            .iter()
+            .filter(|q| q.standard && q.delta.is_some())
+            .count()
+    );
+    let actions = Paper.send(
+        &format!(
+            "/v1/corporate-actions?symbols={sym}&start={}&end={}&limit=1000",
+            et_date(t) - Duration::days(90),
+            et_date(t) + Duration::days(30)
+        ),
+        None,
+    )?;
+    println!(
+        "Action families {}",
+        actions["corporate_actions"]
+            .as_object()
+            .ok_or("Missing action data")?
+            .len()
+    );
+    Ok(())
+}
+fn record_chain(
+    c: &mut Connection,
+    m: &Member,
+    data: &Chain,
+    indicative: bool,
+) -> R<(usize, usize)> {
+    let tx = c.transaction().map_err(err)?;
+    let mut missing = 0;
+    for (occ, contract) in &data.contracts {
+        let snap = data.snapshots.get(occ).unwrap_or(&Value::Null);
+        let mut q = normalize(&m.ticker, occ, contract, snap, data.received, indicative);
+        if let Some(ref mut v) = q {
+            v.issuer_id = Some(m.id())
+        } else {
+            missing += 1
+        }
+        tx.execute(
+            "INSERT OR IGNORE INTO samples VALUES('option',?1,?2,?3,?4,?5,?6)",
+            params![
+                occ,
+                q.as_ref().map_or(0, |v| v.at),
+                data.received,
+                feed(indicative),
+                json!({"contract":contract,"snapshot":snap}).to_string(),
+                q.map(|v| json!(v).to_string())
+            ],
+        )
+        .map_err(err)?;
+    }
+    tx.commit().map_err(err)?;
+    Ok((data.contracts.len(), missing))
+}
+fn record_stocks(c: &mut Connection, syms: &[String], quotes: &Value, received: i64) -> R<usize> {
+    let tx = c.transaction().map_err(err)?;
+    let mut fresh = 0;
+    for s in syms {
+        let raw = &quotes["quotes"][s];
+        let q = stock(s, raw, received);
+        if q.as_ref().is_some_and(|v| received - v.at <= 120) {
+            fresh += 1
+        }
+        tx.execute(
+            "INSERT OR IGNORE INTO samples VALUES('stock',?1,?2,?3,'iex',?4,?5)",
+            params![
+                s,
+                q.as_ref().map_or(0, |v| v.at),
+                received,
+                raw.to_string(),
+                q.map(|v| json!(v).to_string())
+            ],
+        )
+        .map_err(err)?;
+    }
+    tx.commit().map_err(err)?;
+    Ok(fresh)
+}
+
+fn freeze(c: &mut Connection, book: &[Member], t: i64) -> R<()> {
+    let tx = c.transaction().map_err(err)?;
+    let body = json!({"at":t,"book":book,"benchmark":"SPY","sessions":3});
+    if tx
+        .execute(
+            "INSERT OR IGNORE INTO panels VALUES(?1,?2,?3)",
+            params![t, et_date(t).to_string(), body.to_string()],
+        )
+        .map_err(err)?
+        == 0
+    {
+        return Ok(());
+    }
+    let events = archive::active(&tx, t)?;
+    for m in book {
+        let mut row = Row {
+            ticker: m.ticker.clone(),
+            at: t,
+            event_at: t,
+            evidence: "No verified disclosure at decision".into(),
+            verified: false,
+            signals: [None; 6],
+            option: None,
+        };
+        let mut refs = vec![];
+        for e in events.iter().filter(|e| e.issuer_id == m.id()) {
+            let i = backtest::family_index(&e.family).ok_or("Unknown event family")?;
+            if row.signals[i].is_none() {
+                if !row.verified {
+                    row.event_at = e.event_at
+                }
+                row.signals[i] = e.signal;
+                row.verified = true;
+                refs.push(format!("{} #{}", e.event_id, e.revision));
+            }
+        }
+        if !refs.is_empty() {
+            row.evidence = refs.join(" | ")
+        }
+        row.validate(t)?;
+        insert(&tx, "obs", &row.key(), &row)?;
+        tx.execute(
+            "INSERT INTO measurement VALUES(?1,?2,'pending',?3)",
+            params![
+                row.key(),
+                t,
+                json!({"ticker":m.ticker,"events":refs}).to_string()
+            ],
+        )
+        .map_err(err)?;
+    }
+    tx.commit().map_err(err)
+}
+const WINDOW: i64 = 180;
+fn price(c: &Connection, s: &str, after: i64, until: i64, t: i64) -> R<Option<(i64, f64)>> {
+    c.query_row("SELECT observed,(json_extract(normalized,'$.bid')+json_extract(normalized,'$.ask'))/2
+        FROM samples WHERE symbol=?1 AND kind='stock' AND observed>=?2 AND observed<=?3 AND received<=?4
+        AND received-observed<=?5 AND normalized IS NOT NULL ORDER BY observed,received LIMIT 1",
+        params![s,after,until,t,WINDOW],|r|Ok((r.get(0)?,r.get(1)?))).optional().map_err(err)
+}
+fn measured(c: &Connection, s: &str, at: i64, t: i64) -> R<Option<Value>> {
+    let Some((entry, p0)) = price(c, s, at + 1, at + WINDOW, t)? else {
+        return Ok(None);
+    };
+    let day = SessionCalendar::default()
+        .nth_trading_day_after(et_date(entry), 3)
+        .ok_or("No third session")?;
+    let target = utc_from_et(day.date, et_seconds_since_midnight(entry)).min(day.close_utc);
+    let Some((exit, p1)) = price(c, s, target, target + WINDOW, t)? else {
+        return Ok(None);
+    };
+    let has_action:bool=c.query_row("SELECT EXISTS(SELECT 1 FROM actions WHERE json_extract(body,'$.issuer_or_ticker')=?1 AND json_extract(body,'$.effective_at') BETWEEN ?2 AND ?3)",params![s,entry,exit],|r|r.get(0)).map_err(err)?;
+    if has_action {
+        return Ok(None);
+    }
+    Ok(Some(
+        json!({"ticker":s,"entry":entry,"exit":exit,"p0":p0,"p1":p1,"return":p1/p0-1.}),
+    ))
+}
+fn mature(c: &mut Connection, t: i64) -> R<usize> {
+    let panels: Vec<Value> = load(
+        c,
+        "SELECT body FROM panels WHERE at IN (SELECT at FROM measurement WHERE state='pending')",
+    )?;
+    let mut n = 0;
+    for panel in panels {
+        let at = panel["at"].as_i64().ok_or("Invalid decision clock")?;
+        let exit_day = SessionCalendar::default()
+            .nth_trading_day_after(et_date(at), 3)
+            .ok_or("No third session")?;
+        if t < utc_from_et(exit_day.date, et_seconds_since_midnight(at)) + 2 * WINDOW {
+            continue;
+        }
+        let book: Vec<Member> = serde_json::from_value(panel["book"].clone()).map_err(err)?;
+        let tx = c.transaction().map_err(err)?;
+        for m in &book {
+            let key = id(&m.ticker, at);
+            let mut peers = book
+                .iter()
+                .filter(|p| {
+                    p.cik != m.cik
+                        && !m.sector.is_empty()
+                        && !m.size.is_empty()
+                        && p.sector == m.sector
+                        && p.size == m.size
+                })
+                .map(|p| p.ticker.as_str())
+                .collect::<Vec<_>>();
+            if peers.len() < 2 {
+                peers = if m.ticker == "SPY" {
+                    vec![]
+                } else {
+                    vec!["SPY"]
+                }
+            }
+            let own = measured(&tx, &m.ticker, at, t)?;
+            let basket = peers
+                .iter()
+                .map(|s| measured(&tx, s, at, t))
+                .collect::<R<Vec<_>>>()?;
+            let mut state = "missing";
+            if let Some(val) = own
+                .as_ref()
+                .filter(|_| !basket.is_empty() && basket.iter().all(Option::is_some))
+            {
+                let avg = basket
+                    .iter()
+                    .flatten()
+                    .map(|p| p["return"].as_f64().unwrap())
+                    .sum::<f64>()
+                    / basket.len() as f64;
+                let outcome = Outcome {
+                    ticker: m.ticker.clone(),
+                    at,
+                    known: t,
+                    excess_bps: (val["return"].as_f64().unwrap() - avg) * 10000.,
+                };
+                n += insert(&tx, "labels", &key, &outcome)?;
+                state = "complete";
+            }
+            tx.execute("UPDATE measurement SET state=?2,body=json_set(body,'$.result',json(?3)) WHERE k=?1",params![key,state,json!({"stock":own,"peers":peers,"basket":basket,"known":t}).to_string()]).map_err(err)?;
+        }
+        tx.commit().map_err(err)?;
+    }
+    Ok(n)
+}
+
+fn update_actions(app: &App, syms: &[String], t: i64) -> R<()> {
+    let last = get(&app.db()?.conn, "action_check", 0i64)?;
+    let start = (et_date(t) - Duration::days(90)).min(if last > 0 {
+        et_date(last) - Duration::days(7)
+    } else {
+        et_date(t)
+    });
+    for chunk in syms.chunks(100) {
+        let path = format!(
+            "/v1/corporate-actions?symbols={}&start={start}&end={}&limit=1000",
+            sources::encode(&chunk.join(",")),
+            et_date(t) + Duration::days(30)
+        );
+        pages(&Paper, &path, |v| {
+            let db = app.db()?;
+            for (kind, items) in v["corporate_actions"]
+                .as_object()
+                .ok_or("Missing corporate action response")?
+            {
+                for x in items.as_array().ok_or("Unknown action format")? {
+                    let ticker = x["symbol"]
+                        .as_str()
+                        .or(x["old_symbol"].as_str())
+                        .or(x["initiating_symbol"].as_str())
+                        .ok_or("Missing action symbol")?;
+                    let date = ["ex_date", "effective_date", "process_date"]
+                        .iter()
+                        .find_map(|k| parse_date(x[k].as_str()?).ok())
+                        .ok_or("Missing action date")?;
+                    let a = backtest::CorporateAction {
+                        issuer_or_ticker: ticker.into(),
+                        effective_at: utc_from_et(date, 0),
+                        known_at: Some(now()),
+                        kind: kind.clone(),
+                        factor: None,
+                        note: x.to_string(),
+                    };
+                    db.conn
+                        .execute(
+                            "INSERT OR IGNORE INTO actions VALUES(?1,?2,?3)",
+                            params![
+                                crate::ops::digest(x.to_string().as_bytes()),
+                                a.known_at,
+                                json!(a).to_string()
+                            ],
+                        )
+                        .map_err(err)?;
+                }
+            }
+            Ok(())
+        })?;
+    }
+    put(&app.db()?.conn, "action_check", &t)
+}
+const START: i64 = 10 * 3600 + 15 * 60;
+// Record unattended or interrupted sessions without manufacturing observations.
+pub fn detect_gaps(c: &Connection, t: i64) -> R<()> {
+    let since = get(c, "coverage_since", t)?;
+    let mut d = et_date(since);
+    let calendar = SessionCalendar::default();
+    while d <= et_date(t) {
+        let deadline = utc_from_et(d, START + 300);
+        if deadline > t {
+            break;
+        }
+        if since < deadline && calendar.is_trading_day(d) {
+            c.execute("INSERT OR IGNORE INTO missed_sessions SELECT ?1,?2 WHERE NOT EXISTS(SELECT 1 FROM panels WHERE session=?1)",params![d.to_string(),t]).map_err(err)?;
+        }
+        d += Duration::days(1);
+    }
+    if et_date(since) < d {
+        put(c, "coverage_since", &utc_from_et(d, 0))?
+    }
+    Ok(())
+}
+pub fn schedule(t: i64) -> Option<(i64, bool)> {
+    let win = SessionCalendar::default().session(et_date(t))?;
+    if t < win.open_utc || t >= win.close_utc {
+        return None;
+    }
+    let near = (START - 120..START + 900).contains(&et_seconds_since_midnight(t));
+    Some((if near { 25 } else { 300 }, near))
+}
+pub fn stocks(app: &App) -> R<String> {
+    let cfg = app.db()?.config()?;
+    if !cfg.capture_quotes || app.demo {
+        return Err("Enable quote collection first".into());
+    }
+    let book = archive_schema::book_at(&app.db()?.conn, now())?;
+    let mut syms = book
+        .iter()
+        .map(|m| m.ticker.clone())
+        .collect::<BTreeSet<_>>();
+    syms.insert("SPY".into());
+    let pending: Vec<Value> = load(
+        &app.db()?.conn,
+        "SELECT body FROM panels WHERE at IN (SELECT at FROM measurement WHERE state='pending')",
+    )?;
+    for panel in pending {
+        for m in serde_json::from_value::<Vec<Member>>(panel["book"].clone()).map_err(err)? {
+            syms.insert(m.ticker);
+        }
+    }
+    let syms = syms.into_iter().collect::<Vec<_>>();
+    let t = now();
+    let session = schedule(t);
+
+    let mut fresh = 0;
+    if session.is_some() {
+        let mut failure = None;
+        for chunk in syms.chunks(100) {
+            let data = Paper.send(
+                &format!(
+                    "/v2/stocks/quotes/latest?symbols={}&feed=iex",
+                    sources::encode(&chunk.join(","))
+                ),
+                None,
+            );
+            match data {
+                Ok(quotes) => fresh += record_stocks(&mut app.db()?.conn, chunk, &quotes, now())?,
+                Err(e) => failure = Some(e),
+            }
+        }
+        let received = now();
+        // Freeze at the actual decision time, even on an outage. Later samples
+        // can supply outcomes but can never become decision inputs.
+        if (START..START + 300).contains(&et_seconds_since_midnight(received)) {
+            let mut db = app.db()?;
+            let current = archive_schema::book_at(&db.conn, received)?;
+            if !current.is_empty() && current == book {
+                freeze(&mut db.conn, &book, received)?;
+            }
+        }
+        if let Some(e) = failure {
+            return Err(e);
+        }
+        if book.is_empty() {
+            return Err("Waiting for resolved forecast issuers".into());
+        }
+        put(
+            &app.db()?.conn,
+            "last_capture",
+            &json!({"at":now(),"requested":syms.len(),"fresh":fresh}),
+        )?;
+    }
+    let last = get(&app.db()?.conn, "action_check", 0i64)?;
+    let mut labels = 0;
+    if t - last >= 3600
+        || (et_seconds_since_midnight(t) >= START + 660
+            && et_seconds_since_midnight(last) < START + 660)
+    {
+        update_actions(app, &syms, t)?;
+        labels = mature(&mut app.db()?.conn, now())?;
+    }
+    if session.is_some() && fresh != syms.len() {
+        return Err(format!(
+            "{} of {} stock quotes missing or stale",
+            syms.len() - fresh,
+            syms.len()
+        ));
+    }
+    Ok(format!(
+        "{fresh} fresh IEX quotes · {labels} matured returns"
+    ))
+}
+pub fn options(app: &App) -> R<String> {
+    let cfg = app.db()?.config()?;
+    if !cfg.capture_quotes || app.demo {
+        return Err("Enable quote collection first".into());
+    }
+    let mut total = 0;
+    let mut missing = 0;
+    let mut errors = 0;
+    let book = archive_schema::book_at(&app.db()?.conn, now())?;
+    if book.is_empty() {
+        return Err("Waiting for resolved forecast issuers".into());
+    }
+    for m in book {
+        if !app.db()?.config()?.capture_quotes || !schedule(now()).is_some_and(|(_, near)| near) {
+            break;
+        }
+        // Include shorter remaining tenors for third-session exits.
+        let result = chain(&Paper, &m.ticker, now(), cfg.indicative, 14)
+            .and_then(|data| record_chain(&mut app.db()?.conn, &m, &data, cfg.indicative));
+        let issue = match result {
+            Ok((n, gaps)) => {
+                total += n;
+                missing += gaps;
+                if n == 0 {
+                    Some("No listed contracts in window".to_string())
+                } else if gaps > 0 {
+                    Some(format!("{gaps} of {n} unavailable"))
+                } else {
+                    None
+                }
+            }
+            Err(e) => {
+                errors += 1;
+                Some(e)
+            }
+        };
+        archive_schema::mark(
+            &app.db()?.conn,
+            &format!("Options {}", m.ticker),
+            now(),
+            issue.as_deref(),
+        )?;
+    }
+    let msg = format!("{total} contracts · {missing} missing quotes · {errors} failed chains");
+    if errors > 0 {
+        Err(msg)
+    } else {
+        Ok(msg)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::cell::Cell;
+    fn book() -> Vec<Member> {
+        archive_schema::members(&Settings {
+            ciks: vec!["0000000001".into()],
+            issuer_book: "1|EXM|Energy|Small".into(),
+            ..Settings::initial()
+        })
+        .unwrap()
+    }
+    fn trade_time(date: &str) -> i64 {
+        utc_from_et(parse_date(date).unwrap(), START)
+    }
+    fn iso(t: i64) -> String {
+        DateTime::from_timestamp(t, 0).unwrap().to_rfc3339()
+    }
+    #[test]
+    fn third_session_after_dst_uses_frozen_peers_and_is_idempotent() -> R<()> {
+        let mut db = Store::open(std::path::Path::new(":memory:"), false)?;
+        let t = trade_time("2027-03-12");
+        let exit = trade_time("2027-03-17");
+        assert_ne!((exit - t) % 86400, 0);
+        assert!(schedule(trade_time("2027-01-01")).is_none());
+        assert_eq!(schedule(t), Some((25, true)));
+        freeze(&mut db.conn, &book(), t)?;
+        freeze(&mut db.conn, &book(), t + 30)?;
+        let syms = vec!["EXM".into(), "SPY".into()];
+        for (at, p, b) in [(t, 999., 1.), (t + 10, 100., 200.), (exit + 10, 103., 202.)] {
+            record_stocks(
+                &mut db.conn,
+                &syms,
+                &json!({"quotes":{"EXM":{"bp":p,"ap":p,"t":iso(at)},"SPY":{"bp":b,"ap":b,"t":iso(at)}}}),
+                at + 1,
+            )?;
+        }
+        assert_eq!(mature(&mut db.conn, exit + 9)?, 0);
+        assert_eq!(mature(&mut db.conn, exit + 400)?, 1);
+        assert_eq!(mature(&mut db.conn, exit + 401)?, 0);
+        let data = db.data()?;
+        assert_eq!(data.rows.len(), 1);
+        assert_eq!(data.outcomes[0].known, exit + 400);
+        assert!((data.outcomes[0].excess_bps - 200.).abs() < 0.001);
+        let ds = db.workspace_backtest_dataset(exit + 400)?;
+        assert_eq!(ds.stock_quotes.len(), 6);
+        assert_eq!(ds.outcomes.len(), 1);
+        assert!(backtest::verify_chronology(&ds, &Default::default(), Some(t))?.passed);
+        for table in ["orders", "fills", "intents", "equity_history"] {
+            assert_eq!(
+                db.conn
+                    .query_row(&format!("SELECT count(*) FROM {table}"), [], |r| r
+                        .get::<_, i64>(0))
+                    .unwrap(),
+                0
+            );
+        }
+        Ok(())
+    }
+    #[test]
+    fn absent_quote_stays_missing() -> R<()> {
+        let mut db = Store::open(std::path::Path::new(":memory:"), false)?;
+        let t = trade_time("2027-01-04");
+        freeze(&mut db.conn, &book(), t)?;
+        assert_eq!(mature(&mut db.conn, t + 7 * 86400)?, 0);
+        assert_eq!(archive_schema::status(&db.conn)?["gaps"], 1);
+        assert!(db.data()?.outcomes.is_empty());
+        Ok(())
+    }
+    struct Mock(Cell<usize>);
+    impl Api for Mock {
+        fn send(&self, route: &str, body: Option<&Value>) -> R<Value> {
+            assert!(body.is_none());
+            self.0.set(self.0.get() + 1);
+            let sym = "EXM270219C00100000";
+            let c = json!({"symbol":sym,"expiration_date":"2027-02-19","strike_price":"100","type":"call","style":"american","tradable":true,"size":"100","underlying_symbol":"EXM","open_interest":"232","open_interest_date":"2027-01-04"});
+            if route.starts_with("/v2/options/contracts?") {
+                if route.contains("page_token=") {
+                    return Ok(json!({"option_contracts":[{"symbol":"MISSING"}]}));
+                }
+                Ok(json!({"option_contracts":[c],"next_page_token":"a=b"}))
+            } else {
+                assert!(route.starts_with("/v1beta1/options/snapshots/EXM?feed=indicative"));
+                Ok(
+                    json!({"snapshots":{(sym):{"latestQuote":{"bp":1.5,"ap":1.51,"bs":0,"as":4,"t":iso(trade_time("2027-01-04"))},"greeks":{"delta":0.456}}}}),
+                )
+            }
+        }
+    }
+    #[test]
+    fn pages_preserve_unaffordable_missing_and_late_quotes() -> R<()> {
+        let api = Mock(Cell::new(0));
+        let t = trade_time("2027-01-04");
+        let mut data = chain(&api, "EXM", t, true, 30)?;
+        data.received = t + 3;
+        assert_eq!(api.0.get(), 3);
+        let mut db = Store::open(std::path::Path::new(":memory:"), false)?;
+        freeze(&mut db.conn, &book(), t)?;
+        assert_eq!(record_chain(&mut db.conn, &book()[0], &data, true)?, (2, 1));
+        record_chain(&mut db.conn, &book()[0], &data, true)?;
+        let ds = db.workspace_backtest_dataset(t + 3)?;
+        assert_eq!(ds.option_quotes.len(), 1);
+        let q = &ds.option_quotes[0];
+        assert!(q.standard);
+        assert_eq!(
+            (q.at, q.received_at, q.ask, q.delta, q.bid_size),
+            (t, Some(t + 3), 151, Some(0.456), 0)
+        );
+        assert!(stamp(&Value::Null, t).is_none() && stamp(&json!(iso(t + 1)), t).is_none());
+        Ok(())
+    }
+}

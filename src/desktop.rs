@@ -6,7 +6,7 @@ use crate::glass::{
     project, rubberband,
 };
 use crate::pricing::ScenarioOutput;
-use crate::views::{self, BtFormField, ScFormField, SettingsField};
+use crate::views::{self, BtFormField, ReviewField, ScFormField, SettingsField};
 use crate::{App, DEMO_START, R, dispatch, environment};
 use iced::event::{self, Event};
 use iced::keyboard::{self, Event as KeyEvent, Key, key::Named};
@@ -53,6 +53,94 @@ pub enum InspectorKind {
         name: String,
         output: Option<String>,
     },
+    ArchiveQueue {
+        all: bool,
+        offset: i64,
+        rows: Vec<Value>,
+    },
+    ArchiveDocument {
+        key: String,
+        doc: Value,
+    },
+}
+
+pub struct ArchiveReviewFormState {
+    pub ticker: String,
+    pub family: String,
+    pub label: String,
+    pub passage: text_editor::Content,
+    pub signal: String,
+    pub matter: String,
+    pub parent: String,
+    pub note: text_editor::Content,
+    pub source_content: text_editor::Content,
+}
+
+impl Default for ArchiveReviewFormState {
+    fn default() -> Self {
+        Self {
+            ticker: String::new(),
+            family: "legal".into(),
+            label: "ambiguous".into(),
+            passage: text_editor::Content::new(),
+            signal: String::new(),
+            matter: String::new(),
+            parent: String::new(),
+            note: text_editor::Content::new(),
+            source_content: text_editor::Content::new(),
+        }
+    }
+}
+
+impl ArchiveReviewFormState {
+    fn load_doc(&mut self, doc: &Value) {
+        let symbols = doc["symbols"]
+            .as_array()
+            .map(|a| {
+                a.iter()
+                    .filter_map(|x| x.as_str().map(ToString::to_string))
+                    .collect::<Vec<_>>()
+            })
+            .unwrap_or_default();
+        self.ticker = symbols.into_iter().next().unwrap_or_default();
+        self.family = "legal".into();
+        self.label = "ambiguous".into();
+        self.passage = text_editor::Content::new();
+        self.signal.clear();
+        self.matter.clear();
+        self.parent.clear();
+        self.note = text_editor::Content::new();
+        let txt = doc["text"].as_str().unwrap_or("");
+        self.source_content = text_editor::Content::with_text(txt);
+    }
+
+    fn to_review_json(&self, key: &str, hash: &str) -> R<Value> {
+        let signal = if self.signal.trim().is_empty() {
+            None
+        } else {
+            let v: f64 = self
+                .signal
+                .trim()
+                .parse()
+                .map_err(|_| "Signed score must be a number between -1 and 1".to_string())?;
+            if !v.is_finite() {
+                return Err("Signed score must be finite".into());
+            }
+            Some(v)
+        };
+        Ok(json!({
+            "key": key,
+            "hash": hash,
+            "ticker": self.ticker,
+            "family": self.family,
+            "label": self.label,
+            "passage": self.passage.text(),
+            "note": self.note.text(),
+            "matter": self.matter.trim(),
+            "signal": signal,
+            "parent": self.parent.trim(),
+        }))
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -222,6 +310,8 @@ pub struct SettingsFormState {
     pub contact: String,
     pub ciks: String,
     pub watchlist: String,
+    pub issuer_book: String,
+    pub history_days: String,
     pub signal_interval_mins: String,
     pub risk_aversion: String,
     pub max_positions: String,
@@ -230,7 +320,10 @@ pub struct SettingsFormState {
     pub automation: bool,
     pub agent: bool,
     pub autopilot: bool,
-    pub auto_verify_events: bool,
+    pub follow_watchlist: bool,
+    pub archive: bool,
+    pub massive_filings: bool,
+    pub capture_quotes: bool,
     pub edgar: bool,
     pub inbox: bool,
 }
@@ -242,6 +335,8 @@ impl Default for SettingsFormState {
             contact: String::new(),
             ciks: String::new(),
             watchlist: "UNIVERSE".into(),
+            issuer_book: String::new(),
+            history_days: "365".into(),
             signal_interval_mins: "60".into(),
             risk_aversion: "3.0".into(),
             max_positions: "30".into(),
@@ -250,7 +345,10 @@ impl Default for SettingsFormState {
             automation: false,
             agent: false,
             autopilot: false,
-            auto_verify_events: false,
+            follow_watchlist: true,
+            archive: false,
+            massive_filings: false,
+            capture_quotes: false,
             edgar: false,
             inbox: false,
         }
@@ -259,7 +357,7 @@ impl Default for SettingsFormState {
 
 impl SettingsFormState {
     fn sync_from_snapshot(&mut self, snap: &Value) {
-        let s = &snap["settings"];
+        let s = &snap["config"];
         if s.is_null() {
             return;
         }
@@ -283,6 +381,10 @@ impl SettingsFormState {
                 .collect::<Vec<_>>()
                 .join(", ");
         }
+        self.issuer_book = s["issuer_book"].as_str().unwrap_or("").to_string();
+        if let Some(v) = s["history_days"].as_i64() {
+            self.history_days = v.to_string();
+        }
         if let Some(v) = s["signal_interval_mins"].as_i64() {
             self.signal_interval_mins = v.to_string();
         }
@@ -297,7 +399,10 @@ impl SettingsFormState {
         self.automation = s["automation"].as_bool().unwrap_or(false);
         self.agent = s["agent"].as_bool().unwrap_or(false);
         self.autopilot = s["autopilot"].as_bool().unwrap_or(false);
-        self.auto_verify_events = s["auto_verify_events"].as_bool().unwrap_or(false);
+        self.follow_watchlist = s["follow_watchlist"].as_bool().unwrap_or(true);
+        self.archive = s["archive"].as_bool().unwrap_or(false);
+        self.massive_filings = s["massive_filings"].as_bool().unwrap_or(false);
+        self.capture_quotes = s["capture_quotes"].as_bool().unwrap_or(false);
         self.edgar = s["edgar"].as_bool().unwrap_or(false);
         self.inbox = s["inbox"].as_bool().unwrap_or(false);
     }
@@ -308,6 +413,11 @@ impl SettingsFormState {
             .trim()
             .parse()
             .map_err(|_| "Invalid signal interval (minutes)".to_string())?;
+        let history_days: i64 = self
+            .history_days
+            .trim()
+            .parse()
+            .map_err(|_| "Invalid filing history days (1–3650)".to_string())?;
         let risk_aversion: f64 = self
             .risk_aversion
             .trim()
@@ -340,6 +450,7 @@ impl SettingsFormState {
             "model": self.model.trim(),
             "contact": self.contact.trim(),
             "ciks": ciks,
+            "follow_watchlist": self.follow_watchlist,
             "edgar": self.edgar,
             "agent": self.agent,
             "inbox": self.inbox,
@@ -348,7 +459,11 @@ impl SettingsFormState {
             "automation": self.automation,
             "watchlist": watchlist,
             "autopilot": self.autopilot,
-            "auto_verify_events": self.auto_verify_events,
+            "archive": self.archive,
+            "massive_filings": self.massive_filings,
+            "capture_quotes": self.capture_quotes,
+            "issuer_book": self.issuer_book.trim(),
+            "history_days": history_days,
             "signal_interval_mins": signal_interval_mins,
             "risk_aversion": risk_aversion,
             "max_positions": max_positions,
@@ -384,6 +499,23 @@ pub enum Message {
     McpToolsLoaded(R<Value>),
     McpCallDone {
         tool: String,
+        result: R<Value>,
+    },
+    VerifyRowDone {
+        for_demo: bool,
+        result: R<Value>,
+    },
+    ArchiveQueueLoaded {
+        all: bool,
+        offset: i64,
+        result: R<Value>,
+    },
+    ArchiveDocumentLoaded {
+        key: String,
+        result: R<Value>,
+    },
+    ArchiveReviewDone {
+        for_demo: bool,
         result: R<Value>,
     },
 
@@ -441,6 +573,20 @@ pub enum Message {
     McpArgsAction(text_editor::Action),
     RunMcpTool(String),
 
+    ToggleSecOverrides,
+    ToggleIssuerCoverage,
+    ToggleArchiveSources,
+    OpenArchiveQueue {
+        all: bool,
+        offset: i64,
+    },
+    OpenArchiveDocument(String),
+    ArchiveSourceAction(text_editor::Action),
+    CopySelectedPassage,
+    UpdateArchiveReview(ReviewField),
+    SubmitArchiveReview(String),
+    RunBackup,
+
     SaveSettings,
     UpdateSettingsForm(SettingsField),
     SetReducedMotion(bool),
@@ -486,7 +632,12 @@ pub struct DesktopApp {
     pub mcp_args_content: text_editor::Content,
 
     pub settings_form: SettingsFormState,
+    pub issuer_book_content: text_editor::Content,
     settings_dirty: bool,
+    pub issuer_overrides_open: bool,
+    pub issuer_coverage_open: bool,
+    pub archive_sources_open: bool,
+    pub archive_review: ArchiveReviewFormState,
 
     pub inspector: Option<InspectorKind>,
     pub confirm: Option<ConfirmState>,
@@ -522,6 +673,8 @@ impl DesktopApp {
         let mut settings_form = SettingsFormState::default();
         settings_form.sync_from_snapshot(&initial_snap);
 
+        let issuer_book_content = text_editor::Content::with_text(&settings_form.issuer_book);
+
         let now_unix = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map(|d| d.as_secs() as i64)
@@ -555,7 +708,12 @@ impl DesktopApp {
             mcp_tools: None,
             mcp_args_content: text_editor::Content::with_text("{}"),
             settings_form,
+            issuer_book_content,
             settings_dirty: false,
+            issuer_overrides_open: false,
+            issuer_coverage_open: false,
+            archive_sources_open: false,
+            archive_review: ArchiveReviewFormState::default(),
             inspector: None,
             confirm: None,
             toast: None,
@@ -912,6 +1070,9 @@ impl DesktopApp {
                         self.snapshot = snap;
                         if !self.settings_dirty {
                             self.settings_form.sync_from_snapshot(&self.snapshot);
+                            self.issuer_book_content = text_editor::Content::with_text(
+                                &self.settings_form.issuer_book,
+                            );
                         }
                         self.update_clock();
                     }
@@ -1458,12 +1619,181 @@ impl DesktopApp {
                 spawn_dispatch(
                     app,
                     json!({ "action": "verify_row", "key": key }),
-                    move |result| Message::ActionDone {
+                    move |result| Message::VerifyRowDone { for_demo, result },
+                )
+            }
+            Message::VerifyRowDone { for_demo, result } => {
+                if for_demo != self.demo {
+                    return Task::none();
+                }
+                match result {
+                    Ok(v) => {
+                        let m = v["message"].as_str().unwrap_or("Verified").to_string();
+                        self.show_toast(m, false);
+                        if matches!(self.inspector, Some(InspectorKind::Signal(_))) {
+                            self.close_sheet();
+                        }
+                        let app = self.current_app();
+                        return spawn_dispatch(app, json!({ "action": "state" }), move |res| {
+                            Message::StateLoaded {
+                                for_demo,
+                                result: res,
+                            }
+                        });
+                    }
+                    Err(e) => self.show_toast(e, true),
+                }
+                Task::none()
+            }
+            Message::ToggleSecOverrides => {
+                self.issuer_overrides_open = !self.issuer_overrides_open;
+                Task::none()
+            }
+            Message::ToggleIssuerCoverage => {
+                self.issuer_coverage_open = !self.issuer_coverage_open;
+                Task::none()
+            }
+            Message::ToggleArchiveSources => {
+                self.archive_sources_open = !self.archive_sources_open;
+                Task::none()
+            }
+            Message::OpenArchiveQueue { all, offset } => {
+                if self.demo {
+                    self.show_toast("Evidence archive is available in Paper mode", true);
+                    return Task::none();
+                }
+                let app = self.current_app();
+                spawn_dispatch(
+                    app,
+                    json!({ "action": "queue", "all": all, "offset": offset }),
+                    move |result| Message::ArchiveQueueLoaded {
+                        all,
+                        offset,
+                        result,
+                    },
+                )
+            }
+            Message::ArchiveQueueLoaded {
+                all,
+                offset,
+                result,
+            } => {
+                match result {
+                    Ok(val) => {
+                        let rows = val.as_array().cloned().unwrap_or_default();
+                        self.open_sheet(InspectorKind::ArchiveQueue { all, offset, rows });
+                    }
+                    Err(e) => self.show_toast(e, true),
+                }
+                Task::none()
+            }
+            Message::OpenArchiveDocument(key) => {
+                if self.demo {
+                    return Task::none();
+                }
+                let app = self.current_app();
+                let doc_key = key.clone();
+                spawn_dispatch(
+                    app,
+                    json!({ "action": "document", "key": doc_key }),
+                    move |result| Message::ArchiveDocumentLoaded { key, result },
+                )
+            }
+            Message::ArchiveDocumentLoaded { key, result } => {
+                match result {
+                    Ok(doc) => {
+                        self.archive_review.load_doc(&doc);
+                        self.open_sheet(InspectorKind::ArchiveDocument { key, doc });
+                    }
+                    Err(e) => self.show_toast(e, true),
+                }
+                Task::none()
+            }
+            Message::ArchiveSourceAction(action) => {
+                if !matches!(action, text_editor::Action::Edit(_)) {
+                    self.archive_review.source_content.perform(action);
+                }
+                Task::none()
+            }
+            Message::CopySelectedPassage => {
+                if let Some(sel) = self.archive_review.source_content.selection() {
+                    if !sel.is_empty() {
+                        self.archive_review.passage = text_editor::Content::with_text(&sel);
+                        return Task::none();
+                    }
+                }
+                self.show_toast("Select a passage in the archived source first", true);
+                Task::none()
+            }
+            Message::UpdateArchiveReview(field) => {
+                match field {
+                    ReviewField::Ticker(v) => self.archive_review.ticker = v,
+                    ReviewField::Family(v) => self.archive_review.family = v,
+                    ReviewField::Label(v) => self.archive_review.label = v,
+                    ReviewField::PassageAction(act) => self.archive_review.passage.perform(act),
+                    ReviewField::Signal(v) => self.archive_review.signal = v,
+                    ReviewField::Matter(v) => self.archive_review.matter = v,
+                    ReviewField::Parent(v) => self.archive_review.parent = v,
+                    ReviewField::NoteAction(act) => self.archive_review.note.perform(act),
+                }
+                Task::none()
+            }
+            Message::SubmitArchiveReview(key) => {
+                if self.demo {
+                    return Task::none();
+                }
+                let hash = match &self.inspector {
+                    Some(InspectorKind::ArchiveDocument { key: cur, doc }) if cur == &key => {
+                        doc["hash"].as_str().unwrap_or("").to_string()
+                    }
+                    _ => return Task::none(),
+                };
+                let review = match self.archive_review.to_review_json(&key, &hash) {
+                    Ok(v) => v,
+                    Err(e) => {
+                        self.show_toast(e, true);
+                        return Task::none();
+                    }
+                };
+                let for_demo = self.demo;
+                let app = self.current_app();
+                spawn_dispatch(
+                    app,
+                    json!({ "action": "review", "review": review }),
+                    move |result| Message::ArchiveReviewDone { for_demo, result },
+                )
+            }
+            Message::ArchiveReviewDone { for_demo, result } => {
+                if for_demo != self.demo {
+                    return Task::none();
+                }
+                match result {
+                    Ok(v) => {
+                        let m = v["message"].as_str().unwrap_or("Review saved").to_string();
+                        self.show_toast(m, false);
+                        self.close_sheet();
+                        let app = self.current_app();
+                        return spawn_dispatch(app, json!({ "action": "state" }), move |res| {
+                            Message::StateLoaded {
+                                for_demo,
+                                result: res,
+                            }
+                        });
+                    }
+                    Err(e) => self.show_toast(e, true),
+                }
+                Task::none()
+            }
+            Message::RunBackup => {
+                let for_demo = self.demo;
+                let app = self.current_app();
+                spawn_dispatch(app, json!({ "action": "backup" }), move |result| {
+                    Message::ActionDone {
                         for_demo,
                         result,
                         refresh: true,
-                    },
-                )
+                    }
+                })
             }
             Message::TogglePause(halt) => {
                 let action = if halt { "pause" } else { "resume" };
@@ -1679,6 +2009,11 @@ impl DesktopApp {
                     SettingsField::Contact(v) => self.settings_form.contact = v,
                     SettingsField::Ciks(v) => self.settings_form.ciks = v,
                     SettingsField::Watchlist(v) => self.settings_form.watchlist = v,
+                    SettingsField::IssuerBookAction(act) => {
+                        self.issuer_book_content.perform(act);
+                        self.settings_form.issuer_book = self.issuer_book_content.text();
+                    }
+                    SettingsField::HistoryDays(v) => self.settings_form.history_days = v,
                     SettingsField::SignalInterval(v) => self.settings_form.signal_interval_mins = v,
                     SettingsField::RiskAversion(v) => self.settings_form.risk_aversion = v,
                     SettingsField::MaxPositions(v) => self.settings_form.max_positions = v,
@@ -1687,7 +2022,10 @@ impl DesktopApp {
                     SettingsField::Automation(b) => self.settings_form.automation = b,
                     SettingsField::Agent(b) => self.settings_form.agent = b,
                     SettingsField::Autopilot(b) => self.settings_form.autopilot = b,
-                    SettingsField::AutoVerify(b) => self.settings_form.auto_verify_events = b,
+                    SettingsField::FollowWatchlist(b) => self.settings_form.follow_watchlist = b,
+                    SettingsField::Archive(b) => self.settings_form.archive = b,
+                    SettingsField::MassiveFilings(b) => self.settings_form.massive_filings = b,
+                    SettingsField::CaptureQuotes(b) => self.settings_form.capture_quotes = b,
                     SettingsField::Edgar(b) => self.settings_form.edgar = b,
                     SettingsField::Inbox(b) => self.settings_form.inbox = b,
                 }
@@ -1775,7 +2113,7 @@ impl DesktopApp {
             .to_string();
         let footer = container(
             iced::widget::row![
-                text("DeepGreen · Local research and paper workflow · Research is not investment advice")
+                text("DeepGreen 0.3.0 · Local research and paper workflow · Research is not investment advice")
                     .size(12)
                     .color(p.muted),
                 space::horizontal(),

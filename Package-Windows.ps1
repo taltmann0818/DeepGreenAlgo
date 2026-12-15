@@ -73,16 +73,18 @@ try {
 
     $cargoToml = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'Cargo.toml') -Raw
     $versionMatch = [regex]::Match($cargoToml, '(?m)^version = "([^"]+)"')
-    $version = if ($versionMatch.Success) { $versionMatch.Groups[1].Value } else { '0.2.1' }
+    $version = if ($versionMatch.Success) { $versionMatch.Groups[1].Value } else { '0.3.0' }
     $commit = try { (git rev-parse --short HEAD 2>$null).Trim() } catch { 'local' }
     if (-not $commit) { $commit = 'local' }
     $rustcVer = (& rustc --version).Trim()
 
     $pkgName = 'DeepGreen_Windows_x64'
-    $stage = Join-Path $PSScriptRoot "dist\$pkgName"
-    $zipOut = Join-Path $PSScriptRoot "dist\${pkgName}.zip"
+    $outdir = Join-Path $PSScriptRoot "dist\$version"
+    $stage = Join-Path $outdir $pkgName
+    $zipOut = Join-Path $outdir "${pkgName}.zip"
     if (Test-Path -LiteralPath $stage) { Remove-Item -LiteralPath $stage -Recurse -Force }
     if (Test-Path -LiteralPath $zipOut) { Remove-Item -LiteralPath $zipOut -Force }
+    New-Item -ItemType Directory -Path $outdir -Force | Out-Null
 
     $dirs = @(
         $stage,
@@ -101,6 +103,7 @@ try {
     }
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot '.env.example') -Destination (Join-Path $stage '.env.example') -Force
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'Start-Paper.ps1') -Destination (Join-Path $stage 'Start-Paper.ps1') -Force
+    Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'COLLECTION.md') -Destination (Join-Path $stage 'COLLECTION.md') -Force
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'examples\*.json') -Destination (Join-Path $stage 'examples') -Force
 
     $reqAssets = @(

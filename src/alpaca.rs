@@ -35,7 +35,9 @@ impl Api for Paper {
         if body.is_some() && (route != "/v2/orders" || !writes()) {
             return Err("Paper submissions disabled".into());
         }
-        let data = route.starts_with("/v1beta1/") || route.starts_with("/v2/stocks/");
+        let data = route.starts_with("/v1/corporate-actions?")
+            || route.starts_with("/v1beta1/")
+            || route.starts_with("/v2/stocks/");
         let dest = if data { DATA } else { PAPER };
         let (id, secret) =
             environment::pair(data).ok_or("Missing Alpaca credentials for this request")?;

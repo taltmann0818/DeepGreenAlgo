@@ -6,7 +6,7 @@ This guide documents how local agents, MCP clients, and human contributors run e
 
 ## 1. Project Background & Architecture
 
-**DeepGreen** (`deepgreen` `0.2.1` in [Cargo.toml](Cargo.toml)) is a local-first Rust workstation for public-company event research, point-in-time historical backtesting, and Alpaca Paper-only option execution.
+**DeepGreen** (`deepgreen` `0.3.0` in [Cargo.toml](Cargo.toml)) is a local-first Rust workstation for public-company event research, prospective collection & evidence archiving, point-in-time historical backtesting, and Alpaca Paper-only option execution.
 
 ### Core Principles & Boundaries
 1. **No External Runtime Dependencies**: SQLite (`rusqlite` bundled), the native `iced` (`0.14`) Apple Liquid Glass workstation GUI (`src/desktop.rs`, `src/glass.rs`, `src/views.rs`, vector/icon assets in [ui/](ui/)), and CRR option pricing are compiled into a single executable (`DeepGreen` on macOS Apple Silicon, `DeepGreen.exe` on Windows x64). Only ONNX Runtime (`1.22.1`) and local Ollama (`127.0.0.1:11434`) are loaded externally when used.
@@ -31,7 +31,8 @@ This guide documents how local agents, MCP clients, and human contributors run e
 | [src/backtest.rs](src/backtest.rs) | Point-in-time `EventVersion` resolution, `IssuerMapping` renames, `CorporateAction` exclusions, contract selection before affordability, dual capped/uncapped `simulate_ledger()`, purged/embargoed walk-forward CV, matched random controls, date-block bootstrap CIs, concentration, sensitivity grid, `verify_chronology()`, `residualize_cross_section()`, and CLI runner |
 | [src/mcp.rs](src/mcp.rs) | Read-only MCP JSON-RPC 2.0 stdio server (`--mcp`), shared tool registry (`call_tool`, `tool_definitions_for_ollama`), and read-only MCP resources |
 | [src/store.rs](src/store.rs) | SQLite WAL store, transactional `save_batch`, isolated backtest/archive tables, `variants_tried` trial counter |
-| [src/ops.rs](src/ops.rs) | SEC EDGAR submissions polling, JSON file `inbox` scanner, local Ollama `brief()` (`daily`, `research`, and MCP-enabled `backtest` audit) |
+| [src/ops.rs](src/ops.rs) | SEC EDGAR / Massive submissions orchestration, JSON file `inbox` scanner, local Ollama `brief()` (`daily`, `research`, and MCP-enabled `backtest` audit) |
+| [src/universe.rs](src/universe.rs), [src/ingest.rs](src/ingest.rs), [src/archive.rs](src/archive.rs), [src/archive_schema.rs](src/archive_schema.rs), [src/market.rs](src/market.rs) | Watchlist CIK resolution, complete SEC submission archiving, manual passage review queue, session quote/option sampling, and daily backups |
 | [src/alpaca.rs](src/alpaca.rs) | Paper-only REST client via piped headers to system `curl`, reconciliation, and `plan()` / `run_order()` |
 | [src/tft.rs](src/tft.rs), [src/forecast.rs](src/forecast.rs) | Native ONNX TFT graph runner (`ort` dynamic load) and legacy panel converter (`--from-tft`) |
 | [src/environment.rs](src/environment.rs), [src/sources.rs](src/sources.rs) | Explicit `.env` allowlist loader, `strip_env()` child scrubber, and read-only `--fetch` connector |

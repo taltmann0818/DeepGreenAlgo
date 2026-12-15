@@ -5,12 +5,18 @@ use crate::{
 use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::{collections::BTreeSet, path::Path};
+use std::path::Path;
 
 pub fn err(e: impl std::fmt::Display) -> String {
     e.to_string()
 }
 
+fn history_days() -> i64 {
+    365
+}
+fn follow_watchlist() -> bool {
+    true
+}
 fn default_watchlist() -> Vec<String> {
     vec!["UNIVERSE".to_string()]
 }
@@ -29,7 +35,10 @@ fn default_max_positions() -> usize {
 pub struct Settings {
     pub model: String,
     pub contact: String,
+    #[serde(default)]
     pub ciks: Vec<String>,
+    #[serde(default = "follow_watchlist")]
+    pub follow_watchlist: bool,
     pub edgar: bool,
     pub agent: bool,
     pub inbox: bool,
@@ -42,7 +51,18 @@ pub struct Settings {
     #[serde(default)]
     pub autopilot: bool,
     #[serde(default)]
-    pub auto_verify_events: bool,
+    #[serde(skip_serializing)]
+    pub auto_verify_events: bool, // read legacy settings only
+    #[serde(default)]
+    pub archive: bool,
+    #[serde(default)]
+    pub massive_filings: bool,
+    #[serde(default)]
+    pub capture_quotes: bool,
+    #[serde(default)]
+    pub issuer_book: String,
+    #[serde(default = "history_days")]
+    pub history_days: i64,
     #[serde(default = "default_signal_interval")]
     pub signal_interval_mins: i64,
     #[serde(default = "default_risk_aversion")]
@@ -56,6 +76,7 @@ impl Default for Settings {
             model: String::new(),
             contact: String::new(),
             ciks: Vec::new(),
+            follow_watchlist: true,
             edgar: false,
             agent: false,
             inbox: false,
@@ -65,6 +86,11 @@ impl Default for Settings {
             watchlist: default_watchlist(),
             autopilot: false,
             auto_verify_events: false,
+            archive: false,
+            massive_filings: false,
+            capture_quotes: false,
+            issuer_book: String::new(),
+            history_days: history_days(),
             signal_interval_mins: default_signal_interval(),
             risk_aversion: default_risk_aversion(),
             max_positions: default_max_positions(),
@@ -79,6 +105,7 @@ impl Settings {
         }
     }
     pub fn validate(&self) -> R<()> {
+        crate::archive_schema::validate_settings(self)?;
         if self.automation && !self.alpaca {
             return Err("Turn on Alpaca sync to allow scheduled paper orders".into());
         }
@@ -92,13 +119,13 @@ impl Settings {
         {
             return Err("Choose a local Ollama model tag".into());
         }
-        if self.ciks.len() > 20
+        if self.ciks.len() > 1500
             || self
                 .ciks
                 .iter()
-                .any(|s| s.len() != 10 || !s.bytes().all(|b| b.is_ascii_digit()))
+                .any(|s| s.len() != 10 || s == "0000000000" || !s.bytes().all(|b| b.is_ascii_digit()))
         {
-            return Err("Use up to 20 ten-digit SEC CIKs".into());
+            return Err("Use up to 1,500 ten-digit SEC CIKs".into());
         }
         if self.watchlist.len() > 1500
             || self
@@ -128,10 +155,12 @@ impl Settings {
             || (self.edgar
                 && ((!self.contact.contains('@')
                     && crate::environment::get(crate::environment::SEC).is_none())
-                    || self.ciks.is_empty()))
+                    || (!self.follow_watchlist
+                        && self.ciks.is_empty()
+                        && self.issuer_book.trim().is_empty())))
         {
             return Err(
-                "SEC polling needs an identifying contact email and at least one CIK".into(),
+                "SEC monitoring needs a contact email and either the signal watchlist or a manual issuer".into(),
             );
         }
         Ok(())
@@ -173,7 +202,7 @@ pub fn load<T: serde::de::DeserializeOwned>(c: &Connection, sql: &str) -> R<Vec<
     rows.map(|s| serde_json::from_str(&s.map_err(err)?).map_err(err))
         .collect()
 }
-fn insert(c: &Connection, table: &str, key: &str, v: &impl Serialize) -> R<usize> {
+pub(crate) fn insert(c: &Connection, table: &str, key: &str, v: &impl Serialize) -> R<usize> {
     let s = serde_json::to_string(v).map_err(err)?;
     let old: Option<String> = c
         .query_row(&format!("SELECT v FROM {table} WHERE k=?1"), [key], |r| {
@@ -214,50 +243,59 @@ impl Store {
  CREATE TABLE IF NOT EXISTS event_archive(event_id TEXT NOT NULL,revision INTEGER NOT NULL,issuer_id TEXT NOT NULL,usable_at INTEGER NOT NULL,status TEXT NOT NULL,body_json TEXT NOT NULL,PRIMARY KEY(event_id,revision));
  CREATE TABLE IF NOT EXISTS quote_archive(symbol TEXT NOT NULL,kind TEXT NOT NULL,at INTEGER NOT NULL,body_json TEXT NOT NULL,PRIMARY KEY(symbol,kind,at));
  CREATE TABLE IF NOT EXISTS row_approvals(k TEXT PRIMARY KEY,verified_at INTEGER NOT NULL);").map_err(err)?;
+        crate::archive_schema::init(&conn)?;
         Ok(Self { conn, demo })
     }
     pub fn config(&self) -> R<Settings> {
-        let c: Settings = get(&self.conn, "config", Settings::initial())?;
+        let mut c: Settings = get(&self.conn, "config", Settings::initial())?;
+        c.auto_verify_events = false;
         c.validate()?;
         Ok(c)
     }
     pub fn data(&self) -> R<Batch> {
-        let mut rows: Vec<Row> = load(&self.conn, "SELECT v FROM obs")?;
-        let mut q = self
-            .conn
-            .prepare("SELECT k FROM row_approvals")
-            .map_err(err)?;
-        let approved: BTreeSet<String> = q
-            .query_map([], |r| r.get::<_, String>(0))
-            .map_err(err)?
-            .collect::<Result<_, _>>()
-            .map_err(err)?;
-        for r in &mut rows {
-            if approved.contains(&r.key()) {
-                r.verified = true;
-            }
-        }
+        let rows = load(&self.conn, "SELECT v FROM obs ORDER BY k")?;
         Ok(Batch {
             rows,
-            outcomes: load(&self.conn, "SELECT v FROM labels")?,
+            outcomes: load(&self.conn, "SELECT v FROM labels ORDER BY k")?,
         })
     }
     pub fn verify_row(&mut self, key: &str, t: i64) -> R<String> {
-        let exists: bool = self
-            .conn
-            .query_row("SELECT EXISTS(SELECT 1 FROM obs WHERE k=?1)", [key], |r| r.get(0))
-            .map_err(err)?;
-        if !exists {
-            return Err(format!("Observation {key} not found"));
-        }
-        self.conn
-            .execute(
-                "INSERT OR REPLACE INTO row_approvals(k, verified_at) VALUES(?1, ?2)",
-                params![key, t],
+        // Reviews are new decisions. Never overlay the approval on its source row.
+        let tx = self.conn.transaction().map_err(err)?;
+        let frozen: bool = tx
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM measurement WHERE k=?1)",
+                [key],
+                |r| r.get(0),
             )
             .map_err(err)?;
-        audit(&self.conn, t, "Review", &format!("Operator verified {key}"))?;
-        Ok(format!("Verified {key}"))
+        if frozen {
+            return Err("Use SEC filings to review a frozen collection decision".into());
+        }
+        let data: String = tx
+            .query_row("SELECT v FROM obs WHERE k=?1", [key], |r| r.get(0))
+            .map_err(err)?;
+        let mut row: Row = serde_json::from_str(&data).map_err(err)?;
+        if row.at >= t || row.verified {
+            return Err("Review needs an unverified observation and a later decision time".into());
+        }
+        row.at = t;
+        row.verified = true;
+        row.validate(t)?;
+        insert(&tx, "obs", &row.key(), &row)?;
+        tx.execute(
+            "INSERT INTO row_approvals(k,verified_at) VALUES(?1,?2)",
+            params![key, t],
+        )
+        .map_err(err)?;
+        audit(
+            &tx,
+            t,
+            "Review",
+            &format!("Verified {key} as {}", row.key()),
+        )?;
+        tx.commit().map_err(err)?;
+        Ok(format!("Verified at new decision {}", row.key()))
     }
     pub fn filings(&self) -> R<Vec<Value>> {
         load(
@@ -488,7 +526,7 @@ impl Store {
         let mut ds = BacktestDataset::from_batch("Workspace SQLite Archive", &data);
         ds.event_versions = load::<EventVersion>(
             &self.conn,
-            "SELECT body_json FROM event_archive ORDER BY usable_at, revision",
+            "SELECT body_json FROM event_archive ORDER BY usable_at, revision,event_id",
         )?;
         ds.stock_quotes = load::<HistoricalStockQuote>(
             &self.conn,
@@ -498,6 +536,7 @@ impl Store {
             &self.conn,
             "SELECT body_json FROM quote_archive WHERE kind='option' ORDER BY at",
         )?;
+        crate::archive::extend_replay(&self.conn, &mut ds, t)?;
         if ds.decisions.is_empty() && ds.event_versions.is_empty() {
             return Err(format!(
                 "No observations or archived events in workspace at {t}. Import JSON or run the sample backtest."
@@ -531,6 +570,7 @@ impl Store {
             "rankings":rankings,
             "research":research(&data,t),
             "filings":self.filings()?,
+            "archive":crate::archive_schema::status(&self.conn)?,
             "briefs":briefs,
             "log":self.logs()?,
             "config":config,

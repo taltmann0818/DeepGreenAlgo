@@ -2150,7 +2150,7 @@ fn filings_tab<'a>(app: &'a DesktopApp, p: GlassPalette) -> Element<'a, Message>
     let head = page_head(
         p,
         "SEC filings",
-        "Metadata from EDGAR for your watchlist. Review the original document before drawing conclusions.".into(),
+        "Public submissions and evidence reviews for the monitored issuers.".into(),
         vec![
             capsule_btn(
                 p,
@@ -2176,7 +2176,7 @@ fn filings_tab<'a>(app: &'a DesktopApp, p: GlassPalette) -> Element<'a, Message>
         empty_state(
             p,
             "No SEC records yet",
-            "Enable the SEC monitor and add an issuer CIK to begin collecting records.",
+            "Enable SEC monitoring in Settings to collect filings for the signal watchlist.",
             if app.demo {
                 vec![]
             } else {
@@ -2228,20 +2228,316 @@ fn filings_tab<'a>(app: &'a DesktopApp, p: GlassPalette) -> Element<'a, Message>
         tbl.into()
     };
 
-    column![
-        head,
-        padded_card(
-            p,
-            "Recent records",
-            "Up to 60 records ordered by first local observation.",
-            None,
-            body,
-        ),
-        logs_card(app, p, 3),
-    ]
-    .spacing(16)
-    .width(Length::Fill)
-    .into()
+    let mut col = column![head].spacing(16).width(Length::Fill);
+    if !app.demo {
+        col = col.push(archive_card(app, p));
+    }
+    col = col.push(padded_card(
+        p,
+        "Recent records",
+        "Up to 60 records ordered by first local observation.",
+        None,
+        body,
+    ));
+    col = col.push(logs_card(app, p, 3));
+    col.into()
+}
+
+fn archive_card<'a>(app: &'a DesktopApp, p: GlassPalette) -> Element<'a, Message> {
+    let s = &app.snapshot;
+    let a = &s["archive"];
+    let archive_on = s["config"]["archive"].as_bool() == Some(true);
+    let follow = s["config"]["follow_watchlist"].as_bool() == Some(true);
+
+    let mut content = column![].spacing(10).width(Length::Fill);
+
+    if follow {
+        let u = &a["universe"];
+        if u.is_null() {
+            content = content.push(
+                text("Automatic CIK matching runs on the next SEC check.")
+                    .size(12.5)
+                    .color(p.muted),
+            );
+        } else {
+            let resolved = u["resolved"].as_u64().unwrap_or(0);
+            let selected = u["selected"].as_u64().unwrap_or(0);
+            let source = val_str(&u["source"]);
+            let dir_at = u["directory_at"].as_i64().unwrap_or(0);
+            let sel_at = u["selected_at"].as_i64().unwrap_or(0);
+            content = content.push(
+                text(format!(
+                    "{resolved} of {selected} forecast symbols matched · {source} directory {} · Screen {}",
+                    fmt_dt(dir_at),
+                    fmt_dt(sel_at)
+                ))
+                .size(12.5)
+                .color(p.ink_2),
+            );
+            if let Some(fo) = u["filing_only"].as_object() {
+                if !fo.is_empty() {
+                    let list = fo
+                        .iter()
+                        .map(|(tk, cik)| format!("{tk} ({})", cik.as_str().unwrap_or("—")))
+                        .collect::<Vec<_>>()
+                        .join(", ");
+                    content = content.push(
+                        text(format!("Filing history only · {list}"))
+                            .size(12)
+                            .color(p.muted),
+                    );
+                }
+            }
+            for (field, prefix) in [
+                ("missing", "Missing CIK · "),
+                ("ambiguous", "Multiple CIKs · "),
+                ("overrides", "Manual overrides · "),
+            ] {
+                if let Some(arr) = u[field].as_array() {
+                    if !arr.is_empty() {
+                        let list = arr
+                            .iter()
+                            .filter_map(|v| v.as_str())
+                            .collect::<Vec<_>>()
+                            .join(", ");
+                        if !list.is_empty() {
+                            content = content.push(
+                                text(format!("{prefix}{list}"))
+                                    .size(12)
+                                    .color(p.muted),
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    let issuers = a["issuers"].as_array().map(|v| v.as_slice()).unwrap_or(&[]);
+    let mapped = a["mapped"].as_array().map(|v| v.as_slice()).unwrap_or(&[]);
+    if !issuers.is_empty() {
+        let cov_label = format!(
+            "{} {} unique CIKs · {} mapped securities",
+            if app.issuer_coverage_open { "▾" } else { "▸" },
+            issuers.len(),
+            mapped.len()
+        );
+        content = content.push(
+            button(text(cov_label).size(12.5).font(FONT_SEMIBOLD))
+                .padding([6, 12])
+                .on_press(Message::ToggleIssuerCoverage)
+                .style(glass_button_style(p, BtnKind::Default)),
+        );
+        if app.issuer_coverage_open {
+            let mut cov_col = column![].spacing(8).width(Length::Fill);
+            if !mapped.is_empty() {
+                let mut tbl = column![table_header(p, &[("Ticker", 2), ("CIK", 3)])].width(Length::Fill);
+                for (idx, pair) in mapped.iter().enumerate() {
+                    if idx > 0 {
+                        tbl = tbl.push(rule_divider(p));
+                    }
+                    let tk = pair[0].as_str().unwrap_or("—").to_string();
+                    let cik = pair[1].as_str().unwrap_or("—").to_string();
+                    tbl = tbl.push(table_row_static(
+                        p,
+                        vec![
+                            (text(tk).size(12.5).font(FONT_BOLD).color(p.ink).into(), 2),
+                            (text(cik).size(12.5).font(FONT_MONO).color(p.ink_2).into(), 3),
+                        ],
+                    ));
+                }
+                cov_col = cov_col.push(tbl);
+            }
+            if let Some(ciks) = s["config"]["ciks"].as_array() {
+                if !ciks.is_empty() {
+                    let extra = ciks
+                        .iter()
+                        .filter_map(|v| v.as_str())
+                        .collect::<Vec<_>>()
+                        .join(", ");
+                    if !extra.is_empty() {
+                        cov_col = cov_col.push(
+                            text(format!("Additional CIKs · {extra}"))
+                                .size(12)
+                                .color(p.muted),
+                        );
+                    }
+                }
+            }
+            content = content.push(
+                container(cov_col)
+                    .width(Length::Fill)
+                    .padding([10, 12])
+                    .style(well_style(p, 12.0)),
+            );
+        }
+    }
+
+    let filings_n = a["filings"].as_u64().unwrap_or(0);
+    let docs_n = a["documents"].as_u64().unwrap_or(0);
+    let pending_n = a["pending"].as_u64().unwrap_or(0);
+    let retrying_n = a["retrying"].as_u64().unwrap_or(0);
+    let reviews_n = a["reviews"].as_u64().unwrap_or(0);
+    content = content.push(
+        row![
+            tag_pill(p, format!("{filings_n} filings"), TagTone::Neutral),
+            tag_pill(p, format!("{docs_n} documents"), TagTone::Neutral),
+            tag_pill(p, format!("{pending_n} queued"), TagTone::Neutral),
+            tag_pill(
+                p,
+                format!("{retrying_n} retrying"),
+                if retrying_n > 0 { TagTone::Warn } else { TagTone::Neutral },
+            ),
+            tag_pill(p, format!("{reviews_n} reviews"), TagTone::Neutral),
+        ]
+        .spacing(6)
+        .align_y(Alignment::Center),
+    );
+
+    let panels_n = a["panels"].as_u64().unwrap_or(0);
+    let meas_n = a["measurements"].as_u64().unwrap_or(0);
+    let wait_n = a["waiting"].as_u64().unwrap_or(0);
+    let gaps_n = a["gaps"].as_u64().unwrap_or(0);
+    content = content.push(
+        text(format!(
+            "{panels_n} frozen sessions · {meas_n} outcomes · {wait_n} pending · {gaps_n} missing"
+        ))
+        .size(12.5)
+        .color(p.ink_2),
+    );
+
+    if let Some(missed) = a["missed"].as_array() {
+        if !missed.is_empty() {
+            let list = missed
+                .iter()
+                .filter_map(|v| v.as_str())
+                .collect::<Vec<_>>()
+                .join(", ");
+            if !list.is_empty() {
+                content = content.push(
+                    text(format!("Missed sessions · {list}"))
+                        .size(12)
+                        .color(p.warn),
+                );
+            }
+        }
+    }
+
+    if let Some(retries) = a["retries"].as_array() {
+        for r in retries {
+            let rk = val_str(&r["key"]);
+            let rerr = val_str(&r["error"]);
+            let rat = fmt_dt(r["retry"].as_i64().unwrap_or(0));
+            content = content.push(
+                text(format!("{rk} · {rerr} · Retry {rat}"))
+                    .size(12)
+                    .color(p.warn),
+            );
+        }
+    }
+
+    let last_cap = &a["last_capture"];
+    if !last_cap.is_null() {
+        let cap_at = fmt_dt(last_cap["at"].as_i64().unwrap_or(0));
+        let fresh = last_cap["fresh"].as_u64().unwrap_or(0);
+        let req = last_cap["requested"].as_u64().unwrap_or(0);
+        content = content.push(
+            text(format!("Last IEX sample {cap_at} · {fresh} of {req} fresh"))
+                .size(12)
+                .color(p.muted),
+        );
+    }
+
+    content = content.push(
+        row![
+            capsule_btn(
+                p,
+                "Review queue",
+                BtnKind::Primary,
+                Some(Message::OpenArchiveQueue {
+                    all: false,
+                    offset: 0,
+                }),
+                false,
+            ),
+            capsule_btn(
+                p,
+                "All documents",
+                BtnKind::Default,
+                Some(Message::OpenArchiveQueue {
+                    all: true,
+                    offset: 0,
+                }),
+                false,
+            ),
+            capsule_btn(p, "Back up now", BtnKind::Default, Some(Message::RunBackup), false),
+        ]
+        .spacing(8)
+        .align_y(Alignment::Center),
+    );
+
+    let sources = a["sources"].as_array().map(|v| v.as_slice()).unwrap_or(&[]);
+    if !sources.is_empty() {
+        let err_count = sources
+            .iter()
+            .filter(|src| src["error"].as_str().is_some_and(|e| !e.is_empty()))
+            .count();
+        let src_btn_lbl = format!(
+            "{} Source checks · {err_count} errors",
+            if app.archive_sources_open { "▾" } else { "▸" }
+        );
+        content = content.push(rule_divider(p));
+        content = content.push(
+            button(text(src_btn_lbl).size(12.5).font(FONT_SEMIBOLD))
+                .padding([6, 12])
+                .on_press(Message::ToggleArchiveSources)
+                .style(glass_button_style(p, BtnKind::Default)),
+        );
+        if app.archive_sources_open {
+            let mut stbl = column![table_header(
+                p,
+                &[
+                    ("Source", 3),
+                    ("Checked", 3),
+                    ("Last success", 3),
+                    ("Status", 3),
+                ],
+            )]
+            .width(Length::Fill);
+            for (idx, src) in sources.iter().enumerate() {
+                if idx > 0 {
+                    stbl = stbl.push(rule_divider(p));
+                }
+                let serr = src["error"].as_str().filter(|e| !e.is_empty());
+                let status_pill: Element<'a, Message> = match serr {
+                    Some(e) => tag_pill(p, e.to_string(), TagTone::Warn).into(),
+                    None => tag_pill(p, "OK", TagTone::Pos).into(),
+                };
+                stbl = stbl.push(table_row_static(
+                    p,
+                    vec![
+                        (text(val_str(&src["source"])).size(12.5).font(FONT_SEMIBOLD).color(p.ink).into(), 3),
+                        (text(fmt_dt(src["attempt"].as_i64().unwrap_or(0))).size(12).font(FONT_MONO).color(p.muted).into(), 3),
+                        (text(fmt_dt(src["success"].as_i64().unwrap_or(0))).size(12).font(FONT_MONO).color(p.ink_2).into(), 3),
+                        (status_pill, 3),
+                    ],
+                ));
+            }
+            content = content.push(stbl);
+        }
+    }
+
+    padded_card(
+        p,
+        "Evidence archive",
+        if archive_on {
+            "Ten-minute SEC checks · daily backups · review required"
+        } else {
+            "Enable document collection in Settings"
+        },
+        None,
+        container(content).padding([16, 20]).into(),
+    )
 }
 
 /* ---------- Tab 4: Research ---------- */
@@ -3671,7 +3967,7 @@ fn settings_tab<'a>(app: &'a DesktopApp, p: GlassPalette) -> Element<'a, Message
                     p,
                     "Signal watchlist",
                     &sf.watchlist,
-                    "Use \"UNIVERSE\" (or \"*\") for full US equity universe discovery, or up to 1,500 comma-separated symbols.",
+                    "Use \"UNIVERSE\" for the forecast screen of up to 150 US equities, or list up to 1,500 comma-separated symbols.",
                     |v| Message::UpdateSettingsForm(SettingsField::Watchlist(v)),
                 ),
                 settings_field(
@@ -3696,14 +3992,7 @@ fn settings_tab<'a>(app: &'a DesktopApp, p: GlassPalette) -> Element<'a, Message
                     |v| Message::UpdateSettingsForm(SettingsField::MaxPositions(v)),
                 ),
                 rule_divider(p),
-                settings_toggle(p, "Enable autonomous signal + agent + broker loop", sf.autopilot, |b| Message::UpdateSettingsForm(SettingsField::Autopilot(b))),
-                rule_divider(p),
-                settings_toggle(
-                    p,
-                    "Auto-verify generated rows backed by fresh SEC / News / Court evidence",
-                    sf.auto_verify_events,
-                    |b| Message::UpdateSettingsForm(SettingsField::AutoVerify(b)),
-                ),
+                settings_toggle(p, "Schedule signals independently of evidence review", sf.autopilot, |b| Message::UpdateSettingsForm(SettingsField::Autopilot(b))),
             ]
             .spacing(10),
         )
@@ -3716,28 +4005,104 @@ fn settings_tab<'a>(app: &'a DesktopApp, p: GlassPalette) -> Element<'a, Message
     } else {
         "Include your name and an email address for SEC requests."
     };
+    let mut sec_col = column![
+        settings_field(p, "EDGAR user agent", &sf.contact, sec_hint, |v| {
+            Message::UpdateSettingsForm(SettingsField::Contact(v))
+        }),
+        rule_divider(p),
+        settings_toggle(p, "Resolve CIKs from the signal watchlist", sf.follow_watchlist, |b| {
+            Message::UpdateSettingsForm(SettingsField::FollowWatchlist(b))
+        }),
+        text("Uses every selected forecast symbol, even when the model scheduler is off. See SEC filings for matches and unresolved symbols.")
+            .size(12)
+            .color(p.muted),
+        rule_divider(p),
+        settings_toggle(p, "Monitor SEC submissions", sf.edgar, |b| {
+            Message::UpdateSettingsForm(SettingsField::Edgar(b))
+        }),
+        rule_divider(p),
+        settings_toggle(p, "Archive complete filings and make daily backups", sf.archive, |b| {
+            Message::UpdateSettingsForm(SettingsField::Archive(b))
+        }),
+        rule_divider(p),
+        settings_toggle(p, "Reconcile daily with the Massive EDGAR index", sf.massive_filings, |b| {
+            Message::UpdateSettingsForm(SettingsField::MassiveFilings(b))
+        }),
+        rule_divider(p),
+        settings_field(
+            p,
+            "Filing history in days",
+            &sf.history_days,
+            "1–3650 days. SEC-only history depends on the recent submissions list.",
+            |v| Message::UpdateSettingsForm(SettingsField::HistoryDays(v)),
+        ),
+        rule_divider(p),
+        button(
+            text(format!(
+                "{} Optional extra CIKs and issuer overrides",
+                if app.issuer_overrides_open { "▾" } else { "▸" }
+            ))
+            .size(12.5)
+            .font(FONT_SEMIBOLD),
+        )
+        .padding([6, 12])
+        .on_press(Message::ToggleSecOverrides)
+        .style(glass_button_style(p, BtnKind::Default)),
+    ]
+    .spacing(10)
+    .width(Length::Fill);
+
+    if app.issuer_overrides_open {
+        sec_col = sec_col.push(
+            container(
+                column![
+                    settings_field(
+                        p,
+                        "Additional CIKs",
+                        &sf.ciks,
+                        "Optional filing-only additions, separated by commas.",
+                        |v| Message::UpdateSettingsForm(SettingsField::Ciks(v)),
+                    ),
+                    text("Reviewed issuer mappings").size(13).font(FONT_SEMIBOLD).color(p.ink),
+                    text_editor(&app.issuer_book_content)
+                        .on_action(|act| Message::UpdateSettingsForm(SettingsField::IssuerBookAction(act)))
+                        .placeholder("320193 | AAPL | Technology | Large | common")
+                        .height(110)
+                        .padding([9, 12])
+                        .font(FONT_MONO)
+                        .style(glass_editor_style(p)),
+                    text("One line per security. Enter CIK | ticker | sector | size group | class | aliases | subsidiaries. Only CIK and ticker are required. These rows take priority over automatic matches. Use a stable class across renames.")
+                        .size(12)
+                        .color(p.muted),
+                ]
+                .spacing(8),
+            )
+            .width(Length::Fill)
+            .padding([12, 14])
+            .style(well_style(p, 12.0)),
+        );
+    }
+
+    sec_col = sec_col
+        .push(rule_divider(p))
+        .push(settings_toggle(
+            p,
+            "Record IEX prices and option chains for mapped issuers",
+            sf.capture_quotes,
+            |b| Message::UpdateSettingsForm(SettingsField::CaptureQuotes(b)),
+        ))
+        .push(
+            text("Confirm market data retention rights first. Uses your selected option feed and paper credentials. Leave orders and full automation off for collection.")
+                .size(12)
+                .color(p.muted),
+        );
+
     let sec_card = padded_card(
         p,
-        "SEC watchlist",
-        "Public filing metadata only",
+        "SEC collection",
+        "Evidence archive · collection works with automation off",
         None,
-        container(
-            column![
-                settings_field(p, "EDGAR user agent", &sf.contact, sec_hint, |v| Message::UpdateSettingsForm(SettingsField::Contact(v))),
-                settings_field(
-                    p,
-                    "Issuer CIKs",
-                    &sf.ciks,
-                    "Up to 20 identifiers, separated by commas.",
-                    |v| Message::UpdateSettingsForm(SettingsField::Ciks(v)),
-                ),
-                rule_divider(p),
-                settings_toggle(p, "Check EDGAR every 30 minutes", sf.edgar, |b| Message::UpdateSettingsForm(SettingsField::Edgar(b))),
-            ]
-            .spacing(10),
-        )
-        .padding([16, 20])
-        .into(),
+        container(sec_col).padding([16, 20]).into(),
     );
 
     let sec_ok = src["sec"].as_bool() == Some(true) || s["config"]["contact"].as_str().is_some_and(|c| c.contains('@'));
@@ -3847,6 +4212,12 @@ pub fn inspector_sheet<'a>(app: &'a DesktopApp, p: GlassPalette) -> Option<Eleme
         InspectorKind::Alpha(ticker) => build_alpha_inspector(app, p, ticker)?,
         InspectorKind::Trade(seq) => build_trade_inspector(app, p, *seq)?,
         InspectorKind::McpTool { name, output } => build_mcp_inspector(app, p, name, output.as_deref())?,
+        InspectorKind::ArchiveQueue { all, offset, rows } => {
+            build_archive_queue_inspector(p, *all, *offset, rows)
+        }
+        InspectorKind::ArchiveDocument { key, doc } => {
+            build_archive_document_inspector(app, p, key, doc)
+        }
     };
 
     let head_inner = container(
@@ -4286,6 +4657,305 @@ fn build_mcp_inspector<'a>(
     Some(("MCP read-only tool", name.to_string(), col.into(), None))
 }
 
+fn build_archive_queue_inspector<'a>(
+    p: GlassPalette,
+    all: bool,
+    offset: i64,
+    rows: &'a [Value],
+) -> (&'static str, String, Element<'a, Message>, Option<Element<'a, Message>>) {
+    let mut col = column![].spacing(10).width(Length::Fill);
+    let shown = &rows[..rows.len().min(30)];
+    if shown.is_empty() {
+        col = col.push(
+            text("No matching documents.")
+                .size(13)
+                .color(p.muted),
+        );
+    } else {
+        for r in shown {
+            let f = &r["filing"];
+            let rkey = val_str(&r["key"]);
+            let issuer = f["issuer"]
+                .as_str()
+                .filter(|x| !x.is_empty())
+                .or_else(|| f["cik"].as_str())
+                .unwrap_or("—")
+                .to_string();
+            let ftype = val_str(&f["type"]);
+            let filed = val_str(&f["filed"]);
+            let seen = fmt_dt(r["seen"].as_i64().unwrap_or(0));
+            let ret = fmt_dt(r["retrieved"].as_i64().unwrap_or(0));
+            let last_lbl = r["last"].as_str().filter(|s| !s.is_empty());
+
+            let mut item = column![
+                row![
+                    column![
+                        text(issuer).size(14).font(FONT_BOLD).color(p.ink),
+                        text(format!("{ftype} · {filed}")).size(12).color(p.muted),
+                    ]
+                    .spacing(2)
+                    .width(Length::Fill),
+                    capsule_btn(
+                        p,
+                        "Inspect",
+                        BtnKind::Default,
+                        Some(Message::OpenArchiveDocument(rkey.clone())),
+                        true,
+                    ),
+                ]
+                .align_y(Alignment::Center)
+                .spacing(8),
+                text(rkey).size(12).font(FONT_MONO).color(p.ink_2),
+                text(format!("First seen {seen} · Saved {ret}"))
+                    .size(12)
+                    .color(p.muted),
+            ]
+            .spacing(6);
+
+            if let Some(lbl) = last_lbl {
+                item = item.push(tag_pill(p, lbl.to_string(), TagTone::Neutral));
+            }
+
+            col = col.push(
+                container(item)
+                    .width(Length::Fill)
+                    .padding([12, 14])
+                    .style(well_style(p, 12.0)),
+            );
+        }
+    }
+
+    let foot = row![
+        capsule_btn(
+            p,
+            "Previous",
+            BtnKind::Default,
+            (offset > 0).then(|| Message::OpenArchiveQueue {
+                all,
+                offset: (offset - 30).max(0),
+            }),
+            false,
+        ),
+        capsule_btn(
+            p,
+            "Next",
+            BtnKind::Default,
+            (rows.len() > 30).then(|| Message::OpenArchiveQueue {
+                all,
+                offset: offset + 30,
+            }),
+            false,
+        ),
+    ]
+    .spacing(8)
+    .align_y(Alignment::Center);
+
+    (
+        "Evidence archive",
+        if all {
+            "All documents".into()
+        } else {
+            "Awaiting review".into()
+        },
+        col.into(),
+        Some(foot.into()),
+    )
+}
+
+fn build_archive_document_inspector<'a>(
+    app: &'a DesktopApp,
+    p: GlassPalette,
+    key: &str,
+    doc: &'a Value,
+) -> (&'static str, String, Element<'a, Message>, Option<Element<'a, Message>>) {
+    let url = val_str(&doc["url"]);
+    let hash = val_str(&doc["hash"]);
+    let reviews = doc["reviews"].as_array().map(|v| v.as_slice()).unwrap_or(&[]);
+    let symbols: Vec<String> = doc["symbols"]
+        .as_array()
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|v| v.as_str().map(ToString::to_string))
+                .collect()
+        })
+        .unwrap_or_default();
+
+    let mut col = column![
+        row![
+            button(text("View on SEC.gov").size(12.5).font(FONT_SEMIBOLD))
+                .padding([5, 10])
+                .on_press(Message::OpenExternalUrl(url))
+                .style(link_button_style(p)),
+            space::horizontal(),
+        ],
+        container(text(format!("SHA-256 {hash}")).size(11.5).font(FONT_MONO).color(p.ink_2))
+            .width(Length::Fill)
+            .padding([8, 12])
+            .style(well_style(p, 10.0)),
+    ]
+    .spacing(10)
+    .width(Length::Fill);
+
+    for rv in reviews {
+        let vt = fmt_dt(rv["validated"].as_i64().unwrap_or(0));
+        let lbl = val_str(&rv["label"]);
+        let st = val_str(&rv["status"]);
+        let nt = val_str(&rv["note"]);
+        col = col.push(
+            text(format!("{vt} · {lbl} · {st} · {nt}"))
+                .size(12)
+                .color(p.ink_2),
+        );
+    }
+
+    col = col.push(
+        column![
+            text("Archived source").size(12.5).font(FONT_SEMIBOLD).color(p.ink),
+            text_editor(&app.archive_review.source_content)
+                .on_action(Message::ArchiveSourceAction)
+                .height(210)
+                .padding([10, 12])
+                .font(FONT_MONO)
+                .style(glass_editor_style(p)),
+        ]
+        .spacing(6),
+    );
+
+    if symbols.is_empty() {
+        col = col.push(
+            text("Map this CIK to a security in Settings before reviewing it.")
+                .size(12.5)
+                .color(p.warn),
+        );
+        return (
+            "Complete SEC submission",
+            key.to_string(),
+            col.into(),
+            None,
+        );
+    }
+
+    let ar = &app.archive_review;
+    let families: &'static [&'static str] = &["legal", "footnotes", "earnings", "insiders", "bdc"];
+    let labels: &'static [&'static str] =
+        &["ambiguous", "changed", "unchanged", "rejected", "withdrawn"];
+
+    col = col.push(capsule_btn(
+        p,
+        "Use selected passage",
+        BtnKind::Default,
+        Some(Message::CopySelectedPassage),
+        false,
+    ));
+
+    col = col.push(
+        column![
+            text("Exact evidence passage").size(12.5).font(FONT_SEMIBOLD).color(p.ink),
+            text_editor(&ar.passage)
+                .on_action(|a| Message::UpdateArchiveReview(ReviewField::PassageAction(a)))
+                .placeholder("Select text above and click Use selected passage, or paste exact substring")
+                .height(95)
+                .padding([9, 12])
+                .font(FONT_MONO)
+                .style(glass_editor_style(p)),
+        ]
+        .spacing(5),
+    );
+
+    let sym_picker = column![
+        text("Security").size(12).color(p.muted),
+        pick_list(symbols, Some(ar.ticker.clone()), |v| {
+            Message::UpdateArchiveReview(ReviewField::Ticker(v))
+        })
+        .padding([8, 10])
+        .text_size(13)
+        .width(Length::Fill)
+        .style(glass_pick_list_style(p))
+        .menu_style(glass_menu_style(p)),
+    ]
+    .spacing(4)
+    .width(Length::FillPortion(1));
+
+    let fam_picker = column![
+        text("Family").size(12).color(p.muted),
+        pick_list(families, Some(ar.family.as_str()), |v| {
+            Message::UpdateArchiveReview(ReviewField::Family(v.to_string()))
+        })
+        .padding([8, 10])
+        .text_size(13)
+        .width(Length::Fill)
+        .style(glass_pick_list_style(p))
+        .menu_style(glass_menu_style(p)),
+    ]
+    .spacing(4)
+    .width(Length::FillPortion(1));
+
+    let lbl_picker = column![
+        text("Finding").size(12).color(p.muted),
+        pick_list(labels, Some(ar.label.as_str()), |v| {
+            Message::UpdateArchiveReview(ReviewField::Label(v.to_string()))
+        })
+        .padding([8, 10])
+        .text_size(13)
+        .width(Length::Fill)
+        .style(glass_pick_list_style(p))
+        .menu_style(glass_menu_style(p)),
+    ]
+    .spacing(4)
+    .width(Length::FillPortion(1));
+
+    col = col.push(row![sym_picker, fam_picker, lbl_picker].spacing(8).width(Length::Fill));
+
+    col = col.push(
+        row![
+            labeled_input(p, "Signed score (−1..1)", &ar.signal, "optional unless changed", |v| {
+                Message::UpdateArchiveReview(ReviewField::Signal(v))
+            }),
+            labeled_input(p, "Matter ID", &ar.matter, "optional", |v| {
+                Message::UpdateArchiveReview(ReviewField::Matter(v))
+            }),
+            labeled_input(p, "Original key (amendment)", &ar.parent, "CIK/accession", |v| {
+                Message::UpdateArchiveReview(ReviewField::Parent(v))
+            }),
+        ]
+        .spacing(8)
+        .width(Length::Fill),
+    );
+
+    col = col.push(
+        column![
+            text("Review note").size(12.5).font(FONT_SEMIBOLD).color(p.ink),
+            text_editor(&ar.note)
+                .on_action(|a| Message::UpdateArchiveReview(ReviewField::NoteAction(a)))
+                .height(80)
+                .padding([9, 12])
+                .style(glass_editor_style(p)),
+        ]
+        .spacing(5),
+    );
+
+    col = col.push(
+        text("Missing timing evidence, old filings and ambiguous findings are quarantined. A new revision applies only to future decisions.")
+            .size(12)
+            .color(p.muted),
+    );
+
+    let foot = capsule_btn(
+        p,
+        "Save review",
+        BtnKind::Primary,
+        Some(Message::SubmitArchiveReview(key.to_string())),
+        false,
+    );
+
+    (
+        "Complete SEC submission",
+        key.to_string(),
+        col.into(),
+        Some(foot.into()),
+    )
+}
+
 /* ---------- Confirmation Modal & Swipeable Toast ---------- */
 
 pub fn confirm_modal<'a>(c: &'a ConfirmState, p: GlassPalette) -> Element<'a, Message> {
@@ -4420,7 +5090,24 @@ pub enum SettingsField {
     Automation(bool),
     Agent(bool),
     Autopilot(bool),
-    AutoVerify(bool),
+    FollowWatchlist(bool),
+    Archive(bool),
+    MassiveFilings(bool),
+    CaptureQuotes(bool),
+    HistoryDays(String),
+    IssuerBookAction(text_editor::Action),
     Edgar(bool),
     Inbox(bool),
+}
+
+#[derive(Debug, Clone)]
+pub enum ReviewField {
+    Ticker(String),
+    Family(String),
+    Label(String),
+    PassageAction(text_editor::Action),
+    Signal(String),
+    Matter(String),
+    Parent(String),
+    NoteAction(text_editor::Action),
 }
