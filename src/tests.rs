@@ -422,3 +422,71 @@ fn backtest_chronology_handles_announced_future_effective_corporate_actions() {
         backtest::verify_chronology(&ds, &backtest::BacktestConfig::default(), Some(t_s4)).unwrap();
     assert!(chk.passed, "{:?}", chk.mismatches);
 }
+
+#[test]
+fn generate_signals_dispatch_updates_alpha_and_keeps_alpaca_isolated() {
+    let a = Arc::new(desk(now()));
+    let t = now();
+    let study = signals::SignalStudyInput::sample(t);
+    let study_val = serde_json::to_value(&study).unwrap();
+    let res = dispatch(
+        &a,
+        &json!({
+            "action": "generate_signals",
+            "study": study_val
+        }),
+    )
+    .unwrap();
+    assert!(res["message"].as_str().unwrap().contains("Signals"));
+
+    let state = dispatch(&a, &json!({"action": "state"})).unwrap();
+    let la = &state["latest_alpha"];
+    assert!(!la.is_null());
+    assert!(la["portfolio"]["alpha_beta_corr"].as_f64().unwrap().abs() < 1e-6);
+    assert!(la["portfolio"]["net_beta"].as_f64().unwrap().abs() < 1e-3);
+    let rankings = state["rankings"].as_array().unwrap();
+    assert!(rankings.len() >= 6);
+    let target_row = rankings
+        .iter()
+        .find(|r| r["row"]["verified"] == false)
+        .unwrap();
+    let first_key = target_row["key"].as_str().unwrap().to_string();
+
+    // Operator verification updates review flag without mutating immutable obs table
+    dispatch(&a, &json!({"action": "verify_row", "key": first_key})).unwrap();
+    let state2 = dispatch(&a, &json!({"action": "state"})).unwrap();
+    let row0 = state2["rankings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["key"] == first_key)
+        .unwrap();
+    assert!(row0["row"]["verified"].as_bool().unwrap());
+
+    // Autopilot / MVO settings roundtrip safely and keep Alpaca tables clean
+    let mut cfg = a.db().unwrap().config().unwrap();
+    cfg.watchlist = vec!["AAPL".into(), "MSFT".into(), "SPY".into()];
+    cfg.autopilot = true;
+    cfg.risk_aversion = 2.5;
+    cfg.max_positions = 15;
+    dispatch(
+        &a,
+        &json!({"action": "settings", "config": cfg}),
+    )
+    .unwrap();
+    let saved_cfg = a.db().unwrap().config().unwrap();
+    assert!(saved_cfg.autopilot);
+    assert_eq!(saved_cfg.watchlist, vec!["AAPL", "MSFT", "SPY"]);
+    assert!((saved_cfg.risk_aversion - 2.5).abs() < 1e-9);
+
+    let db = a.db().unwrap();
+    let count = |table: &str| -> i64 {
+        db.conn
+            .query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |r| r.get(0))
+            .unwrap()
+    };
+    assert_eq!(count("orders"), 0);
+    assert_eq!(count("fills"), 0);
+    assert_eq!(count("intents"), 0);
+    assert_eq!(count("equity_history"), 0);
+}

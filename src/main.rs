@@ -1,13 +1,18 @@
 //! One local operator, one process, one writable paper ledger.
 mod alpaca;
+mod alpha;
 mod backtest;
 mod calendar;
+mod chronos;
 mod engine;
 mod environment;
 mod forecast;
+mod kronos;
 mod mcp;
 mod ops;
 mod pricing;
+mod safetensors;
+mod signals;
 mod sources;
 mod store;
 #[cfg(test)]
@@ -43,6 +48,8 @@ pub struct App {
     sec_busy: AtomicBool,
     paper_busy: AtomicBool,
     llm_busy: AtomicBool,
+    signal_busy: AtomicBool,
+    progress: Mutex<Value>,
 }
 impl App {
     fn new(root: PathBuf, demo: bool) -> R<Self> {
@@ -64,7 +71,114 @@ impl App {
             sec_busy: AtomicBool::new(false),
             paper_busy: AtomicBool::new(false),
             llm_busy: AtomicBool::new(false),
+            signal_busy: AtomicBool::new(false),
+            progress: Mutex::new(json!({
+                "active": false,
+                "job": "",
+                "phase": "idle",
+                "detail": "",
+                "step": 0,
+                "total": 0,
+                "symbol": "",
+                "started_at": 0,
+                "updated_at": 0,
+                "steps": [],
+                "error": Value::Null,
+            })),
         })
+    }
+    pub fn begin_progress(&self, job: &str, detail: &str) {
+        let ts = now();
+        if let Ok(mut p) = self.progress.lock() {
+            *p = json!({
+                "active": true,
+                "job": job,
+                "phase": "starting",
+                "detail": detail,
+                "step": 0,
+                "total": 0,
+                "symbol": "",
+                "started_at": ts,
+                "updated_at": ts,
+                "steps": [{"at": ts, "phase": "starting", "detail": detail}],
+                "error": Value::Null,
+            });
+        }
+    }
+    pub fn update_progress(&self, phase: &str, step: usize, total: usize, detail: &str) {
+        let ts = now();
+        if let Ok(mut p) = self.progress.lock() {
+            let prev_phase = p["phase"].as_str().unwrap_or("").to_string();
+            let prev_detail = p["detail"].as_str().unwrap_or("").to_string();
+            p["active"] = json!(true);
+            p["phase"] = json!(phase);
+            p["step"] = json!(step);
+            p["total"] = json!(total);
+            p["symbol"] = json!(detail);
+            p["updated_at"] = json!(ts);
+            let formatted = if total > 0 && !detail.is_empty() {
+                format!("{detail} ({step}/{total})")
+            } else if total > 0 {
+                format!("{step}/{total}")
+            } else {
+                detail.to_string()
+            };
+            p["detail"] = json!(formatted);
+            if prev_phase != phase || (total > 0 && step == total && prev_detail != formatted) {
+                if let Some(arr) = p["steps"].as_array_mut() {
+                    arr.push(json!({"at": ts, "phase": phase, "detail": formatted}));
+                    if arr.len() > 40 {
+                        let extra = arr.len() - 40;
+                        arr.drain(0..extra);
+                    }
+                }
+            }
+        }
+    }
+    pub fn append_progress_step(&self, phase: &str, detail: &str) {
+        let ts = now();
+        if let Ok(mut p) = self.progress.lock() {
+            p["updated_at"] = json!(ts);
+            if !p["active"].as_bool().unwrap_or(false) {
+                p["phase"] = json!(phase);
+                p["detail"] = json!(detail);
+            }
+            if let Some(arr) = p["steps"].as_array_mut() {
+                arr.push(json!({"at": ts, "phase": phase, "detail": detail}));
+                if arr.len() > 40 {
+                    let extra = arr.len() - 40;
+                    arr.drain(0..extra);
+                }
+            }
+        }
+    }
+    pub fn finish_progress(&self, job: &str, ok: bool, summary: &str) {
+        let ts = now();
+        if let Ok(mut p) = self.progress.lock() {
+            p["active"] = json!(false);
+            p["job"] = json!(job);
+            p["phase"] = json!(if ok { "done" } else { "error" });
+            p["detail"] = json!(summary);
+            p["updated_at"] = json!(ts);
+            p["error"] = if ok { Value::Null } else { json!(summary) };
+            if let Some(arr) = p["steps"].as_array_mut() {
+                arr.push(json!({
+                    "at": ts,
+                    "phase": if ok { "done" } else { "error" },
+                    "detail": summary
+                }));
+                if arr.len() > 40 {
+                    let extra = arr.len() - 40;
+                    arr.drain(0..extra);
+                }
+            }
+        }
+    }
+    pub fn progress_snapshot(&self) -> Value {
+        self.progress
+            .lock()
+            .map(|p| p.clone())
+            .unwrap_or_else(|_| json!({"active": false, "phase": "idle", "steps": []}))
     }
     fn db(&self) -> R<MutexGuard<'_, Store>> {
         self.db.lock().map_err(|_| {
@@ -110,11 +224,18 @@ impl App {
         }
     }
     fn start(self: &Arc<Self>, job: &str, note: String) -> R<()> {
-        if !matches!(job, "research" | "daily" | "backtest" | "sec" | "probe") {
+        if !matches!(job, "research" | "daily" | "backtest" | "sec" | "probe" | "signals") {
             return Err("Unknown job".into());
         }
         let sec = job == "sec";
-        let busy = if sec { &self.sec_busy } else { &self.llm_busy };
+        let sig = job == "signals";
+        let busy = if sec {
+            &self.sec_busy
+        } else if sig {
+            &self.signal_busy
+        } else {
+            &self.llm_busy
+        };
         if busy.swap(true, Ordering::AcqRel) {
             return Err("Job already running".into());
         }
@@ -122,7 +243,47 @@ impl App {
         let app = Arc::clone(self);
         thread::spawn(move || {
             let result = if sec {
-                ops::poll_sec(&app)
+                let r = ops::poll_sec(&app);
+                match &r {
+                    Ok(m) => app.append_progress_step("edgar", m),
+                    Err(e) => app.append_progress_step("edgar", e),
+                }
+                r
+            } else if sig {
+                let res = ops::run_signals(&app, None);
+                if res.is_ok() {
+                    if let Ok(cfg) = app_clone_config(&app) {
+                        if cfg.autopilot {
+                            if cfg.agent && !app.llm_busy.load(Ordering::Acquire) {
+                                let _ = app.start("daily", String::new());
+                            }
+                            if cfg.alpaca
+                                && alpaca::enabled()
+                                && !app.demo
+                                && !app.paper_busy.load(Ordering::Acquire)
+                            {
+                                let _ = alpaca::start(
+                                    &app,
+                                    if cfg.automation && alpaca::automation_enabled() {
+                                        "scheduled"
+                                    } else {
+                                        "sync"
+                                    },
+                                    "",
+                                );
+                                app.append_progress_step(
+                                    "alpaca",
+                                    if cfg.automation && alpaca::automation_enabled() {
+                                        "Triggered scheduled paper evaluation"
+                                    } else {
+                                        "Synced Alpaca paper account"
+                                    },
+                                );
+                            }
+                        }
+                    }
+                }
+                res
             } else if job == "probe" {
                 (|| -> R<String> {
                     let model = app_clone_config(&app)?.model;
@@ -130,13 +291,26 @@ impl App {
                     Ok(format!("{model} available locally"))
                 })()
             } else {
-                ops::brief(&app, &job, &note)
+                app.append_progress_step("agent", &format!("Running local agent ({job})"));
+                let r = ops::brief(&app, &job, &note);
+                match &r {
+                    Ok(m) => app.append_progress_step("agent", m),
+                    Err(e) => app.append_progress_step("agent", e),
+                }
+                r
             };
             match result {
                 Ok(s) => app.event(&job, &s),
                 Err(e) => app.event("Error", &format!("{job} · {e}")),
             }
-            (if sec { &app.sec_busy } else { &app.llm_busy }).store(false, Ordering::Release);
+            (if sec {
+                &app.sec_busy
+            } else if sig {
+                &app.signal_busy
+            } else {
+                &app.llm_busy
+            })
+            .store(false, Ordering::Release);
         });
         Ok(())
     }
@@ -152,6 +326,14 @@ fn schedule_pass(app: &Arc<App>) -> R<()> {
         if t - last >= 1800 {
             put(&app.db()?.conn, "last_attempt", &t)?;
             app.start("sec", String::new())?;
+        }
+    }
+    if cfg.autopilot && !app.signal_busy.load(Ordering::Acquire) {
+        let last_sig = get(&app.db()?.conn, "last_signals_attempt", 0i64)?;
+        let interval = cfg.signal_interval_mins.clamp(5, 1440) * 60;
+        if t - last_sig >= interval {
+            put(&app.db()?.conn, "last_signals_attempt", &t)?;
+            let _ = app.start("signals", String::new());
         }
     }
     if cfg.alpaca && alpaca::enabled() && !app.paper_busy.load(Ordering::Acquire) {
@@ -196,6 +378,8 @@ fn dispatch(app: &Arc<App>, v: &Value) -> R<Value> {
             view["paper_busy"] = json!(app.paper_busy.load(Ordering::Acquire));
             view["sec_busy"] = json!(app.sec_busy.load(Ordering::Acquire));
             view["llm_busy"] = json!(app.llm_busy.load(Ordering::Acquire));
+            view["signal_busy"] = json!(app.signal_busy.load(Ordering::Acquire));
+            view["automation_progress"] = app.progress_snapshot();
             view["directory"] = if app.demo {
                 json!("Isolated sample • memory only")
             } else {
@@ -327,6 +511,86 @@ fn dispatch(app: &Arc<App>, v: &Value) -> R<Value> {
             app.tick()?;
             "Advanced sample by one minute".into()
         }
+        "generate_signals" => {
+            if let Some(sv) = v.get("study").filter(|x| !x.is_null()) {
+                let study: signals::SignalStudyInput =
+                    serde_json::from_value(sv.clone()).map_err(err)?;
+                ops::run_signals(app, Some(study))?
+            } else {
+                app.start("signals", String::new())?;
+                "Started end-to-end model & MVO signal generation in background.".into()
+            }
+        }
+        "verify_row" => app.db()?.verify_row(key, t)?,
+        "autopilot_start" if !app.demo => {
+            let mut cfg = app.db()?.config()?;
+            cfg.autopilot = true;
+            cfg.agent = true;
+            if alpaca::enabled() {
+                cfg.alpaca = true;
+                if alpaca::writes()
+                    && alpaca::automation_enabled()
+                    && v["auto_trade"].as_bool() != Some(false)
+                {
+                    cfg.automation = true;
+                }
+            }
+            if v["auto_verify"].as_bool() == Some(true) {
+                cfg.auto_verify_events = true;
+            }
+            if !cfg.ciks.is_empty()
+                && (cfg.contact.contains('@') || environment::get(environment::SEC).is_some())
+            {
+                cfg.edgar = true;
+            }
+            cfg.validate()?;
+            {
+                let db = app.db()?;
+                put(&db.conn, "config", &cfg)?;
+                put(&db.conn, "last_signals_attempt", &t)?;
+                audit(
+                    &db.conn,
+                    t,
+                    "Autopilot",
+                    &format!(
+                        "Full automation started (agent={}, alpaca={}, auto_trade={}, auto_verify={})",
+                        cfg.agent, cfg.alpaca, cfg.automation, cfg.auto_verify_events
+                    ),
+                )?;
+            }
+            let _ = app.start("signals", String::new());
+            if cfg.edgar {
+                let _ = app.start("sec", String::new());
+            }
+            if cfg.alpaca && alpaca::enabled() && !app.paper_busy.load(Ordering::Acquire) {
+                let _ = alpaca::start(
+                    app,
+                    if cfg.automation && alpaca::automation_enabled() {
+                        "scheduled"
+                    } else {
+                        "sync"
+                    },
+                    "",
+                );
+            }
+            if cfg.automation {
+                "Full automation active: signals (TFT+Kronos+Chronos+MVO), local agent, and scheduled paper trades running.".into()
+            } else {
+                "Autopilot active (research & monitoring): generating signals, running MVO & Ollama agent. Set DG_PAPER_ORDERS=1 and DG_PAPER_AUTOMATION=1 for automatic broker orders.".into()
+            }
+        }
+        "autopilot_stop" if !app.demo => {
+            let mut cfg = app.db()?.config()?;
+            cfg.autopilot = false;
+            cfg.automation = false;
+            cfg.validate()?;
+            {
+                let db = app.db()?;
+                put(&db.conn, "config", &cfg)?;
+                audit(&db.conn, t, "Autopilot", "Full automation stopped")?;
+            }
+            "Full automation stopped. Scheduled entries halted.".into()
+        }
         "buy" | "sell" | "sync" if !app.demo => alpaca::start(app, action, key)?,
         "pause" | "resume" => {
             app.db()?.action_pause(t, action == "pause")?;
@@ -346,6 +610,17 @@ fn dispatch(app: &Arc<App>, v: &Value) -> R<Value> {
             let mut cfg: Settings = serde_json::from_value(v["config"].clone()).map_err(err)?;
             cfg.ciks.sort();
             cfg.ciks.dedup();
+            cfg.watchlist = cfg
+                .watchlist
+                .into_iter()
+                .map(|s| s.trim().to_ascii_uppercase())
+                .filter(|s| !s.is_empty())
+                .collect();
+            if cfg.watchlist.is_empty() {
+                cfg.watchlist.push("UNIVERSE".into());
+            }
+            cfg.watchlist.sort();
+            cfg.watchlist.dedup();
             cfg.validate()?;
             {
                 let db = app.db()?;
@@ -375,6 +650,13 @@ fn header<'a>(req: &'a Request, k: &str) -> Option<&'a str> {
         .find(|h| h.field.as_str().as_str().eq_ignore_ascii_case(k))
         .map(|h| h.value.as_str())
 }
+fn respond_bytes(req: Request, status: u16, typ: &str, body: &[u8]) {
+    let mut response = Response::from_data(body).with_status_code(status);
+    for (k,v) in [("Content-Type",typ),("Cache-Control","no-store"),("X-Content-Type-Options","nosniff"),("Referrer-Policy","no-referrer"),("Content-Security-Policy","default-src 'none'; style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src 'self'; img-src 'self' data:; frame-ancestors 'none'; base-uri 'none'; form-action 'none'")]{
+ response.add_header(Header::from_bytes(k,v).unwrap());
+ }
+    let _ = req.respond(response);
+}
 fn respond(req: Request, status: u16, typ: &str, body: String) {
     let mut response = Response::from_string(body).with_status_code(status);
     for (k,v) in [("Content-Type",typ),("Cache-Control","no-store"),("X-Content-Type-Options","nosniff"),("Referrer-Policy","no-referrer"),("Content-Security-Policy","default-src 'none'; style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src 'self'; img-src 'self' data:; frame-ancestors 'none'; base-uri 'none'; form-action 'none'")]{
@@ -402,6 +684,14 @@ fn serve(mut req: Request, token: &str, normal: &Arc<App>, demo: &Arc<App>) {
                     200,
                     "text/javascript; charset=utf-8",
                     include_str!("../ui/app.js").into(),
+                )
+            }
+            "/login_background.svg" => {
+                return respond_bytes(
+                    req,
+                    200,
+                    "image/svg+xml",
+                    include_bytes!("../ui/login_background.svg"),
                 )
             }
             _ => return respond(req, 404, "text/plain", "Unknown path".into()),
@@ -481,13 +771,31 @@ fn default_root() -> R<PathBuf> {
         .join("DeepGreen"))
     }
 }
+fn in_app_bundle() -> bool {
+    #[cfg(target_os = "macos")]
+    if let Ok(exe) = std::env::current_exe() {
+        if let (Some(macos), Some(contents)) = (exe.parent(), exe.parent().and_then(|p| p.parent())) {
+            if macos.file_name().and_then(|s| s.to_str()) == Some("MacOS")
+                && contents.file_name().and_then(|s| s.to_str()) == Some("Contents")
+                && contents.parent().and_then(|b| b.extension()).and_then(|s| s.to_str()) == Some("app")
+            {
+                return true;
+            }
+        }
+    }
+    false
+}
 fn run() -> R<()> {
     let mut args: Vec<_> = std::env::args().skip(1).collect();
+    args.retain(|a| !a.starts_with("-psn_"));
     if args.first().is_some_and(|a| a == "--help") {
-        println!("DeepGreen [--env-file PATH | --no-env] [--init-env | --check-env | --headless | --self-test | --mcp] [--data PATH]\nDeepGreen --price put|call SPOT STRIKE DAYS IV RATE\nDeepGreen --from-tft INPUT.json OUTPUT.json\nDeepGreen --tft-check MODEL_DIR\nDeepGreen --tft-example OUTPUT.json\nDeepGreen --tft-run MODEL_DIR INPUT.json OUTPUT.json\nDeepGreen --backtest-example OUTPUT.json\nDeepGreen --backtest INPUT.json OUTPUT.json [--cap-cents N] [--controls N] [--delay-secs N] [--spread-mult F] [--research-cost-cents N] [--hold-sessions N]\nDeepGreen --backtest-verify INPUT.json [--cutoff UNIX_SECS]\n{}", sources::USAGE);
+        println!("DeepGreen [--env-file PATH | --no-env] [--init-env | --check-env | --headless | --self-test | --mcp] [--data PATH]\nDeepGreen --models-check [MODELS_DIR]\nDeepGreen --generate-signals-example OUTPUT.json\nDeepGreen --generate-signals INPUT.json OUTPUT.json [MODELS_DIR]\nDeepGreen --generate-signals-live SYM1,SYM2,... OUTPUT.json\nDeepGreen --enrich-backtest BACKTEST.json STUDY.json OUTPUT.json\nDeepGreen --price put|call SPOT STRIKE DAYS IV RATE\nDeepGreen --from-tft INPUT.json OUTPUT.json\nDeepGreen --tft-check MODEL_DIR\nDeepGreen --tft-example OUTPUT.json\nDeepGreen --tft-run MODEL_DIR INPUT.json OUTPUT.json\nDeepGreen --backtest-example OUTPUT.json\nDeepGreen --backtest INPUT.json OUTPUT.json [--cap-cents N] [--controls N] [--delay-secs N] [--spread-mult F] [--research-cost-cents N] [--hold-sessions N]\nDeepGreen --backtest-verify INPUT.json [--cutoff UNIX_SECS]\n{}", sources::USAGE);
         return Ok(());
     }
     if environment::configure(&mut args)? {
+        return Ok(());
+    }
+    if signals::run(&args)? {
         return Ok(());
     }
     if args.first().is_some_and(|x| x == "--mcp") {
@@ -572,8 +880,17 @@ fn run() -> R<()> {
     } else {
         default_root()?
     };
-    let server = Server::http(URL)
-        .map_err(|e| format!("Cannot bind {HOME}. Is another instance already running? {e}"))?;
+    let server = match Server::http(URL) {
+        Ok(s) => s,
+        Err(e) => {
+            if in_app_bundle() && args.is_empty() {
+                launch();
+                thread::sleep(Duration::from_millis(250));
+                return Ok(());
+            }
+            return Err(format!("Cannot bind {HOME}. Is another instance already running? {e}"));
+        }
+    };
     #[cfg(target_os = "macos")]
     {
         use std::os::unix::fs::DirBuilderExt;

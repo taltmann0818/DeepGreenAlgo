@@ -11,11 +11,15 @@ target=aarch64-apple-darwin
 cargo test --locked --target-dir target --target "$target"
 cargo build --release --locked --target-dir target --target "$target"
 exe="target/$target/release/DeepGreen"
+if [[ -f "target/ort-cache/libonnxruntime.dylib" && ! -f "$(dirname "$exe")/libonnxruntime.dylib" ]]; then
+    cp "target/ort-cache/libonnxruntime.dylib" "$(dirname "$exe")/libonnxruntime.dylib"
+fi
 xcrun lipo "$exe" -verify_arch arm64
 /usr/bin/codesign --verify --strict "$exe"
 "$exe" --self-test
 if [[ -n "${DG_ORT_LIBRARY:-}" || -f "$(dirname "$exe")/libonnxruntime.dylib" ]]; then
     "$exe" --tft-check Models/Tempus_tft
+    "$exe" --models-check Models >/dev/null
 fi
 /usr/bin/shasum -a 256 "$exe"
 printf 'Run ./%s to open the dashboard.\n' "$exe"

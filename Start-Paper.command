@@ -8,9 +8,10 @@ set -euo pipefail
 umask 077
 cd "$(dirname "$0")"
 program="./target/aarch64-apple-darwin/release/DeepGreen"
+if [[ ! -x "$program" ]]; then program=./DeepGreen.app/Contents/MacOS/DeepGreen; fi
 if [[ ! -x "$program" ]]; then program=./DeepGreen; fi
 if [[ ! -x "$program" ]]; then
-    echo 'Build with ./Build-macOS.sh or place this launcher beside DeepGreen.' >&2
+    echo 'Build with ./Build-macOS.sh or place this launcher beside DeepGreen.app or DeepGreen.' >&2
     exit 1
 fi
 export DG_PAPER_ORDERS=0 DG_PAPER_AUTOMATION=0

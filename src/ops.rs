@@ -199,6 +199,7 @@ pub fn brief(app: &App, kind: &str, note: &str) -> R<String> {
             })).collect::<Vec<_>>();
         let filings = db.filings()?.into_iter().take(8).collect::<Vec<_>>();
         let latest_backtest = db.latest_backtest_summary()?;
+        let latest_alpha = get(&db.conn, "latest_alpha", Value::Null)?;
         let account = if app.demo || !snap["paper"].is_null() {
             &snap["book"]
         } else {
@@ -217,6 +218,7 @@ pub fn brief(app: &App, kind: &str, note: &str) -> R<String> {
                 "filings":filings,
                 "research":snap["research"],
                 "latest_backtest":latest_backtest,
+                "latest_alpha":latest_alpha,
                 "public_notes":note
             }),
         )
@@ -408,4 +410,101 @@ pub fn save_report(app: &App, t: i64) -> R<()> {
     let report = json!({"asof_utc":t,"study":research(&db.data()?,t),"book":db.book()?,"filings":db.filings()?});
     put(&db.conn, "weekend", &report)?;
     audit(&db.conn, t, "Weekend", "Archived weekly research snapshot")
+}
+pub fn run_signals(app: &App, study_opt: Option<crate::signals::SignalStudyInput>) -> R<String> {
+    let t = app.time()?;
+    let (cfg, book, filings_json) = {
+        let db = app.db()?;
+        (db.config()?, db.book()?, db.filings()?)
+    };
+    let sec_pairs: Vec<(String, String, i64)> = filings_json
+        .iter()
+        .filter_map(|f| {
+            let co = format!(
+                "{} {}",
+                f["company"].as_str().unwrap_or(""),
+                f["cik"].as_str().unwrap_or("")
+            );
+            let form = f["form"].as_str().unwrap_or("SEC").to_string();
+            let at = f["filed"].as_i64().or_else(|| f["at"].as_i64()).unwrap_or(0);
+            if at > 0 { Some((co, form, at)) } else { None }
+        })
+        .collect();
+
+    app.begin_progress(
+        "signals",
+        if study_opt.is_some() {
+            "Scoring uploaded SignalStudyInput"
+        } else if app.demo {
+            "Running deterministic sample universe"
+        } else {
+            "Discovering live equity universe & Alpaca feeds"
+        },
+    );
+    let outcome: R<String> = (|| {
+        let study = match &study_opt {
+            Some(s) => s.clone(),
+            None if app.demo => crate::signals::SignalStudyInput::sample(t),
+            None => crate::signals::fetch_live_study_input_with_progress(
+                &cfg.watchlist,
+                t,
+                cfg.indicative || app.demo,
+                &sec_pairs,
+                true,
+                &mut |phase, step, total, detail| {
+                    app.update_progress(phase, step, total, detail);
+                },
+            )?,
+        };
+        let mut sig_cfg = crate::signals::SignalGenConfig::default();
+        sig_cfg.allow_indicative = cfg.indicative || app.demo;
+        sig_cfg.auto_verify_with_public_evidence = cfg.auto_verify_events && cfg.autopilot;
+        sig_cfg.alpha.risk_aversion = cfg.risk_aversion;
+        sig_cfg.alpha.max_positions = cfg.max_positions;
+        let pv_cents = book.high.max(book.cash);
+        if pv_cents > 0 {
+            sig_cfg.alpha.portfolio_value = (pv_cents as f64) / 100.0;
+        }
+        let live_opts = if study_opt.is_none() && !app.demo && study.tickers.len() > 12 {
+            Some((t, cfg.indicative))
+        } else {
+            None
+        };
+        let out = crate::signals::generate_signals_with_progress(
+            &study,
+            None,
+            &sig_cfg,
+            live_opts,
+            &mut |phase, step, total, detail| {
+                app.update_progress(phase, step, total, detail);
+            },
+        )?;
+        let n_rows = out.batch.rows.len();
+        app.update_progress("saving", n_rows, n_rows, "Writing batch & alpha metrics to SQLite");
+        let mut db = app.db()?;
+        let saved = db.save_batch(out.batch.clone(), t)?;
+        let alpha_view = json!({
+            "as_of": out.as_of,
+            "models_used": out.models_used,
+            "warnings": out.model_warnings,
+            "portfolio": out.alpha.portfolio,
+            "assets": out.alpha.assets,
+            "details": out.details,
+        });
+        put(&db.conn, "latest_alpha", &alpha_view)?;
+        put(&db.conn, "last_signals", &t)?;
+        let msg = format!(
+            "Signals [{}] · {n_rows} tickers ({saved} saved) · net_beta={:.3} · Sharpe={:.2}",
+            out.models_used.join("+"),
+            out.alpha.portfolio.net_beta,
+            out.alpha.portfolio.expected_sharpe
+        );
+        audit(&db.conn, t, "Signals", &msg)?;
+        Ok(msg)
+    })();
+    match &outcome {
+        Ok(msg) => app.finish_progress("signals", true, msg),
+        Err(e) => app.finish_progress("signals", false, e),
+    }
+    outcome
 }

@@ -5,12 +5,26 @@ use crate::{
 use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::path::Path;
+use std::{collections::BTreeSet, path::Path};
 
 pub fn err(e: impl std::fmt::Display) -> String {
     e.to_string()
 }
-#[derive(Serialize, Deserialize, Default, Clone)]
+
+fn default_watchlist() -> Vec<String> {
+    vec!["UNIVERSE".to_string()]
+}
+fn default_signal_interval() -> i64 {
+    60
+}
+fn default_risk_aversion() -> f64 {
+    3.0
+}
+fn default_max_positions() -> usize {
+    30
+}
+
+#[derive(Serialize, Deserialize, Clone)]
 #[serde(deny_unknown_fields)]
 pub struct Settings {
     pub model: String,
@@ -23,6 +37,39 @@ pub struct Settings {
     pub indicative: bool,
     #[serde(default)]
     pub automation: bool,
+    #[serde(default = "default_watchlist")]
+    pub watchlist: Vec<String>,
+    #[serde(default)]
+    pub autopilot: bool,
+    #[serde(default)]
+    pub auto_verify_events: bool,
+    #[serde(default = "default_signal_interval")]
+    pub signal_interval_mins: i64,
+    #[serde(default = "default_risk_aversion")]
+    pub risk_aversion: f64,
+    #[serde(default = "default_max_positions")]
+    pub max_positions: usize,
+}
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            model: String::new(),
+            contact: String::new(),
+            ciks: Vec::new(),
+            edgar: false,
+            agent: false,
+            inbox: false,
+            alpaca: false,
+            indicative: false,
+            automation: false,
+            watchlist: default_watchlist(),
+            autopilot: false,
+            auto_verify_events: false,
+            signal_interval_mins: default_signal_interval(),
+            risk_aversion: default_risk_aversion(),
+            max_positions: default_max_positions(),
+        }
+    }
 }
 impl Settings {
     pub fn initial() -> Self {
@@ -52,6 +99,26 @@ impl Settings {
                 .any(|s| s.len() != 10 || !s.bytes().all(|b| b.is_ascii_digit()))
         {
             return Err("Use up to 20 ten-digit SEC CIKs".into());
+        }
+        if self.watchlist.len() > 1500
+            || self
+                .watchlist
+                .iter()
+                .any(|s| !(symbol(s) || matches!(s.as_str(), "*" | "UNIVERSE" | "ALL")))
+        {
+            return Err(
+                "Use \"UNIVERSE\" (or \"*\") or up to 1,500 valid uppercase ticker symbols in watchlist"
+                    .into(),
+            );
+        }
+        if !(5..=1440).contains(&self.signal_interval_mins) {
+            return Err("Signal generation interval must be between 5 and 1440 minutes".into());
+        }
+        if !self.risk_aversion.is_finite() || !(0.1..=25.0).contains(&self.risk_aversion) {
+            return Err("Risk aversion must be between 0.1 and 25.0".into());
+        }
+        if !(1..=100).contains(&self.max_positions) {
+            return Err("Max positions must be between 1 and 100".into());
         }
         if self.contact.len() > 120
             || !self
@@ -145,7 +212,8 @@ impl Store {
  CREATE TABLE IF NOT EXISTS backtest_runs(id TEXT PRIMARY KEY,created_at INTEGER NOT NULL,name TEXT NOT NULL,config_json TEXT NOT NULL,summary_json TEXT NOT NULL,report_json TEXT NOT NULL);
  CREATE TABLE IF NOT EXISTS backtest_trades(run_id TEXT NOT NULL,ledger TEXT NOT NULL,seq INTEGER NOT NULL,detail_json TEXT NOT NULL,PRIMARY KEY(run_id,ledger,seq));
  CREATE TABLE IF NOT EXISTS event_archive(event_id TEXT NOT NULL,revision INTEGER NOT NULL,issuer_id TEXT NOT NULL,usable_at INTEGER NOT NULL,status TEXT NOT NULL,body_json TEXT NOT NULL,PRIMARY KEY(event_id,revision));
- CREATE TABLE IF NOT EXISTS quote_archive(symbol TEXT NOT NULL,kind TEXT NOT NULL,at INTEGER NOT NULL,body_json TEXT NOT NULL,PRIMARY KEY(symbol,kind,at));").map_err(err)?;
+ CREATE TABLE IF NOT EXISTS quote_archive(symbol TEXT NOT NULL,kind TEXT NOT NULL,at INTEGER NOT NULL,body_json TEXT NOT NULL,PRIMARY KEY(symbol,kind,at));
+ CREATE TABLE IF NOT EXISTS row_approvals(k TEXT PRIMARY KEY,verified_at INTEGER NOT NULL);").map_err(err)?;
         Ok(Self { conn, demo })
     }
     pub fn config(&self) -> R<Settings> {
@@ -154,10 +222,42 @@ impl Store {
         Ok(c)
     }
     pub fn data(&self) -> R<Batch> {
+        let mut rows: Vec<Row> = load(&self.conn, "SELECT v FROM obs")?;
+        let mut q = self
+            .conn
+            .prepare("SELECT k FROM row_approvals")
+            .map_err(err)?;
+        let approved: BTreeSet<String> = q
+            .query_map([], |r| r.get::<_, String>(0))
+            .map_err(err)?
+            .collect::<Result<_, _>>()
+            .map_err(err)?;
+        for r in &mut rows {
+            if approved.contains(&r.key()) {
+                r.verified = true;
+            }
+        }
         Ok(Batch {
-            rows: load(&self.conn, "SELECT v FROM obs")?,
+            rows,
             outcomes: load(&self.conn, "SELECT v FROM labels")?,
         })
+    }
+    pub fn verify_row(&mut self, key: &str, t: i64) -> R<String> {
+        let exists: bool = self
+            .conn
+            .query_row("SELECT EXISTS(SELECT 1 FROM obs WHERE k=?1)", [key], |r| r.get(0))
+            .map_err(err)?;
+        if !exists {
+            return Err(format!("Observation {key} not found"));
+        }
+        self.conn
+            .execute(
+                "INSERT OR REPLACE INTO row_approvals(k, verified_at) VALUES(?1, ?2)",
+                params![key, t],
+            )
+            .map_err(err)?;
+        audit(&self.conn, t, "Review", &format!("Operator verified {key}"))?;
+        Ok(format!("Verified {key}"))
     }
     pub fn filings(&self) -> R<Vec<Value>> {
         load(
@@ -436,6 +536,8 @@ impl Store {
             "config":config,
             "last_sec":get(&self.conn,"last_sec",0i64)?,
             "last_scan":get(&self.conn,"last_scan",0i64)?,
+            "last_signals":get(&self.conn,"last_signals",0i64)?,
+            "latest_alpha":get(&self.conn,"latest_alpha",Value::Null)?,
             "backtest_runs":self.list_backtest_runs(15)?,
             "variants_tried":self.variants_tried()?
         }))

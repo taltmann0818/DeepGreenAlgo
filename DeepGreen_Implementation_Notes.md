@@ -335,9 +335,9 @@ Use a frozen panel and archived outputs to compare the two designs. These steps 
 4. Reproduce the original equity allocation with its diagonal covariance and L2 penalty first. Then compare shrunk covariance, cash-aware constraints, turnover, trading costs and exposure limits. Check gross and net exposure after rounding. The old Black–Litterman function is separate from the rebalance path.
 5. Track equal weights, shuffled scores, raw TFT, residualized TFT and the composite against the same tradable universe. Attribute gains to ranking, sizing, execution or chance. Do not feed target share counts directly into an options order. Reprice the contract and measure delta, vega, theta and gap exposure.
 
-### Pretrained challengers to evaluate
+### Built-in multi-model challengers & alpha optimization
 
-**Only the original TFT runs in this release.** Kronos and Chronos-Bolt are candidates for future evaluation. The app does not run those weights or measure their relative performance.
+**DeepGreen runs Tempus TFT (ONNX), NeoQuasar/Kronos-small (+ Kronos-Tokenizer-base), and amazon/chronos-bolt-small natively in Rust** (`src/tft.rs`, `src/kronos.rs`, `src/chronos.rs`, `src/signals.rs`), followed by causal factor residualization (market beta, SMB, sectors), EWMA idiosyncratic volatility scaling, Black-Litterman posterior updates, and constrained MVO (`src/alpha.rs`). Simulated historical backtests remain strictly isolated from Alpaca Paper tables.
 
 A fair comparison would use one dated universe, identical decision cutoffs, the same third-session labels and the same costs. Freeze model revisions, hashes and pretraining cutoffs. Store one row per model, security, origin and horizon, including missing predictions and elapsed time. Report coverage, daily rank IC, forecast calibration, cost-adjusted spreads and drawdown per model. Compare only shared observations as a sensitivity check. Signal six currently stores one forecast per row. For an exploratory comparison of supplied predictions, isolate each model in its own study directory.
 

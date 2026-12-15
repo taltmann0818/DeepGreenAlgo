@@ -23,7 +23,7 @@ To build from source, install Xcode Command Line Tools and [Rust](https://rustup
 ./target/aarch64-apple-darwin/release/DeepGreen
 ```
 
-To build a complete distributable Apple Silicon archive (`dist/DeepGreen_Apple_Silicon.zip` with `libonnxruntime.dylib`, `Start-Paper.command`, `Launch-DeepGreen.command`, `.env.example`, examples, checksums, and license notices), run:
+To build a complete distributable Apple Silicon archive (`dist/DeepGreen_Apple_Silicon.zip` with `libonnxruntime.dylib`, bundled `Models/` weights for Tempus TFT + Kronos-small + Chronos-Bolt-small, `Start-Paper.command`, `Launch-DeepGreen.command`, `.env.example`, examples, checksums, and license notices), run:
 
 ```bash
 ./Package-macOS.sh
@@ -47,7 +47,7 @@ The build script runs the tests and the executable’s offline self-test. Altern
 1. For local inference, install [Ollama for macOS](https://docs.ollama.com/macos) or [Windows](https://docs.ollama.com/windows), run `ollama pull qwen3:4b`, then use **Local agent → Check model**. Enable scheduled briefs in Settings. The model has no tools or order permissions.
 2. To collect SEC filing links, enter an identifying contact with email and up to 20 issuer CIKs in Settings. The app collects metadata. Review source documents before supplying signed signals.
 3. For the broker, stop the app and run `./Start-Paper.command Monitor` on Mac or `.\Start-Paper.ps1 -Mode Monitor` on Windows from the source checkout. Enter a dedicated **Alpaca Paper** key ID and secret locally. Enable paper synchronization in Settings and verify the account, positions and orders. Use `Confirm` only when ready for individual paper orders. `Automatic` also requires a separate in-app opt-in. See the guide for quote entitlements, controls, exit timing and recovery.
-4. **Signals → Import JSON** accepts normalized observations and later peer-relative returns. Use a separate `--data` directory for fictional examples. A fresh verified option candidate with positive base and stress estimates is needed to open an order. There is no built-in, end-to-end signal generator.
+4. **Signals → Import JSON & Built-in Generator** accepts normalized observations and runs the built-in end-to-end Rust pipeline (`--generate-signals` / `--generate-signals-live` / **Signals → Generate signals**): **Tempus TFT** (ONNX) + **NeoQuasar/Kronos-small** + **amazon/chronos-bolt-small** (`safetensors`), followed by cross-sectional beta/sector/SMB neutralization, Black-Litterman + constrained MVO portfolio optimization, and Section 6 option pricing. Click **Start full automation** on the dashboard Overview to continuously run signal generation, MVO optimization, local Ollama briefs, and Alpaca Paper operations (subject to `DG_PAPER_ORDERS=1` and `DG_PAPER_AUTOMATION=1`).
 
 The app uses system curl. Data lives in `~/Library/Application Support/DeepGreen` on macOS or `%LOCALAPPDATA%\DeepGreen` on Windows. Use `--data PATH` to override it. Never commit local data or keys. The console must remain running for monitoring and scheduled actions. Check Alpaca directly for pending orders, missing fills or failed exits.
 
@@ -89,14 +89,15 @@ DeepGreen includes a point-in-time historical replay engine implementing the res
 
 ## Research boundaries
 
-The cross-sectional **Research** tab evaluates supplied outcomes, while the **Backtest** engine simulates historical contracts and portfolios in isolated research tables separate from Alpaca Paper. Kronos, Chronos-Bolt inference weights, and multi-asset equity portfolio optimization remain external inputs (compare supplied model columns in the Backtest model comparison table). Sections 5 and 8 of the implementation notes explain the dependencies and comparison design.
+The cross-sectional **Research** tab evaluates supplied outcomes, while the **Backtest** engine simulates historical contracts and portfolios in isolated research tables separate from Alpaca Paper. Built-in Rust inference now runs **Tempus TFT**, **NeoQuasar/Kronos-small**, and **amazon/chronos-bolt-small** alongside causal beta neutralization and constrained MVO optimization (`src/alpha.rs`, `src/signals.rs`). Simulated historical backtests still never enter Alpaca order or fill tables, and agent tools remain read-only.
 
 ## Repository layout
 
 | Area | Purpose |
 |---|---|
-| `src/main.rs`, `ui/` | Local HTTP dashboard, scheduler and task dispatch |
-| `src/engine.rs`, `src/backtest.rs`, `src/calendar.rs`, `src/forecast.rs`, `src/tft.rs`, `src/pricing.rs` | Screens, historical backtesting & validation, NY calendar, TFT import/inference, and American option pricing |
+| `src/main.rs`, `ui/` | Local HTTP dashboard, autopilot scheduler, and task dispatch |
+| `src/signals.rs`, `src/alpha.rs`, `src/kronos.rs`, `src/chronos.rs`, `src/safetensors.rs` | Built-in TFT + Kronos-small + Chronos-Bolt-small signal generation, causal feature pipeline, beta/sector/SMB neutralization, and MVO optimization |
+| `src/engine.rs`, `src/backtest.rs`, `src/calendar.rs`, `src/forecast.rs`, `src/tft.rs`, `src/pricing.rs` | Screens, historical backtesting & validation, NY calendar, TFT inference, and American option pricing |
 | `src/mcp.rs` | Read-only MCP stdio server and in-process agent tool registry |
 | `src/alpaca.rs` | Paper-only REST client, order intents and reconciliation |
 | `src/ops.rs`, `src/store.rs` | Public filing watchlist, Ollama, file inbox and isolated SQLite state |

@@ -27,6 +27,7 @@ const KEYS: &[&[&str]] = &[
     &["DG_PAPER_ORDERS"],
     &["DG_PAPER_AUTOMATION"],
     &["DG_ORT_LIBRARY"],
+    &["DG_MODELS_DIR"],
     &[SEC, "SEC_USER_AGENT"],
     &[FRED, "FRED_API_KEY"],
     &[COURT, "COURTLISTENER_API_TOKEN", "COURTLISTENER_TOKEN"],
@@ -177,6 +178,9 @@ fn read(path: &Path, required: bool) -> R<Values> {
     parse(&text)
 }
 fn create(path: &Path) -> R<()> {
+    if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
+        let _ = fs::create_dir_all(parent);
+    }
     let mut options = fs::OpenOptions::new();
     options.write(true).create_new(true);
     #[cfg(unix)]
@@ -190,12 +194,38 @@ fn create(path: &Path) -> R<()> {
         .map_err(|e| format!("Cannot create {} ({})", path.display(), e.kind()))
 }
 
+fn default_env_path(exe: &Path) -> std::path::PathBuf {
+    #[cfg(target_os = "macos")]
+    if let (Some(macos), Some(contents)) = (exe.parent(), exe.parent().and_then(|p| p.parent())) {
+        if macos.file_name().and_then(|s| s.to_str()) == Some("MacOS")
+            && contents.file_name().and_then(|s| s.to_str()) == Some("Contents")
+        {
+            if let Some(bundle) = contents.parent() {
+                if bundle.extension().and_then(|s| s.to_str()) == Some("app") {
+                    if let Some(parent) = bundle.parent() {
+                        let beside = parent.join(".env");
+                        if beside.is_file() {
+                            return beside;
+                        }
+                    }
+                    if let Some(home) = env::var_os("HOME")
+                        .map(std::path::PathBuf::from)
+                        .filter(|p| p.is_absolute())
+                    {
+                        return home.join("Library/Application Support/DeepGreen/.env");
+                    }
+                }
+            }
+        }
+    }
+    exe.with_file_name(".env")
+}
+
 // Consume only leading environment flags, so filenames and research terms
 // further down the command can never be reinterpreted as config selectors.
 pub fn configure(args: &mut Vec<String>) -> R<bool> {
-    let mut path = env::current_exe()
-        .map_err(|_| "Cannot locate DeepGreen")?
-        .with_file_name(".env");
+    let exe = env::current_exe().map_err(|_| "Cannot locate DeepGreen")?;
+    let mut path = default_env_path(&exe);
     let mut explicit = false;
     let mut disabled = false;
     match args.first().map(String::as_str) {

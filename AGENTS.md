@@ -22,7 +22,9 @@ This guide documents how local agents, MCP clients, and human contributors run e
 
 | File | Responsibility |
 |---|---|
-| [src/main.rs](src/main.rs) | CLI dispatch (`--self-test`, `--backtest*`, `--mcp`, `--tft-*`, `--from-tft`, `--price`, `--fetch`, `--*-env`), HTTP server (`127.0.0.1:47631`) with origin/token checks, scheduler, isolated in-memory sample workspace |
+| [src/main.rs](src/main.rs) | CLI dispatch (`--self-test`, `--models-check`, `--generate-signals*`, `--enrich-backtest`, `--backtest*`, `--mcp`, `--tft-*`, `--from-tft`, `--price`, `--fetch`, `--*-env`), HTTP server (`127.0.0.1:47631`) with origin/token checks, autopilot scheduler, isolated in-memory sample workspace |
+| [src/signals.rs](src/signals.rs), [src/alpha.rs](src/alpha.rs) | End-to-end multi-model signal generator (Tempus TFT + Kronos-small + Chronos-Bolt-small), causal 83-feature preparation, live connectors (Alpaca, Massive, FRED, CourtListener, SEC, Tradier), beta/sector/SMB neutralization, EWMA idiosyncratic volatility, Black-Litterman + constrained MVO, and Section 6 option pricing |
+| [src/kronos.rs](src/kronos.rs), [src/chronos.rs](src/chronos.rs), [src/safetensors.rs](src/safetensors.rs) | Native Rust inference engines for `NeoQuasar/Kronos-small` (+ `Kronos-Tokenizer-base`) and `amazon/chronos-bolt-small` loaded from `.safetensors` |
 | [src/engine.rs](src/engine.rs) | `Row`, `Quote`, `Outcome`, `Batch`, `Book`, deterministic entry `gate()`, `budget()`, Spearman IC & quintile spread `research()`, 10-symbol `fixtures()` |
 | [src/calendar.rs](src/calendar.rs) | `America/New_York` DST offset math (`et_offset_secs`), NYSE holiday schedule (`is_nyse_holiday`), early-close sessions, `SessionCalendar::target_exit` |
 | [src/pricing.rs](src/pricing.rs) | CRR binomial `american()` tree, arbitrage-checked bisection `implied_vol()`, and Section 6 `evaluate_scenario()` repricer |

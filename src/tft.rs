@@ -17,17 +17,27 @@ use std::{
 };
 
 const CONFIG: &str = include_str!("../Models/Tempus_tft/onnx_bundle/config.yaml");
-const MODEL: &str = "tft_20250803_152503_b5ce4d.onnx";
-const SHA256: &str = "5c23e14dae8cadacfbcc9376d49b1a3af5cb488f3692166f981a187f77911461";
-const ENCODER: usize = 30;
-const DECODER: usize = 3;
-const WIDTH: usize = 83;
-const OUTPUTS: usize = 7;
-const MAX_BATCH: usize = 256;
+pub const MODEL: &str = "tft_20250803_152503_b5ce4d.onnx";
+pub const SHA256: &str = "5c23e14dae8cadacfbcc9376d49b1a3af5cb488f3692166f981a187f77911461";
+pub const ENCODER: usize = 30;
+pub const DECODER: usize = 3;
+pub const WIDTH: usize = 83;
+pub const OUTPUTS: usize = 7;
+pub const MAX_BATCH: usize = 256;
 
+#[derive(Clone)]
 pub struct Schema {
     names: Vec<String>,
     sectors: BTreeMap<String, i64>,
+}
+
+impl Schema {
+    pub fn names(&self) -> &[String] {
+        &self.names
+    }
+    pub fn sectors(&self) -> &BTreeMap<String, i64> {
+        &self.sectors
+    }
 }
 
 pub fn config() -> R<Schema> {
@@ -70,25 +80,35 @@ pub fn config() -> R<Schema> {
     Ok(Schema { names, sectors })
 }
 
-#[derive(Deserialize, Serialize)]
+#[derive(Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
-struct Batch {
-    as_of: i64,
-    synthetic: bool,
-    preprocessing_id: String,
-    feature_names: Vec<String>,
-    rows: Vec<Prepared>,
+pub struct Batch {
+    pub as_of: i64,
+    pub synthetic: bool,
+    pub preprocessing_id: String,
+    pub feature_names: Vec<String>,
+    pub rows: Vec<Prepared>,
 }
 
-#[derive(Deserialize, Serialize)]
+#[derive(Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
-struct Prepared {
-    ticker: String,
-    last_input_at: i64,
-    sector: String,
-    target_scale: [f32; 2],
-    enc_cont: Vec<Vec<f32>>,
-    dec_cont: Vec<Vec<f32>>,
+pub struct Prepared {
+    pub ticker: String,
+    pub last_input_at: i64,
+    pub sector: String,
+    pub target_scale: [f32; 2],
+    pub enc_cont: Vec<Vec<f32>>,
+    pub dec_cont: Vec<Vec<f32>>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct TftPrediction {
+    pub ticker: String,
+    pub last_input_at: i64,
+    pub raw_by_horizon: Vec<[f64; OUTPUTS]>,
+    pub log_return_h3: f64,
+    pub sigma_h3: f64,
+    pub sigma_daily: f64,
 }
 
 impl Batch {
@@ -114,7 +134,7 @@ impl Batch {
             rows,
         }
     }
-    fn validate(&self, schema: &Schema, cutoff: i64) -> R<()> {
+    pub fn validate(&self, schema: &Schema, cutoff: i64) -> R<()> {
         if self.feature_names != schema.names
             || self.preprocessing_id.trim().is_empty()
             || self.preprocessing_id.len() > 128
@@ -164,9 +184,39 @@ fn library() -> R<PathBuf> {
         } else {
             "libonnxruntime.so"
         };
-        std::env::current_exe()
-            .map_err(err)?
-            .with_file_name(filename)
+        let exe = std::env::current_exe().map_err(err)?;
+        let beside = exe.with_file_name(filename);
+        let frameworks = exe
+            .parent()
+            .and_then(|p| p.parent())
+            .map(|p| p.join("Frameworks").join(filename));
+        if beside.is_file() {
+            beside
+        } else if cfg!(not(test)) && frameworks.as_ref().is_some_and(|p| p.is_file()) {
+            frameworks.unwrap()
+        } else {
+            #[cfg(not(test))]
+            {
+                let mut found = None;
+                for ancestor in exe.ancestors().skip(1).take(5) {
+                    for sub in ["ort-cache", "target/ort-cache"] {
+                        let cand = ancestor.join(sub).join(filename);
+                        if cand.is_file() {
+                            found = Some(cand);
+                            break;
+                        }
+                    }
+                    if found.is_some() {
+                        break;
+                    }
+                }
+                found.unwrap_or(beside)
+            }
+            #[cfg(test)]
+            {
+                beside
+            }
+        }
     };
     if !path.is_file() {
         return Err("Missing CPU ONNX Runtime. Put the trusted runtime beside DeepGreen or set DG_ORT_LIBRARY.".into());
@@ -174,7 +224,64 @@ fn library() -> R<PathBuf> {
     Ok(path)
 }
 
-fn model_bytes(root: &Path) -> R<Vec<u8>> {
+fn has_models(dir: &Path) -> bool {
+    dir.join("Tempus_tft").is_dir()
+        || dir.join(MODEL).is_file()
+        || dir.join("chronos-bolt-small.safetensors").is_file()
+        || dir.join("Kronos-small.safetensors").is_file()
+}
+
+pub fn resolve_models_dir(explicit: Option<&Path>) -> R<PathBuf> {
+    if let Some(dir) = explicit {
+        if dir.is_dir() {
+            return Ok(dir.to_path_buf());
+        }
+        return Err(format!("Models directory {} does not exist", dir.display()));
+    }
+    #[cfg(test)]
+    let env_dir = std::env::var_os("DG_MODELS_DIR").map(PathBuf::from);
+    #[cfg(not(test))]
+    let env_dir = crate::environment::get("DG_MODELS_DIR").map(PathBuf::from);
+    if let Some(dir) = env_dir {
+        if dir.is_dir() {
+            return Ok(dir);
+        }
+    }
+    let mut candidates = Vec::new();
+    if let Ok(exe) = std::env::current_exe() {
+        let mut cur = exe.parent();
+        for _ in 0..4 {
+            if let Some(p) = cur {
+                candidates.push(p.join("Resources").join("Models"));
+                candidates.push(p.join("Models"));
+                cur = p.parent();
+            }
+        }
+    }
+    candidates.push(PathBuf::from("Models"));
+    candidates.push(PathBuf::from("../Models"));
+    for cand in candidates {
+        if cand.is_dir() && has_models(&cand) {
+            return Ok(cand);
+        }
+    }
+    Err("Could not locate Models directory (set DG_MODELS_DIR or keep Models/ beside DeepGreen)".into())
+}
+
+pub fn resolve_tft_dir(models_root: &Path) -> PathBuf {
+    let sub = models_root.join("Tempus_tft");
+    if sub.is_dir() {
+        sub
+    } else {
+        models_root.to_path_buf()
+    }
+}
+
+pub fn ort_available() -> bool {
+    library().is_ok()
+}
+
+pub fn model_bytes(root: &Path) -> R<Vec<u8>> {
     let bundle = root.join("onnx_bundle");
     let graph = root.join(MODEL);
     let path = if graph.is_file() {
@@ -194,7 +301,7 @@ fn model_bytes(root: &Path) -> R<Vec<u8>> {
     Ok(bytes)
 }
 
-fn score(b: &Batch, schema: &Schema, bytes: &[u8]) -> R<Value> {
+pub fn score_predictions(b: &Batch, schema: &Schema, bytes: &[u8]) -> R<Vec<TftPrediction>> {
     let lib = library()?;
     ort::init_from(&lib).map_err(err)?.commit();
     // On Linux/Windows, a dynamically loaded library can tear down its C++ globals
@@ -247,14 +354,49 @@ fn score(b: &Batch, schema: &Schema, bytes: &[u8]) -> R<Value> {
     {
         return Err(format!("Unexpected or nonfinite TFT result at {shape:?}"));
     }
-    let rows = b
-        .rows
-        .iter()
-        .zip(values.chunks_exact(DECODER * OUTPUTS))
-        .map(|(row, v)| {
-            let steps: Vec<_> = v.chunks_exact(OUTPUTS).collect();
-            json!({"ticker":row.ticker,"last_input_at":row.last_input_at,"raw_by_horizon":steps})
-        })
+    const Z_98: f64 = 2.053_748_910_631_822_5;
+    let mut out = Vec::with_capacity(n);
+    for (row, v) in b.rows.iter().zip(values.chunks_exact(DECODER * OUTPUTS)) {
+        let mut raw_by_horizon = Vec::with_capacity(DECODER);
+        for h in v.chunks_exact(OUTPUTS) {
+            let mut arr = [0.0_f64; OUTPUTS];
+            for (dst, &src) in arr.iter_mut().zip(h.iter()) {
+                *dst = src as f64;
+            }
+            raw_by_horizon.push(arr);
+        }
+        let h3 = raw_by_horizon[DECODER - 1];
+        if h3[0] <= 0.0 || h3[3] <= 0.0 || h3[6] <= 0.0 || !(h3[0] <= h3[3] && h3[3] <= h3[6]) {
+            return Err(format!(
+                "Crossed or nonpositive TFT quantile band for {}",
+                row.ticker
+            ));
+        }
+        let ref_price = (row.target_scale[0] as f64).exp();
+        if !ref_price.is_finite() || ref_price <= 0.0 {
+            return Err(format!("Invalid target_scale center for {}", row.ticker));
+        }
+        let log_return_h3 = (h3[3] / ref_price).ln();
+        let sigma_h3 = ((h3[6] / h3[0]).ln() / (2.0 * Z_98)).max(1e-4);
+        let sigma_daily = (sigma_h3 / (DECODER as f64).sqrt()).max(1e-4);
+        out.push(TftPrediction {
+            ticker: row.ticker.clone(),
+            last_input_at: row.last_input_at,
+            raw_by_horizon,
+            log_return_h3,
+            sigma_h3,
+            sigma_daily,
+        });
+    }
+    Ok(out)
+}
+
+fn score(b: &Batch, schema: &Schema, bytes: &[u8]) -> R<Value> {
+    let preds = score_predictions(b, schema, bytes)?;
+    let n = preds.len();
+    let rows = preds
+        .into_iter()
+        .map(|p| json!({"ticker":p.ticker,"last_input_at":p.last_input_at,"raw_by_horizon":p.raw_by_horizon}))
         .collect::<Vec<_>>();
     Ok(json!({
         "kind":"research_only_raw_tft_output",

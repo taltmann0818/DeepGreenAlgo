@@ -17,7 +17,7 @@ DeepGreen --fetch courtlistener|dockets QUERY OUTPUT.json
 DeepGreen --fetch massive SYMBOL OUTPUT.json
 DeepGreen --fetch tradier SYMBOL YYYY-MM-DD OUTPUT.json";
 
-fn encode(s: &str) -> String {
+pub(crate) fn encode(s: &str) -> String {
     let mut text = String::new();
     for b in s.bytes() {
         if b.is_ascii_alphanumeric() || b"-_.~".contains(&b) {
@@ -115,7 +115,7 @@ fn request(args: &[String], lookup: impl Fn(&str) -> Option<&'static str>) -> R<
     Ok(config)
 }
 
-fn download(config: &str) -> R<Value> {
+pub(crate) fn download(config: &str) -> R<Value> {
     let mut cmd = ops::system_curl()?;
     // FRED requires the API key in its query. Pipe the entire request,
     // including headers and URL, through stdin rather than process arguments.
