@@ -1,10 +1,45 @@
 {
   "skills": {
+    "agentlens-tracing-instrument": {
+      "commit": "4ad6eb297aaa9c27367e91e78e3d7b686822ada5",
+      "computedHash": "9c78f14fdae7e1a68140530c2281326e072da4a349c577f3d31a499d6fe7a7ae",
+      "skillPath": "skills/agentlens-tracing-instrument/SKILL.md",
+      "source": "wandb/skills",
+      "sourceType": "github"
+    },
     "apple-design": {
       "commit": "8660acef2380863cd8a6f40febd208e4f396d0d2",
       "computedHash": "51f46a0bb090131ec3eaff35e66e931564d9064aaf053a0498e4667471627fee",
       "skillPath": "skills/apple-design/SKILL.md",
       "source": "emilkowalski/skills",
+      "sourceType": "github"
+    },
+    "wandb-autoresearch": {
+      "commit": "4ad6eb297aaa9c27367e91e78e3d7b686822ada5",
+      "computedHash": "7c39eaf7032a3892d7da194aefe4c27e66269d31b0ed47ac5578d39b914484aa",
+      "skillPath": "skills/wandb-autoresearch/SKILL.md",
+      "source": "wandb/skills",
+      "sourceType": "github"
+    },
+    "wandb-eval-tables": {
+      "commit": "4ad6eb297aaa9c27367e91e78e3d7b686822ada5",
+      "computedHash": "2fb647c6416070c695abe7e78a444fe013e389dd48c7660479e3fc7d392ead4f",
+      "skillPath": "skills/wandb-eval-tables/SKILL.md",
+      "source": "wandb/skills",
+      "sourceType": "github"
+    },
+    "wandb-primary": {
+      "commit": "4ad6eb297aaa9c27367e91e78e3d7b686822ada5",
+      "computedHash": "980e83e11811d31e2299fc277c6fcb82b434e9ba61fa7d2a3c8ed4b4bb7b11f1",
+      "skillPath": "skills/wandb-primary/SKILL.md",
+      "source": "wandb/skills",
+      "sourceType": "github"
+    },
+    "weave-instrument": {
+      "commit": "4ad6eb297aaa9c27367e91e78e3d7b686822ada5",
+      "computedHash": "0607adab146ed262c71f7b2afe7ef9bc4f4f4a9bd635c1dd182317569b26cb5b",
+      "skillPath": "skills/weave-instrument/SKILL.md",
+      "source": "wandb/skills",
       "sourceType": "github"
     }
   },
