@@ -37,7 +37,7 @@ shasum -a 256 -c SHA256SUMS.txt
 
 The cross-compiled binary uses an ad hoc signature and has no Apple notarization. To build locally, install Xcode Command Line Tools and [Rust](https://rustup.rs/) 1.88+ for Apple Silicon. From the checkout root, run `./Build-macOS.sh` and then `./target/aarch64-apple-darwin/release/DeepGreen`. The script checks the architecture, signature and offline sample. With a runtime supplied it also runs the graph check in section 5.
 
-DeepGreen stores local state in `~/Library/Application Support/DeepGreen`. Use `./DeepGreen --data "$HOME/DeepGreenStudy"` for a separate study. For the pricing and forecast import examples, run `./DeepGreen` with forward slashes in file paths on Mac. Use `--headless` to suppress browser launch.
+DeepGreen stores local state in `~/Library/Application Support/DeepGreen`. Use `./DeepGreen --data "$HOME/DeepGreenStudy"` for a separate study. For the pricing and forecast import examples, run `./DeepGreen` with forward slashes in file paths on Mac. Use `--headless` to run the background scheduler without opening the native desktop window.
 
 #### Windows x64
 
@@ -50,7 +50,7 @@ For an existing executable, open it directly or run the following commands from 
 
 #### First launch on either platform
 
-1. Open [the dashboard](http://127.0.0.1:47631/) if the app did not open it automatically. Keep the console open. Ctrl+C stops the process. Closing the browser just closes the view.
+1. Open `DeepGreen` (or `DeepGreen.exe` on Windows) directly to launch the native Apple Liquid Glass desktop window. Close the window to stop the process, or use `--headless` from a terminal when running headlessly.
 2. Select **Explore sample**. Advance the sample clock and inspect **Signals**, **Research** and **Activity**. The ten-symbol sample is held in memory. It cannot send orders or record broker fills. The regular desk continues running in the background while you view the sample.
 3. On Windows, use `.\DeepGreen.exe --data "$env:LOCALAPPDATA\DeepGreenStudy"` for a separate disposable study. On Mac, use the study directory above. Select **Signals → Import JSON** and choose `examples/study.json` from the source checkout. The five fictional observations have outcomes and no contracts. Keep test observations out of the account workspace.
 4. Return to the normal directory by restarting without `--data`. Connect the model, SEC watchlist and broker individually. Start Alpaca in monitoring mode and inspect its snapshot before allowing any orders. Section 7 covers all switches.
@@ -61,7 +61,7 @@ Budget 16 GB system RAM for a small watchlist and short local prompts, preferabl
 
 | Rust module | Responsibility |
 |---|---|
-| `src/main.rs` | One server on `127.0.0.1:47631`, task scheduling, command dispatch, isolated sample and background workers |
+| `src/main.rs`, `src/desktop.rs`, `src/glass.rs`, `src/views.rs` | Native `iced` Apple Liquid Glass desktop UI, task scheduling, command dispatch, isolated sample and background workers |
 | `src/store.rs` | Bundled SQLite with WAL, transactional imports, local preferences, snapshots and audit events |
 | `src/engine.rs` | Current observation per symbol, signed feature mean, entry gates, tie-aware rank statistics |
 | `src/forecast.rs`, `src/tft.rs` and `src/pricing.rs` | Forecast conversion, native ONNX execution and the option scenario calculator |

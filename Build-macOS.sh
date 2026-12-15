@@ -24,5 +24,5 @@ if [[ -n "${DG_ORT_LIBRARY:-}" || -f "$(dirname "$exe")/libonnxruntime.dylib" ]]
     fi
 fi
 /usr/bin/shasum -a 256 "$exe"
-printf 'Run ./%s to open the dashboard.\n' "$exe"
+printf 'Run ./%s to open the DeepGreen desktop app.\n' "$exe"
 

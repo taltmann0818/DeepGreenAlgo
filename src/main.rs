@@ -6,9 +6,11 @@ mod archive_schema;
 mod backtest;
 mod calendar;
 mod chronos;
+mod desktop;
 mod engine;
 mod environment;
 mod forecast;
+mod glass;
 mod ingest;
 mod kronos;
 mod market;
@@ -23,10 +25,10 @@ mod store;
 mod tests;
 mod tft;
 mod universe;
+mod views;
 use engine::*;
 use serde_json::{json, Value};
 use std::{
-    io::Read,
     path::PathBuf,
     sync::{
         atomic::{AtomicBool, Ordering},
@@ -36,10 +38,7 @@ use std::{
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 use store::*;
-use tiny_http::{Header, Request, Response, Server};
-const URL: &str = "127.0.0.1:47631";
-const HOME: &str = "http://127.0.0.1:47631";
-const DEMO_START: i64 = 1797261300;
+pub(crate) const DEMO_START: i64 = 1797261300;
 pub fn now() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -430,7 +429,7 @@ fn schedule_pass(app: &Arc<App>) -> R<()> {
     }
     put(&app.db()?.conn, "last_scan", &t)
 }
-fn dispatch(app: &Arc<App>, v: &Value) -> R<Value> {
+pub(crate) fn dispatch(app: &Arc<App>, v: &Value) -> R<Value> {
     let key = v["key"].as_str().unwrap_or("");
     let t = app.time()?;
     let action = v["action"].as_str().unwrap_or("");
@@ -720,114 +719,6 @@ fn dispatch(app: &Arc<App>, v: &Value) -> R<Value> {
     };
     Ok(json!({"message":msg}))
 }
-fn header<'a>(req: &'a Request, k: &str) -> Option<&'a str> {
-    req.headers()
-        .iter()
-        .find(|h| h.field.as_str().as_str().eq_ignore_ascii_case(k))
-        .map(|h| h.value.as_str())
-}
-fn respond_bytes(req: Request, status: u16, typ: &str, body: &[u8]) {
-    let mut response = Response::from_data(body).with_status_code(status);
-    for (k,v) in [("Content-Type",typ),("Cache-Control","no-store"),("X-Content-Type-Options","nosniff"),("Referrer-Policy","no-referrer"),("Content-Security-Policy","default-src 'none'; style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src 'self'; img-src 'self' data:; frame-ancestors 'none'; base-uri 'none'; form-action 'none'")]{
- response.add_header(Header::from_bytes(k,v).unwrap());
- }
-    let _ = req.respond(response);
-}
-fn respond(req: Request, status: u16, typ: &str, body: String) {
-    let mut response = Response::from_string(body).with_status_code(status);
-    for (k,v) in [("Content-Type",typ),("Cache-Control","no-store"),("X-Content-Type-Options","nosniff"),("Referrer-Policy","no-referrer"),("Content-Security-Policy","default-src 'none'; style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src 'self'; img-src 'self' data:; frame-ancestors 'none'; base-uri 'none'; form-action 'none'")]{
- response.add_header(Header::from_bytes(k,v).unwrap());
- }
-    let _ = req.respond(response);
-}
-fn serve(mut req: Request, token: &str, normal: &Arc<App>, demo: &Arc<App>) {
-    if header(&req, "Host") != Some(URL) || header(&req, "Origin").is_some_and(|o| o != HOME) {
-        return respond(req, 403, "text/plain", "Local clients only".into());
-    }
-    if req.method().as_str() == "GET" {
-        match req.url() {
-            "/" => {
-                return respond(
-                    req,
-                    200,
-                    "text/html; charset=utf-8",
-                    include_str!("../ui/index.html").replace("@@TOKEN@@", token),
-                )
-            }
-            "/app.js" => {
-                return respond(
-                    req,
-                    200,
-                    "text/javascript; charset=utf-8",
-                    include_str!("../ui/app.js").into(),
-                )
-            }
-            "/login_background.svg" => {
-                return respond_bytes(
-                    req,
-                    200,
-                    "image/svg+xml",
-                    include_bytes!("../ui/login_background.svg"),
-                )
-            }
-            _ => return respond(req, 404, "text/plain", "Unknown path".into()),
-        }
-    }
-    if req.url() != "/api"
-        || req.method().as_str() != "POST"
-        || header(&req, "X-DeepGreen") != Some(token)
-        || header(&req, "Content-Type") != Some("application/json")
-    {
-        return respond(req, 403, "text/plain", "Reopen dashboard".into());
-    }
-    let result = (|| -> R<Value> {
-        let mut body = String::new();
-        req.as_reader()
-            .take(16_100_001)
-            .read_to_string(&mut body)
-            .map_err(err)?;
-        if body.len() > 16_100_000 {
-            return Err("File too large".into());
-        }
-        let v: Value = serde_json::from_str(&body).map_err(err)?;
-        let app = match v["demo"].as_bool() {
-            Some(true) => demo,
-            Some(false) => normal,
-            None => return Err("Choose a workspace".into()),
-        };
-        dispatch(app, &v)
-    })();
-    let reply = match result {
-        Ok(v) => v,
-        Err(e) => json!({"error":e}),
-    };
-    respond(req, 200, "application/json", reply.to_string())
-}
-fn launch() {
-    #[cfg(windows)]
-    {
-        let Some(windows) = std::env::var_os("SystemRoot") else {
-            return;
-        };
-        let mut cmd = std::process::Command::new(PathBuf::from(windows).join("explorer.exe"));
-        environment::strip_env(&mut cmd);
-        let _ = cmd.arg(HOME).spawn();
-    }
-    #[cfg(not(windows))]
-    {
-        #[cfg(target_os = "macos")]
-        let mut cmd = std::process::Command::new("/usr/bin/open");
-        #[cfg(not(target_os = "macos"))]
-        let mut cmd = std::process::Command::new("xdg-open");
-        environment::strip_env(&mut cmd);
-        // Reap the short-lived browser launcher without blocking the HTTP server.
-        thread::spawn(move || {
-            if !cmd.arg(HOME).status().is_ok_and(|status| status.success()) {
-                eprintln!("Open {HOME} in your browser.");
-            }
-        });
-    }
-}
 fn default_root() -> R<PathBuf> {
     #[cfg(target_os = "macos")]
     {
@@ -846,20 +737,6 @@ fn default_root() -> R<PathBuf> {
         )
         .join("DeepGreen"))
     }
-}
-fn in_app_bundle() -> bool {
-    #[cfg(target_os = "macos")]
-    if let Ok(exe) = std::env::current_exe() {
-        if let (Some(macos), Some(contents)) = (exe.parent(), exe.parent().and_then(|p| p.parent())) {
-            if macos.file_name().and_then(|s| s.to_str()) == Some("MacOS")
-                && contents.file_name().and_then(|s| s.to_str()) == Some("Contents")
-                && contents.parent().and_then(|b| b.extension()).and_then(|s| s.to_str()) == Some("app")
-            {
-                return true;
-            }
-        }
-    }
-    false
 }
 fn run() -> R<()> {
     let mut args: Vec<_> = std::env::args().skip(1).collect();
@@ -975,17 +852,6 @@ fn run() -> R<()> {
     } else {
         default_root()?
     };
-    let server = match Server::http(URL) {
-        Ok(s) => s,
-        Err(e) => {
-            if in_app_bundle() && args.is_empty() {
-                launch();
-                thread::sleep(Duration::from_millis(250));
-                return Ok(());
-            }
-            return Err(format!("Cannot bind {HOME}. Is another instance already running? {e}"));
-        }
-    };
     #[cfg(target_os = "macos")]
     {
         use std::os::unix::fs::DirBuilderExt;
@@ -999,13 +865,11 @@ fn run() -> R<()> {
     ops::ensure_dirs(&root)?;
     let app = Arc::new(App::new(root.clone(), false)?);
     let demo = Arc::new(App::new(root.clone(), true)?);
-    let token: String = app
-        .db()?
-        .conn
-        .query_row("SELECT lower(hex(randomblob(32)))", [], |r| r.get(0))
-        .map_err(err)?;
     app.event("Startup", "Alpaca Paper · no live route");
-    println!("DeepGreen 0.3.0   |   Local paper workspace\n{HOME}\nData: {}\nLeave this console open. Press Ctrl+C to stop.",root.display());
+    println!(
+        "DeepGreen 0.3.0   |   Local paper workspace\nData: {}",
+        root.display()
+    );
     let runner = app.clone();
     thread::spawn(move || {
         let mut next = 0;
@@ -1034,22 +898,13 @@ fn run() -> R<()> {
             thread::sleep(Duration::from_secs(1));
         }
     });
-    if !args.iter().any(|arg| arg == "--headless") {
-        launch()
+    if args.iter().any(|arg| arg == "--headless") {
+        println!("Running headlessly. Press Ctrl+C to stop.");
+        loop {
+            thread::sleep(Duration::from_secs(60));
+        }
     }
-    let shared = Arc::new(server);
-    for _ in 0..3 {
-        let (srv, key, base, ex) = (shared.clone(), token.clone(), app.clone(), demo.clone());
-        thread::spawn(move || {
-            for req in srv.incoming_requests() {
-                serve(req, &key, &base, &ex)
-            }
-        });
-    }
-    for req in shared.incoming_requests() {
-        serve(req, &token, &app, &demo)
-    }
-    Ok(())
+    desktop::run(app, demo)
 }
 fn main() {
     if let Err(e) = run() {
