@@ -466,49 +466,51 @@ fn update_actions(app: &App, syms: &[String], t: i64) -> R<()> {
     } else {
         et_date(t)
     });
-    let path = format!(
-        "/v1/corporate-actions?symbols={}&start={start}&end={}&limit=1000",
-        sources::encode(&syms.join(",")),
-        et_date(t) + Duration::days(30)
-    );
-    pages(&Paper, &path, |v| {
-        let db = app.db()?;
-        for (kind, items) in v["corporate_actions"]
-            .as_object()
-            .ok_or("Missing corporate action response")?
-        {
-            for x in items.as_array().ok_or("Unknown action format")? {
-                let ticker = x["symbol"]
-                    .as_str()
-                    .or(x["old_symbol"].as_str())
-                    .or(x["initiating_symbol"].as_str())
-                    .ok_or("Missing action symbol")?;
-                let date = ["ex_date", "effective_date", "process_date"]
-                    .iter()
-                    .find_map(|k| parse_date(x[k].as_str()?).ok())
-                    .ok_or("Missing action date")?;
-                let a = backtest::CorporateAction {
-                    issuer_or_ticker: ticker.into(),
-                    effective_at: utc_from_et(date, 0),
-                    known_at: Some(now()),
-                    kind: kind.clone(),
-                    factor: None,
-                    note: x.to_string(),
-                };
-                db.conn
-                    .execute(
-                        "INSERT OR IGNORE INTO actions VALUES(?1,?2,?3)",
-                        params![
-                            crate::ops::digest(x.to_string().as_bytes()),
-                            a.known_at,
-                            json!(a).to_string()
-                        ],
-                    )
-                    .map_err(err)?;
+    for chunk in syms.chunks(100) {
+        let path = format!(
+            "/v1/corporate-actions?symbols={}&start={start}&end={}&limit=1000",
+            sources::encode(&chunk.join(",")),
+            et_date(t) + Duration::days(30)
+        );
+        pages(&Paper, &path, |v| {
+            let db = app.db()?;
+            for (kind, items) in v["corporate_actions"]
+                .as_object()
+                .ok_or("Missing corporate action response")?
+            {
+                for x in items.as_array().ok_or("Unknown action format")? {
+                    let ticker = x["symbol"]
+                        .as_str()
+                        .or(x["old_symbol"].as_str())
+                        .or(x["initiating_symbol"].as_str())
+                        .ok_or("Missing action symbol")?;
+                    let date = ["ex_date", "effective_date", "process_date"]
+                        .iter()
+                        .find_map(|k| parse_date(x[k].as_str()?).ok())
+                        .ok_or("Missing action date")?;
+                    let a = backtest::CorporateAction {
+                        issuer_or_ticker: ticker.into(),
+                        effective_at: utc_from_et(date, 0),
+                        known_at: Some(now()),
+                        kind: kind.clone(),
+                        factor: None,
+                        note: x.to_string(),
+                    };
+                    db.conn
+                        .execute(
+                            "INSERT OR IGNORE INTO actions VALUES(?1,?2,?3)",
+                            params![
+                                crate::ops::digest(x.to_string().as_bytes()),
+                                a.known_at,
+                                json!(a).to_string()
+                            ],
+                        )
+                        .map_err(err)?;
+                }
             }
-        }
-        Ok(())
-    })?;
+            Ok(())
+        })?;
+    }
     put(&app.db()?.conn, "action_check", &t)
 }
 const START: i64 = 10 * 3600 + 15 * 60;
@@ -545,7 +547,7 @@ pub fn stocks(app: &App) -> R<String> {
     if !cfg.capture_quotes || app.demo {
         return Err("Enable quote collection first".into());
     }
-    let book = archive_schema::members(&cfg)?;
+    let book = archive_schema::book_at(&app.db()?.conn, now())?;
     let mut syms = book
         .iter()
         .map(|m| m.ticker.clone())
@@ -566,23 +568,36 @@ pub fn stocks(app: &App) -> R<String> {
 
     let mut fresh = 0;
     if session.is_some() {
-        let data = Paper.send(
-            &format!(
-                "/v2/stocks/quotes/latest?symbols={}&feed=iex",
-                sources::encode(&syms.join(","))
-            ),
-            None,
-        );
-        let received = now();
-        if let Ok(quotes) = &data {
-            fresh = record_stocks(&mut app.db()?.conn, &syms, quotes, received)?;
+        let mut failure = None;
+        for chunk in syms.chunks(100) {
+            let data = Paper.send(
+                &format!(
+                    "/v2/stocks/quotes/latest?symbols={}&feed=iex",
+                    sources::encode(&chunk.join(","))
+                ),
+                None,
+            );
+            match data {
+                Ok(quotes) => fresh += record_stocks(&mut app.db()?.conn, chunk, &quotes, now())?,
+                Err(e) => failure = Some(e),
+            }
         }
+        let received = now();
         // Freeze at the actual decision time, even on an outage. Later samples
         // can supply outcomes but can never become decision inputs.
         if (START..START + 300).contains(&et_seconds_since_midnight(received)) {
-            freeze(&mut app.db()?.conn, &book, received)?;
+            let mut db = app.db()?;
+            let current = archive_schema::book_at(&db.conn, received)?;
+            if !current.is_empty() && current == book {
+                freeze(&mut db.conn, &book, received)?;
+            }
         }
-        data?;
+        if let Some(e) = failure {
+            return Err(e);
+        }
+        if book.is_empty() {
+            return Err("Waiting for resolved forecast issuers".into());
+        }
         put(
             &app.db()?.conn,
             "last_capture",
@@ -617,8 +632,12 @@ pub fn options(app: &App) -> R<String> {
     let mut total = 0;
     let mut missing = 0;
     let mut errors = 0;
-    for m in archive_schema::members(&cfg)? {
-        if !app.db()?.config()?.capture_quotes {
+    let book = archive_schema::book_at(&app.db()?.conn, now())?;
+    if book.is_empty() {
+        return Err("Waiting for resolved forecast issuers".into());
+    }
+    for m in book {
+        if !app.db()?.config()?.capture_quotes || !schedule(now()).is_some_and(|(_, near)| near) {
             break;
         }
         // Include shorter remaining tenors for third-session exits.

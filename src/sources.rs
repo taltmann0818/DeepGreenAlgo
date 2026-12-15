@@ -15,7 +15,7 @@ DeepGreen --fetch submissions|facts CIK OUTPUT.json
 DeepGreen --fetch fred SERIES OUTPUT.json
 DeepGreen --fetch courtlistener|dockets QUERY OUTPUT.json
 DeepGreen --fetch massive SYMBOL OUTPUT.json
-DeepGreen --fetch massive-filings CIK OUTPUT.json
+DeepGreen --fetch massive-filings CIK|SYMBOL OUTPUT.json
 DeepGreen --fetch tradier SYMBOL YYYY-MM-DD OUTPUT.json";
 
 pub(crate) fn encode(s: &str) -> String {
@@ -90,16 +90,19 @@ fn request(args: &[String], lookup: impl Fn(&str) -> Option<&'static str>) -> R<
                 encode(q)
             )
         }
-        [src, cik]
-            if src == "massive-filings"
-                && (1..=10).contains(&cik.len())
-                && cik.bytes().all(|b| b.is_ascii_digit()) =>
-        {
+        [src, id] if src == "massive-filings" => {
+            let query = if (1..=10).contains(&id.len()) && id.bytes().all(|b| b.is_ascii_digit()) {
+                format!("cik={id:0>10}")
+            } else if valid_symbol(id) {
+                format!("ticker={id}")
+            } else {
+                return Err("Provide a CIK or valid ticker".into());
+            };
             config.push_str(&format!(
                 "header = \"Authorization: Bearer {}\"\n",
                 token(env::MASSIVE)?
             ));
-            format!("https://api.massive.com/stocks/filings/vX/index?cik={cik:0>10}&limit=1000&sort=filing_date.desc")
+            format!("https://api.massive.com/stocks/filings/vX/index?{query}&limit=1000&sort=filing_date.desc")
         }
         [src, ticker] if src == "massive" && valid_symbol(ticker) => {
             config.push_str(&format!(

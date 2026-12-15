@@ -22,6 +22,7 @@ mod store;
 #[cfg(test)]
 mod tests;
 mod tft;
+mod universe;
 use engine::*;
 use serde_json::{json, Value};
 use std::{
@@ -617,7 +618,7 @@ fn dispatch(app: &Arc<App>, v: &Value) -> R<Value> {
                 }
             }
             cfg.auto_verify_events = false;
-            if !cfg.ciks.is_empty()
+            if (cfg.follow_watchlist || !cfg.ciks.is_empty() || !cfg.issuer_book.trim().is_empty())
                 && (cfg.contact.contains('@') || environment::get(environment::SEC).is_some())
             {
                 cfg.edgar = true;
@@ -864,11 +865,16 @@ fn run() -> R<()> {
     let mut args: Vec<_> = std::env::args().skip(1).collect();
     args.retain(|a| !a.starts_with("-psn_"));
     if args.first().is_some_and(|a| a == "--help") {
-        println!("DeepGreen [--env-file PATH | --no-env] [--init-env | --check-env | --headless | --self-test | --mcp] [--data PATH]\nDeepGreen --check-collection CIK SYMBOL\nDeepGreen --models-check [MODELS_DIR]\nDeepGreen --generate-signals-example OUTPUT.json\nDeepGreen --generate-signals INPUT.json OUTPUT.json [MODELS_DIR]\nDeepGreen --generate-signals-live SYM1,SYM2,... OUTPUT.json\nDeepGreen --enrich-backtest BACKTEST.json STUDY.json OUTPUT.json\nDeepGreen --price put|call SPOT STRIKE DAYS IV RATE\nDeepGreen --from-tft INPUT.json OUTPUT.json\nDeepGreen --tft-check MODEL_DIR\nDeepGreen --tft-example OUTPUT.json\nDeepGreen --tft-run MODEL_DIR INPUT.json OUTPUT.json\nDeepGreen --backtest-example OUTPUT.json\nDeepGreen --backtest INPUT.json OUTPUT.json [--cap-cents N] [--controls N] [--delay-secs N] [--spread-mult F] [--research-cost-cents N] [--hold-sessions N]\nDeepGreen --backtest-verify INPUT.json [--cutoff UNIX_SECS]\n{}", sources::USAGE);
+        println!("DeepGreen [--env-file PATH | --no-env] [--init-env | --check-env | --headless | --self-test | --mcp] [--data PATH]\nDeepGreen --check-universe UNIVERSE|SYM1,SYM2,...\nDeepGreen --check-collection CIK SYMBOL\nDeepGreen --models-check [MODELS_DIR]\nDeepGreen --generate-signals-example OUTPUT.json\nDeepGreen --generate-signals INPUT.json OUTPUT.json [MODELS_DIR]\nDeepGreen --generate-signals-live SYM1,SYM2,... OUTPUT.json\nDeepGreen --enrich-backtest BACKTEST.json STUDY.json OUTPUT.json\nDeepGreen --price put|call SPOT STRIKE DAYS IV RATE\nDeepGreen --from-tft INPUT.json OUTPUT.json\nDeepGreen --tft-check MODEL_DIR\nDeepGreen --tft-example OUTPUT.json\nDeepGreen --tft-run MODEL_DIR INPUT.json OUTPUT.json\nDeepGreen --backtest-example OUTPUT.json\nDeepGreen --backtest INPUT.json OUTPUT.json [--cap-cents N] [--controls N] [--delay-secs N] [--spread-mult F] [--research-cost-cents N] [--hold-sessions N]\nDeepGreen --backtest-verify INPUT.json [--cutoff UNIX_SECS]\n{}", sources::USAGE);
         return Ok(());
     }
     if environment::configure(&mut args)? {
         return Ok(());
+    }
+    if let [flag, list] = args.as_slice() {
+        if flag == "--check-universe" {
+            return universe::check(list);
+        }
     }
     if let [flag, cik, ticker] = args.as_slice() {
         if flag == "--check-collection" {

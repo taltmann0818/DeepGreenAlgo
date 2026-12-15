@@ -70,16 +70,18 @@ pub fn members(cfg: &Settings) -> R<Vec<Member>> {
             aliases: field(5),
             subsidiaries: field(6),
         };
-        if !cfg.ciks.contains(&m.cik)
+        if m.cik.len() != 10
+            || !m.cik.bytes().all(|b| b.is_ascii_digit())
+            || m.cik == "0000000000"
             || !symbol(&m.ticker)
             || !m.ticker.starts_with(|c: char| c.is_ascii_uppercase())
             || m.ticker.contains("..")
             || !tickers.insert(m.ticker.clone())
             || !ids.insert(m.id())
-            || out.len() >= 20
+            || out.len() >= 1500
         {
             return Err(
-                "Map up to 20 unique symbols to watched CIKs and distinct share classes".into(),
+                "Map up to 1,500 unique symbols to valid CIKs and distinct share classes".into(),
             );
         }
         out.push(m);
@@ -100,33 +102,97 @@ pub fn validate_settings(cfg: &Settings) -> R<()> {
         );
     }
     let book = members(cfg)?;
-    if cfg.capture_quotes && (book.is_empty() || !cfg.archive) {
-        return Err("Enable the archive and map at least one issuer before recording quotes".into());
+    if cfg.capture_quotes && ((!cfg.follow_watchlist && book.is_empty()) || !cfg.archive) {
+        return Err("Enable the archive and follow the signal watchlist or map an issuer before recording quotes".into());
     }
     Ok(())
 }
-pub fn save_settings(c: &mut Connection, cfg: &Settings, t: i64) -> R<()> {
-    let tx = c.transaction().map_err(err)?;
-    let book = members(cfg)?;
-    let previous: Option<String> = tx
+pub fn book_at(c: &Connection, t: i64) -> R<Vec<Member>> {
+    let body: Option<String> = c
         .query_row(
-            "SELECT body FROM issuer_books ORDER BY known DESC LIMIT 1",
-            [],
+            "SELECT body FROM issuer_books WHERE known<=?1 ORDER BY known DESC LIMIT 1",
+            [t],
             |r| r.get(0),
         )
         .optional()
         .map_err(err)?;
-    let body = serde_json::to_string(&book).map_err(err)?;
-    if previous.as_deref() != Some(&body) {
-        tx.execute("INSERT INTO issuer_books VALUES(?1,?2)", params![t, body])
-            .map_err(err)?;
+    body.map(|s| serde_json::from_str(&s).map_err(err))
+        .transpose()
+        .map(Option::unwrap_or_default)
+}
+
+pub fn issuer_ciks(cfg: &Settings, book: &[Member], report: &Value) -> Vec<String> {
+    let historical = report["filing_only"]
+        .as_object()
+        .filter(|_| cfg.follow_watchlist && cfg.massive_filings)
+        .into_iter()
+        .flat_map(|m| m.iter())
+        .filter(|(ticker, _)| !book.iter().any(|m| &m.ticker == *ticker))
+        .filter_map(|(_, cik)| cik.as_str());
+
+    cfg.ciks
+        .iter()
+        .chain(book.iter().map(|m| &m.cik))
+        .map(String::as_str)
+        .chain(historical)
+        .map(str::to_owned)
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .collect()
+}
+
+// Only publish a new version when the effective mapping changes. The caller
+// commits the resolution report and the dated book in the same transaction.
+pub fn publish(c: &Connection, cfg: &Settings, t: i64) -> R<()> {
+    let mut book = members(cfg)?;
+    if cfg.follow_watchlist {
+        let manual: BTreeSet<_> = book.iter().map(|m| m.ticker.clone()).collect();
+        let auto: Vec<Member> = get(c, "auto_members", vec![])?;
+        book.extend(auto.into_iter().filter(|m| !manual.contains(&m.ticker)));
     }
-    tx.execute(
+    book.sort_by(|a, b| a.ticker.cmp(&b.ticker));
+    let mut ids = BTreeSet::new();
+    if book.iter().any(|m| !ids.insert(m.id())) {
+        return Err("Duplicate security class. Check the manual issuer overrides.".into());
+    }
+    if book != book_at(c, t)? {
+        c.execute(
+            "INSERT INTO issuer_books VALUES(?1,?2)",
+            params![t, serde_json::to_string(&book).map_err(err)?],
+        )
+        .map_err(err)?;
+    }
+    let ciks = issuer_ciks(cfg, &book, &get(c, "universe_report", Value::Null)?);
+    c.execute(
         "DELETE FROM downloads WHERE substr(k,1,10) NOT IN (SELECT value FROM json_each(?1))",
-        [json!(cfg.ciks).to_string()],
+        [json!(ciks).to_string()],
     )
     .map_err(err)?;
-    if cfg.capture_quotes && !get(&tx, "config", Settings::initial())?.capture_quotes {
+    Ok(())
+}
+pub fn save_settings(c: &mut Connection, cfg: &Settings, t: i64) -> R<()> {
+    let tx = c.transaction().map_err(err)?;
+    let old = get(&tx, "config", Settings::initial())?;
+    if old.follow_watchlist != cfg.follow_watchlist || old.watchlist != cfg.watchlist {
+        tx.execute(
+            "DELETE FROM kv WHERE k IN ('auto_members','universe_report','forecast_selection')",
+            [],
+        )
+        .map_err(err)?;
+    }
+    if cfg.edgar
+        && (!old.edgar
+            || old.watchlist != cfg.watchlist
+            || old.follow_watchlist != cfg.follow_watchlist
+            || old.issuer_book != cfg.issuer_book
+            || old.massive_filings != cfg.massive_filings
+            || old.archive != cfg.archive
+            || old.ciks != cfg.ciks)
+    {
+        put(&tx, "last_attempt", &0i64)?;
+    }
+    publish(&tx, cfg, t)?;
+    if cfg.capture_quotes && !old.capture_quotes {
         put(&tx, "coverage_since", &t)?;
     }
     put(&tx, "config", cfg)?;
@@ -154,6 +220,11 @@ pub fn status(c: &Connection) -> R<Value> {
         "SELECT json_quote(session) FROM missed_sessions ORDER BY session DESC LIMIT 10"
     )?);
     state["retries"]=json!(load::<Value>(c,"SELECT json_object('key',k,'error',error,'retry',retry) FROM downloads WHERE attempts>0 ORDER BY retry LIMIT 10")?);
+    state["universe"] = get(c, "universe_report", Value::Null)?;
+    let book = book_at(c, crate::now())?;
+    let cfg = get(c, "config", Settings::initial())?;
+    state["issuers"] = json!(issuer_ciks(&cfg, &book, &state["universe"]));
+    state["mapped"] = json!(book.iter().map(|m| (&m.ticker, &m.cik)).collect::<Vec<_>>());
     state["last_capture"] = get(c, "last_capture", Value::Null)?;
     state["latest_review"] = json!(c
         .query_row("SELECT max(validated) FROM reviews", [], |r| r

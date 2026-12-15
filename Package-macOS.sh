@@ -435,8 +435,9 @@ Or launch from Terminal:
 Collection with order submission disabled
     ./Start-Collection.command --check-env
     ./Start-Collection.command
-Enter an identifying SEC contact and CIKs in Settings. Enable monitoring, the document
-archive and the desired feeds. Review source coverage on SEC filings.
+Enter an SEC contact in Settings. CIKs follow the signal watchlist automatically.
+Enable monitoring, the document archive and the desired feeds.
+Review source coverage on SEC filings.
 
 Historical backtesting & read-only MCP server
     ./DeepGreen.app/Contents/MacOS/DeepGreen --backtest examples/backtest.json backtest-report.json

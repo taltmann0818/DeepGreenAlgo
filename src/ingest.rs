@@ -95,24 +95,26 @@ fn massive_page(cik: &str, data: &Value) -> R<(Vec<Value>, Option<String>)> {
         let url = filing_url(&format!("{cik}/{id}"))?;
         rows.push(json!({"id":id,"cik":cik,"issuer":m["issuer_name"],"type":form,"ticker":m["ticker"],"filed":m["filing_date"],"link":url,"source":"Massive"}));
     }
-    let next = if data["next_url"].is_null() {
-        None
-    } else {
-        let cursor = data["next_url"]
-            .as_str()
-            .and_then(|s| s.strip_prefix("https://api.massive.com/stocks/filings/vX/index?cursor="))
-            .ok_or("Invalid Massive cursor URL")?;
-        if cursor.is_empty()
-            || cursor.len() > 4096
-            || !cursor
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || b"-_+=%./~".contains(&b))
-        {
-            return Err("Invalid Massive cursor".into());
-        }
-        Some(format!("/stocks/filings/vX/index?cursor={cursor}"))
-    };
-    Ok((rows, next))
+    Ok((rows, next_page(data, "/stocks/filings/vX/index")?))
+}
+pub fn next_page(data: &Value, endpoint: &str) -> R<Option<String>> {
+    if data["next_url"].is_null() {
+        return Ok(None);
+    }
+    let prefix = format!("https://api.massive.com{endpoint}?cursor=");
+    let cursor = data["next_url"]
+        .as_str()
+        .and_then(|s| s.strip_prefix(&prefix))
+        .ok_or("Invalid Massive cursor URL")?;
+    if cursor.is_empty()
+        || cursor.len() > 4096
+        || !cursor
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"-_+=%./~".contains(&b))
+    {
+        return Err("Invalid Massive cursor".into());
+    }
+    Ok(Some(format!("{endpoint}?cursor={cursor}")))
 }
 fn massive_path(cik: &str, start: chrono::NaiveDate, t: i64) -> String {
     format!("/stocks/filings/vX/index?cik={cik}&filing_date.gte={start}&filing_date.lte={}&sort=filing_date.asc&limit=1000",et_date(t))
@@ -155,7 +157,7 @@ fn reconcile(app: &App, cfg: &Settings, cik: &str, t: i64) -> R<usize> {
     )?;
     result
 }
-fn sec_bytes(url: &str, cfg: &Settings) -> R<Vec<u8>> {
+pub fn sec_bytes(url: &str, cfg: &Settings) -> R<Vec<u8>> {
     let ua = format!(
         "DeepGreen/0.3 {}",
         environment::get(environment::SEC).unwrap_or(&cfg.contact)
@@ -229,6 +231,28 @@ pub fn poll(app: &App) -> R<String> {
     }
     let mut n = 0;
     let mut failures = 0;
+    if cfg.follow_watchlist {
+        let result = crate::universe::refresh(app, &cfg);
+        mark(
+            &app.db()?.conn,
+            "Forecast CIKs",
+            now(),
+            result.as_ref().err().map(String::as_str),
+        )?;
+        if result.is_err() {
+            failures += 1;
+        }
+    }
+    let mut cfg = app.db()?.config()?;
+    let book = crate::archive_schema::book_at(&app.db()?.conn, now())?;
+    cfg.ciks = crate::archive_schema::issuer_ciks(
+        &cfg,
+        &book,
+        &get(&app.db()?.conn, "universe_report", Value::Null)?,
+    );
+    if cfg.ciks.is_empty() {
+        return Err("No resolved issuers yet. Check Forecast CIKs in SEC filings.".into());
+    }
     for cik in &cfg.ciks {
         if !app.db()?.config()?.edgar {
             break;
@@ -266,7 +290,14 @@ pub fn poll(app: &App) -> R<String> {
             }
             match reconcile(app, &cfg, cik, now()) {
                 Ok(m) => n += m,
-                Err(_) => failures += 1,
+                Err(e) => {
+                    failures += 1;
+                    // Completed issuers are checkpointed. Resume the first
+                    // unfinished issuer on a later pass after a rate limit.
+                    if e.contains("429") {
+                        break;
+                    }
+                }
             }
         }
     }

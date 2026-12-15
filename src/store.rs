@@ -14,6 +14,9 @@ pub fn err(e: impl std::fmt::Display) -> String {
 fn history_days() -> i64 {
     365
 }
+fn follow_watchlist() -> bool {
+    true
+}
 fn default_watchlist() -> Vec<String> {
     vec!["UNIVERSE".to_string()]
 }
@@ -32,7 +35,10 @@ fn default_max_positions() -> usize {
 pub struct Settings {
     pub model: String,
     pub contact: String,
+    #[serde(default)]
     pub ciks: Vec<String>,
+    #[serde(default = "follow_watchlist")]
+    pub follow_watchlist: bool,
     pub edgar: bool,
     pub agent: bool,
     pub inbox: bool,
@@ -70,6 +76,7 @@ impl Default for Settings {
             model: String::new(),
             contact: String::new(),
             ciks: Vec::new(),
+            follow_watchlist: true,
             edgar: false,
             agent: false,
             inbox: false,
@@ -112,13 +119,13 @@ impl Settings {
         {
             return Err("Choose a local Ollama model tag".into());
         }
-        if self.ciks.len() > 20
+        if self.ciks.len() > 1500
             || self
                 .ciks
                 .iter()
-                .any(|s| s.len() != 10 || !s.bytes().all(|b| b.is_ascii_digit()))
+                .any(|s| s.len() != 10 || s == "0000000000" || !s.bytes().all(|b| b.is_ascii_digit()))
         {
-            return Err("Use up to 20 ten-digit SEC CIKs".into());
+            return Err("Use up to 1,500 ten-digit SEC CIKs".into());
         }
         if self.watchlist.len() > 1500
             || self
@@ -148,10 +155,12 @@ impl Settings {
             || (self.edgar
                 && ((!self.contact.contains('@')
                     && crate::environment::get(crate::environment::SEC).is_none())
-                    || self.ciks.is_empty()))
+                    || (!self.follow_watchlist
+                        && self.ciks.is_empty()
+                        && self.issuer_book.trim().is_empty())))
         {
             return Err(
-                "SEC polling needs an identifying contact email and at least one CIK".into(),
+                "SEC monitoring needs a contact email and either the signal watchlist or a manual issuer".into(),
             );
         }
         Ok(())

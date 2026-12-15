@@ -405,16 +405,18 @@ pub fn run_signals(app: &App, study_opt: Option<crate::signals::SignalStudyInput
         let study = match &study_opt {
             Some(s) => s.clone(),
             None if app.demo => crate::signals::SignalStudyInput::sample(t),
-            None => crate::signals::fetch_live_study_input_with_progress(
-                &cfg.watchlist,
-                t,
-                cfg.indicative || app.demo,
-                &events,
-                true,
-                &mut |phase, step, total, detail| {
+            None => {
+                let mut progress = |phase: &str, step, total, detail: &str| {
                     app.update_progress(phase, step, total, detail);
-                },
-            )?,
+                };
+                let selected = crate::signals::select_watchlist(&cfg.watchlist, &mut progress);
+                if cfg.follow_watchlist {
+                    put(&app.db()?.conn, "forecast_selection", &selected)?;
+                }
+                crate::signals::fetch_live_study_input_with_progress(
+                    selected, t, cfg.indicative, &events, true, &mut progress,
+                )?
+            }
         };
         let mut sig_cfg = crate::signals::SignalGenConfig::default();
         sig_cfg.allow_indicative = cfg.indicative || app.demo;

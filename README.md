@@ -6,7 +6,7 @@
 
 ## January collection
 
-Follow the [collection and recovery guide](COLLECTION.md). Use `./Start-Collection.command` from the checkout after building or from the extracted package. It reads a local `.env` beside the launcher and disables paper submissions. Configure the SEC contact, CIKs, dated issuer mappings and desired feeds in Settings. Monitor coverage and review exact evidence on **SEC filings**. Collection runs independently of model automation.
+Follow the [collection and recovery guide](COLLECTION.md). Use `./Start-Collection.command` from the checkout after building or from the extracted package. It reads a local `.env` beside the launcher and disables paper submissions. Set the SEC contact and desired feeds in Settings. CIKs follow the forecast signal watchlist automatically. Monitor coverage and review exact evidence on **SEC filings**. Collection runs independently of model automation.
 
 ## Run on Apple Silicon
 
@@ -49,7 +49,7 @@ The build script runs the tests and the executable’s offline self-test. Altern
 ## Connect one service at a time
 
 1. For local inference, install [Ollama for macOS](https://docs.ollama.com/macos) or [Windows](https://docs.ollama.com/windows), run `ollama pull qwen3:4b`, then use **Local agent → Check model**. Enable scheduled briefs in Settings. The model has no tools or order permissions.
-2. To collect SEC filing links, enter an identifying contact with email and up to 20 issuer CIKs in Settings. Enable the archive to collect complete submissions and review exact passages.
+2. To collect SEC filing links, enter an identifying contact with email and enable SEC monitoring. Leave automatic CIK matching enabled for the forecast watchlist. Enable the archive to collect complete submissions and review exact passages.
 3. For the broker, stop the app and run `./Start-Paper.command Monitor` on Mac or `.\Start-Paper.ps1 -Mode Monitor` on Windows from the source checkout. Enter a dedicated **Alpaca Paper** key ID and secret locally. Enable paper synchronization in Settings and verify the account, positions and orders. Use `Confirm` only when ready for individual paper orders. `Automatic` also requires a separate in-app opt-in. See the guide for quote entitlements, controls, exit timing and recovery.
 4. **Signals → Import JSON & Built-in Generator** accepts normalized observations and runs the built-in end-to-end Rust pipeline (`--generate-signals` / `--generate-signals-live` / **Signals → Generate signals**): **Tempus TFT** (ONNX) + **NeoQuasar/Kronos-small** + **amazon/chronos-bolt-small** (`safetensors`), followed by cross-sectional beta/sector/SMB neutralization, Black-Litterman + constrained MVO portfolio optimization, and Section 6 option pricing. Click **Start full automation** on the dashboard Overview to continuously run signal generation, MVO optimization, local Ollama briefs, and Alpaca Paper operations (subject to `DG_PAPER_ORDERS=1` and `DG_PAPER_AUTOMATION=1`).
 
@@ -104,7 +104,7 @@ The cross-sectional **Research** tab evaluates supplied outcomes, while the **Ba
 | `src/engine.rs`, `src/backtest.rs`, `src/calendar.rs`, `src/forecast.rs`, `src/tft.rs`, `src/pricing.rs` | Screens, historical backtesting & validation, NY calendar, TFT inference, and American option pricing |
 | `src/mcp.rs` | Read-only MCP stdio server and in-process agent tool registry |
 | `src/alpaca.rs` | Paper-only REST client, order intents and reconciliation |
-| `src/ingest.rs`, `src/archive.rs`, `src/archive_schema.rs` | Filing collection, original documents, manual reviews, mapping history and backups |
+| `src/universe.rs`, `src/ingest.rs`, `src/archive.rs`, `src/archive_schema.rs` | Filing collection, original documents, manual reviews, mapping history and backups |
 | `src/market.rs` | Quote sampling, session decisions, corporate actions and three-session outcomes |
 | `src/ops.rs`, `src/store.rs` | Public filing watchlist, Ollama, file inbox and isolated SQLite state |
 | `src/tests.rs` | Offline tests with a simulated transport |

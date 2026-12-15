@@ -48,7 +48,7 @@ pub fn document(c: &Connection, key: &str) -> R<Value> {
         .map_err(err)?
         .map(|s| serde_json::from_str::<Value>(&s.map_err(err)?).map_err(err))
         .collect::<R<Vec<_>>>()?;
-    let members = members(&get(c, "config", Settings::initial())?)?;
+    let members = book_at(c, now())?;
     Ok(
         json!({"hash":hash,"url":url,"text":String::from_utf8_lossy(&raw),"reviews":reviews,
         "symbols":members.iter().filter(|m|key.starts_with(&m.cik)).map(|m|&m.ticker).collect::<Vec<_>>() }),
@@ -69,8 +69,7 @@ pub struct Review {
 }
 pub fn review(db: &mut Store, v: &Value, t: i64) -> R<String> {
     let r: Review = serde_json::from_value(v.clone()).map_err(err)?;
-    let cfg = db.config()?;
-    let member = members(&cfg)?
+    let member = book_at(&db.conn, t)?
         .into_iter()
         .find(|m| r.key.starts_with(&m.cik) && m.ticker == r.ticker)
         .ok_or("Map this issuer and share class in Settings first")?;
@@ -215,18 +214,7 @@ pub fn review(db: &mut Store, v: &Value, t: i64) -> R<String> {
 }
 
 pub fn active(c: &Connection, t: i64) -> R<Vec<EventVersion>> {
-    let mut records = c
-        .prepare("SELECT body FROM issuer_books WHERE known<=?1 ORDER BY known DESC LIMIT 1")
-        .map_err(err)?;
-    let book: Vec<Member> = records
-        .query_map([t], |r| r.get::<_, String>(0))
-        .map_err(err)?
-        .next()
-        .transpose()
-        .map_err(err)?
-        .map(|s| serde_json::from_str(&s).map_err(err))
-        .transpose()?
-        .unwrap_or_default();
+    let book = book_at(c, t)?;
     let mut q = c
         .prepare(
             "SELECT e.body_json FROM event_archive e JOIN reviews USING(event_id,revision)

@@ -308,7 +308,7 @@ fn infer_sector_from_name(name: &str) -> &'static str {
     }
 }
 
-fn sector_for_symbol(sym: &str, asset_name: Option<&str>) -> String {
+pub(crate) fn sector_for_symbol(sym: &str, asset_name: Option<&str>) -> String {
     if let Some(&(_, sec)) = MAIN_UNIVERSE_ENTRIES.iter().find(|&&(s, _)| s == sym) {
         return sec.to_string();
     }
@@ -1979,35 +1979,22 @@ fn discover_alpaca_universe(
     (candidates, asset_names)
 }
 
-/// Builds a live SignalStudyInput from Alpaca Paper/Market Data (`bars`, `news`, `assets`,
-/// `options`), `FRED`, and recent SEC filings without relying on rate-limited Massive endpoints.
-#[allow(dead_code)]
-pub fn fetch_live_study_input(
-    watchlist: &[String],
-    as_of: i64,
-    indicative: bool,
-    recent_sec_filings: &[crate::backtest::EventVersion],
-) -> R<SignalStudyInput> {
-    fetch_live_study_input_with_progress(
-        watchlist,
-        as_of,
-        indicative,
-        recent_sec_filings,
-        true,
-        &mut |_, _, _, _| {},
-    )
+/// The full forecast screen, before data availability, model and portfolio filters.
+#[derive(Serialize, Deserialize)]
+pub struct Selection {
+    pub watchlist: Vec<String>,
+    pub at: i64,
+    pub syms: Vec<String>,
+    pub asset_names: BTreeMap<String, String>,
+    pub use_universe: bool,
 }
 
-pub fn fetch_live_study_input_with_progress(
+pub fn select_watchlist(
     watchlist: &[String],
-    as_of: i64,
-    indicative: bool,
-    recent_sec_filings: &[crate::backtest::EventVersion],
-    defer_large_options: bool,
     on_progress: &mut dyn FnMut(&str, usize, usize, &str),
-) -> R<SignalStudyInput> {
+) -> Selection {
     let use_universe = watchlist.is_empty() || watchlist.iter().any(|s| is_universe_token(s));
-    let (syms, asset_names): (Vec<String>, BTreeMap<String, String>) = if use_universe {
+    let (syms, mut asset_names): (Vec<String>, BTreeMap<String, String>) = if use_universe {
         discover_alpaca_universe(on_progress)
     } else {
         let mut s: Vec<String> = watchlist
@@ -2019,6 +2006,45 @@ pub fn fetch_live_study_input_with_progress(
         s.dedup();
         (s, BTreeMap::new())
     };
+    let selected: BTreeSet<_> = syms.iter().collect();
+    asset_names.retain(|symbol, _| selected.contains(symbol));
+    Selection {
+        watchlist: watchlist.to_vec(),
+        at: now(),
+        syms,
+        asset_names,
+        use_universe,
+    }
+}
+
+/// Builds a live SignalStudyInput from Alpaca Paper/Market Data (`bars`, `news`, `assets`,
+/// `options`), `FRED`, and recent SEC filings without relying on rate-limited Massive endpoints.
+#[allow(dead_code)]
+pub fn fetch_live_study_input(
+    watchlist: &[String],
+    as_of: i64,
+    indicative: bool,
+    recent_sec_filings: &[crate::backtest::EventVersion],
+) -> R<SignalStudyInput> {
+    fetch_live_study_input_with_progress(
+        select_watchlist(watchlist, &mut |_, _, _, _| {}),
+        as_of,
+        indicative,
+        recent_sec_filings,
+        true,
+        &mut |_, _, _, _| {},
+    )
+}
+
+pub fn fetch_live_study_input_with_progress(
+    selection: Selection,
+    as_of: i64,
+    indicative: bool,
+    recent_sec_filings: &[crate::backtest::EventVersion],
+    defer_large_options: bool,
+    on_progress: &mut dyn FnMut(&str, usize, usize, &str),
+) -> R<SignalStudyInput> {
+    let Selection { syms, asset_names, use_universe, .. } = selection;
     if syms.len() < 2 {
         return Err("Provide \"UNIVERSE\" or at least 2 valid watchlist symbols for cross-sectional alpha neutralization".into());
     }
@@ -2385,7 +2411,7 @@ pub fn run(args: &[String]) -> R<bool> {
             let watchlist: Vec<String> = syms_csv.split(',').map(|s| s.trim().to_string()).collect();
             let as_of_ts = now();
             let study = fetch_live_study_input_with_progress(
-                &watchlist,
+                select_watchlist(&watchlist, &mut |_, _, _, _| {}),
                 as_of_ts,
                 true,
                 &[],

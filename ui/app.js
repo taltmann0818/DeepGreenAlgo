@@ -1715,7 +1715,7 @@ function filings() {
           )
         : blank(
             "No SEC records yet",
-            "Enable the SEC monitor and add an issuer CIK to begin collecting records.",
+            "Enable SEC monitoring in Settings to collect filings for the signal watchlist.",
             go(8, "Configure"),
           ),
     ) +
@@ -2584,7 +2584,7 @@ function settings() {
               "watchlist",
               "Signal watchlist",
               (c.watchlist || []).join(", "),
-              'Use "UNIVERSE" (or "*") for full US equity universe discovery, or up to 1,500 comma-separated symbols.',
+              'Use "UNIVERSE" for the forecast screen of up to 150 US equities, or list up to 1,500 comma-separated symbols.',
             ) +
               field(
                 "signal_interval_mins",
@@ -2610,7 +2610,7 @@ function settings() {
     ) +
     stack(
       card(
-        "SEC watchlist",
+        "SEC collection",
         "Evidence archive · collection works with automation off",
         pad(
           field(
@@ -2621,19 +2621,17 @@ function settings() {
               ? "DG_SEC_USER_AGENT overrides this saved contact."
               : "Include your name and an email address for SEC requests.",
           ) +
-            field(
-              "ciks",
-              "Issuer CIKs",
-              c.ciks.join(", "),
-              "Up to 20 identifiers, separated by commas.",
-            ) +
+            check("follow_watchlist", "Resolve CIKs from the signal watchlist") +
+            '<small>Uses every selected forecast symbol, even when the model scheduler is off. See SEC filings for matches and unresolved symbols.</small>' +
             check("edgar", "Monitor SEC submissions") +
             check("archive", "Archive complete filings and make daily backups") +
             check("massive_filings", "Reconcile daily with the Massive EDGAR index") +
             field("history_days", "Filing history in days", String(c.history_days), "1–3650 days. SEC-only history depends on the recent submissions list.") +
+            '<details><summary>Optional extra CIKs and issuer overrides</summary>' +
+            field("ciks", "Additional CIKs", c.ciks.join(", "), "Optional filing-only additions, separated by commas.") +
             '<label class="field">Reviewed issuer mappings<textarea rows="5" name="issuer_book" placeholder="320193 | AAPL | Technology | Large | common">' +
             esc(c.issuer_book || "") +
-            '</textarea><small>One line per security. Enter CIK | ticker | sector | size group | class | aliases | subsidiaries. Only CIK and ticker are required. A class identifies one security across renames.</small></label>' +
+            '</textarea><small>One line per security. Enter CIK | ticker | sector | size group | class | aliases | subsidiaries. Only CIK and ticker are required. These rows take priority over automatic matches. Use a stable class across renames.</small></label></details>' +
             check("capture_quotes", "Record IEX prices and option chains for mapped issuers") +
             '<small>Confirm market data retention rights first. Uses your selected option feed and paper credentials. Leave orders and full automation off for collection.</small>',
         ),
@@ -3326,6 +3324,7 @@ async function action(a, k, originEl = null) {
       "autopilot",
       "archive",
       "capture_quotes",
+      "follow_watchlist",
       "massive_filings",
     ])
       config[key] = f.has(key);
@@ -3509,6 +3508,31 @@ setInterval(() => {
   if (activeRun || autoPollTick === 0) refresh(false);
 }, 1500);
 
+function issuerCoverage(a) {
+  const u = a.universe;
+  const header = state.config.follow_watchlist
+    ? u
+      ? "<p>" + u.resolved + " of " + u.selected + " forecast symbols matched · " +
+        esc(u.source) + " directory " + esc(dt(u.directory_at)) +
+        " · Screen " + esc(dt(u.selected_at)) + "</p>" +
+        (Object.keys(u.filing_only || {}).length
+          ? "<p>Filing history only · " + esc(Object.entries(u.filing_only)
+              .map(([ticker, cik]) => ticker + " (" + cik + ")").join(", ")) + "</p>" : "") +
+        (u.missing.length ? "<p>Missing CIK · " + esc(u.missing.join(", ")) + "</p>" : "") +
+        (u.ambiguous.length ? "<p>Multiple CIKs · " + esc(u.ambiguous.join(", ")) + "</p>" : "") +
+        (u.overrides.length ? "<p>Manual overrides · " + esc(u.overrides.join(", ")) + "</p>" : "")
+      : "<p>Automatic CIK matching runs on the next SEC check.</p>"
+    : "";
+  return header + (a.issuers.length
+    ? "<details><summary>" + a.issuers.length + " unique CIKs · " + a.mapped.length +
+      " mapped securities</summary>" +
+      (a.mapped.length ? table(["Ticker", "CIK"], a.mapped.map(([ticker, cik]) =>
+        [esc(ticker), esc(cik)])) : "") +
+      (state.config.ciks.length ? "<p>Additional CIKs · " + esc(state.config.ciks.join(", ")) + "</p>" : "") +
+      "</details>"
+    : "");
+}
+
 function archiveCard() {
   const a = state.archive;
   const last = a.last_capture;
@@ -3519,7 +3543,7 @@ function archiveCard() {
   return card("Evidence archive", state.config.archive
     ? "Ten-minute SEC checks · daily backups · review required"
     : "Enable document collection in Settings",
-    pad('<div class="actions">' +
+    pad(issuerCoverage(a) + '<div class="actions">' +
       tag(a.filings + " filings") + tag(a.documents + " documents") +
       tag(a.pending + " queued") + tag(a.retrying + " retrying", a.retrying ? "warn" : "") +
       tag(a.reviews + " reviews") + "</div>" +
@@ -3532,7 +3556,9 @@ function archiveCard() {
       '<div class="actions">' + btn("Review queue", "queue", "0", "primary") +
       btn("All documents", "queue_all", "0", "secondary") +
       btn("Back up now", "backup", "", "secondary") + "</div>") +
-    (sources.length ? table(["Source", "Checked", "Last success", "Status"], sources) : ""));
+    (sources.length ? "<details><summary>Source checks · " +
+      a.sources.filter(s => s.error).length + " errors</summary>" +
+      table(["Source", "Checked", "Last success", "Status"], sources) + "</details>" : ""));
 }
 
 async function showQueue(all, offset) {

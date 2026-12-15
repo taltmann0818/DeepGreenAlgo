@@ -4,25 +4,34 @@
 
 1. Stop any earlier instance. Back up the existing data directory before upgrading. From the checkout, run `./Build-macOS.sh` or use the Apple Silicon package. Run only one instance against an account.
 2. Keep a private `.env` beside `Start-Collection.command`. Use `.env.example` as a template. Set `DG_SEC_USER_AGENT` to your name and contact email or enter it in Settings. Massive reconciliation uses `DG_MASSIVE_API_KEY`. Market capture uses Alpaca Paper credentials for contract metadata and the market data pair if present. Check your provider's retention terms before recording.
-3. Run the commands below. The launcher forces both paper write switches off. The environment check prints configuration status only. The optional network check uses the supplied public CIK and ticker to test Massive, IEX, indicative option snapshots and corporate actions. It does not place orders or save a study.
+3. Run the commands below. The launcher forces both paper write switches off. The environment check prints configuration status only. The optional `--check-universe` command previews coverage for the forecast screen or a comma-separated list. It uses the SEC contact in the environment or the Massive key. The Massive fallback can take several minutes. The optional AAPL check tests Massive, IEX, indicative option snapshots and corporate actions. Both checks are read-only.
 
 ```bash
 ./Start-Collection.command --check-env
+./Start-Collection.command --check-universe UNIVERSE
 ./Start-Collection.command --check-collection 320193 AAPL
 ./Start-Collection.command
 ```
 
-On Windows, run `.\target\release\DeepGreen.exe --env-file .env` with both paper switches set to 0 or use the Monitor launcher. For a single index page use `DeepGreen --env-file .env --fetch massive-filings 320193 index.json`.
+On Windows, run `.\target\release\DeepGreen.exe --env-file .env` with both paper switches set to 0 or use the Monitor launcher. For a single index page use `DeepGreen --env-file .env --fetch massive-filings AAPL index.json` or supply a CIK in place of the symbol.
 
 ## Configure the cohort
 
-Under **Settings**, enter up to 20 CIKs and the corresponding issuer mappings. Enable **Monitor SEC submissions**, **Archive complete filings** and the feeds you want. Mappings are operator-reviewed. Enter one line per security in this order.
+Under **Settings**, leave **Signal watchlist** at `UNIVERSE` and **Resolve CIKs from the signal watchlist** checked. Enter your SEC contact if needed. Enable **Monitor SEC submissions**, **Archive complete filings** and the desired feeds. Save. No manual CIKs, forecast run or paper orders are required.
+
+The first SEC check uses the forecast screen of up to 150 equities. Every selected symbol is included before price-history, model and portfolio filters. `*` and `ALL` use the same screen. A custom signal list can contain up to 1,500 symbols. Live forecast runs save their selection for the next SEC check. After an hour without a fresh selection, the collector runs the screen independently. Without Alpaca access it uses the forecast's core list.
+
+DeepGreen checks the [SEC ticker directory](https://www.sec.gov/files/company_tickers.json) once per Eastern calendar day. With Massive reconciliation enabled, the [Massive ticker directory](https://massive.com/docs/rest/stocks/tickers/all-tickers) is a fallback. **SEC filings** shows matched symbols, unique issuers, missing and ambiguous matches. Expand the CIK count to inspect the mapping. Separate classes keep their own market observations and share one issuer request. If the directory download fails, the previous mappings for the same watchlist remain in place.
+
+For missing tickers, Massive reconciliation also checks the past year of filings for up to four symbols per pass. A unique CIK from a complete result qualifies for filing collection only. This keeps historical tickers out of the current market panel. Ambiguous matches require review. Rate limits can spread daily reconciliation across multiple passes.
+
+**Optional extra CIKs and issuer overrides** accepts filing-only additions and corrections. An override takes precedence for its ticker. The format is one security per line.
 
 ```text
 CIK | ticker | sector | size group | share class | aliases | subsidiaries
 ```
 
-For example, `320193 | AAPL | Technology | Large | common`. Keep the same class across a ticker rename. Supply sector and size groups before collecting outcomes. A change creates a new dated mapping. The model watchlist is independent of the collection list.
+For example, `320193 | AAPL | Technology | Large | common`. Automatic matches use the forecast sector and an empty size group, so outcomes use SPY unless comparable groups are supplied. Automatic classes use `auto-<ticker>`. Keep a stable class in overrides across a known rename. Changes take effect prospectively. Disable automatic matching to use only manual entries.
 
 Select **Use indicative quotes** for the indicative feed or leave it off for entitled OPRA access. Enable **Sync paper account** only for the dedicated paper account. Reconcile cash, permissions, open orders, positions and fills in Monitor mode. Save. Check **SEC filings** for coverage, failed downloads, the review queue and backups. Full automation, model weights and Ollama are optional for collection. Keep the machine awake and the process running.
 
@@ -30,7 +39,7 @@ Select **Use indicative quotes** for the indicative feed or leave it off for ent
 
 | Job | Timing and limitations |
 |---|---|
-| Discovery | Check the SEC recent array every 10 minutes with archiving enabled. The optional [Massive EDGAR index](https://massive.com/docs/rest/stocks/filings/index) reconciles daily with a two-day overlap. Its checkpoint advances after the final page. The default document history window is 365 days. Both sources use the supported forms in Section 2 of the implementation notes. |
+| Discovery | Check the SEC recent array every 10 minutes with archiving enabled. The optional [Massive EDGAR index](https://massive.com/docs/rest/stocks/filings/index) reconciles daily with a two-day overlap. Its checkpoint advances after the final page. The default document history window is 365 days. Large screens can take multiple passes to backfill. Check pending downloads, provider limits and local disk space. Both sources use the supported forms in Section 2 of the implementation notes. |
 | Evidence | Fetch up to 40 complete public SEC submissions per pass, newest first. Files include embedded exhibits and ownership XML. Store raw bytes, SHA-256, URL, source sightings and UTC clocks. Failed downloads retry with backoff. The single-file limit is 128 MB. Very large or unavailable submissions need follow-up. |
 | Stocks | Sample IEX approximately every five minutes during regular sessions, increasing to about every 30 seconds from 10:13 to 10:30 ET. Freeze the daily panel on the first pass from 10:15 up to 10:20 ET. Report missed sessions. |
 | Contracts | During the same 10:13–10:30 window, request [contract metadata](https://docs.alpaca.markets/us/reference/get-options-contracts) and [chain snapshots](https://docs.alpaca.markets/us/reference/optionchain) about once a minute, one pass at a time. Capture 14–60 days to include exits. Entry selection requires 30–60 days. Keep both sides, sizes, feed, receipt and source times, Greeks, open interest, contract terms, missing snapshots and expensive contracts. Sequential requests and stale data can leave no eligible contract. |
