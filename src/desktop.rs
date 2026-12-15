@@ -326,6 +326,7 @@ pub struct SettingsFormState {
     pub capture_quotes: bool,
     pub edgar: bool,
     pub inbox: bool,
+    pub azure_telemetry: bool,
 }
 
 impl Default for SettingsFormState {
@@ -351,6 +352,7 @@ impl Default for SettingsFormState {
             capture_quotes: false,
             edgar: false,
             inbox: false,
+            azure_telemetry: true,
         }
     }
 }
@@ -405,6 +407,7 @@ impl SettingsFormState {
         self.capture_quotes = s["capture_quotes"].as_bool().unwrap_or(false);
         self.edgar = s["edgar"].as_bool().unwrap_or(false);
         self.inbox = s["inbox"].as_bool().unwrap_or(false);
+        self.azure_telemetry = s["azure_telemetry"].as_bool().unwrap_or(true);
     }
 
     fn to_config_json(&self) -> R<Value> {
@@ -467,6 +470,7 @@ impl SettingsFormState {
             "signal_interval_mins": signal_interval_mins,
             "risk_aversion": risk_aversion,
             "max_positions": max_positions,
+            "azure_telemetry": self.azure_telemetry,
         }))
     }
 }
@@ -539,6 +543,7 @@ pub enum Message {
     TickSample,
     GenerateSignals,
     SyncAlpaca,
+    SyncAzure,
     AutopilotStop,
     ConfirmAutopilotStart,
     ToggleAutoDetails,
@@ -1458,6 +1463,17 @@ impl DesktopApp {
                     }
                 })
             }
+            Message::SyncAzure => {
+                let for_demo = self.demo;
+                let app = self.current_app();
+                spawn_dispatch(app, json!({ "action": "azure_sync" }), move |result| {
+                    Message::ActionDone {
+                        for_demo,
+                        result,
+                        refresh: true,
+                    }
+                })
+            }
             Message::AutopilotStop => {
                 let for_demo = self.demo;
                 let app = self.current_app();
@@ -2028,6 +2044,7 @@ impl DesktopApp {
                     SettingsField::CaptureQuotes(b) => self.settings_form.capture_quotes = b,
                     SettingsField::Edgar(b) => self.settings_form.edgar = b,
                     SettingsField::Inbox(b) => self.settings_form.inbox = b,
+                    SettingsField::AzureTelemetry(b) => self.settings_form.azure_telemetry = b,
                 }
                 Task::none()
             }

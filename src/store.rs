@@ -69,6 +69,8 @@ pub struct Settings {
     pub risk_aversion: f64,
     #[serde(default = "default_max_positions")]
     pub max_positions: usize,
+    #[serde(default = "follow_watchlist")]
+    pub azure_telemetry: bool,
 }
 impl Default for Settings {
     fn default() -> Self {
@@ -94,6 +96,7 @@ impl Default for Settings {
             signal_interval_mins: default_signal_interval(),
             risk_aversion: default_risk_aversion(),
             max_positions: default_max_positions(),
+            azure_telemetry: true,
         }
     }
 }
@@ -577,6 +580,9 @@ impl Store {
             "last_sec":get(&self.conn,"last_sec",0i64)?,
             "last_scan":get(&self.conn,"last_scan",0i64)?,
             "last_signals":get(&self.conn,"last_signals",0i64)?,
+            "last_azure_sync":get(&self.conn,"last_azure_sync",0i64)?,
+            "azure_sync_error":get(&self.conn,"azure_sync_error",String::new())?,
+            "azure_sync_info":get(&self.conn,"azure_sync_info",Value::Null)?,
             "latest_alpha":get(&self.conn,"latest_alpha",Value::Null)?,
             "backtest_runs":self.list_backtest_runs(15)?,
             "variants_tried":self.variants_tried()?

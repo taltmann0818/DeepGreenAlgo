@@ -113,9 +113,25 @@ The cross-sectional **Research** tab evaluates supplied outcomes, while the **Ba
 | `src/universe.rs`, `src/ingest.rs`, `src/archive.rs`, `src/archive_schema.rs` | Filing collection, original documents, manual reviews, mapping history and backups |
 | `src/market.rs` | Quote sampling, session decisions, corporate actions and three-session outcomes |
 | `src/ops.rs`, `src/store.rs` | Public filing watchlist, Ollama, file inbox and isolated SQLite state |
+| `src/azure.rs`, `sql/azure_ops_schema.sql` | Optional Azure SQL Database operational telemetry publisher (`ops.*` tables & views; excludes raw collected data) |
 | `src/tests.rs` | Offline tests with a simulated transport |
 | `Package-macOS.sh`, `Build-macOS.sh`, `Package-Windows.ps1`, `Build.ps1` | Native macOS Apple Silicon & Windows x64 build, verification, and `.zip` release packagers |
 | `Components/`, `Models/` and Azure function directories | Original graph and inference config, plus legacy code retained for comparison |
 
 The [previous README](https://github.com/taltmann0818/DeepGreenAlgo/blob/76ae2f9a43effdbfd56d2df10d8636167d83f06b/README.md) documents the old Azure deployment. Building the Rust project does not start those jobs, connect to Robinhood or turn off an already deployed service. Keep old broker processes separate. Review the existing Azure workflow before merging this branch into a deployment branch.
+
+## Azure SQL operational telemetry
+
+For remote operations monitoring, DeepGreen can push ongoing operational state to an Azure SQL Database (`ops.*` schema and `ops.vw_*` views in [sql/azure_ops_schema.sql](sql/azure_ops_schema.sql)):
+
+- **Included operational telemetry**: instance heartbeats and configuration/busy flags, live pipeline phase progress, activity logs, Alpaca Paper account/positions/orders/fills/intents/equity curve, model + MVO signal targets (`latest_alpha`), collector coverage status, missed sessions, local Ollama briefs, backtest KPI summaries, and aggregate research metrics.
+- **Strictly excluded raw collected data**: complete SEC document bytes (`documents`), raw quote/option snapshots (`samples`, `quote_archive`), raw filing discovery payloads (`discoveries`, `filings`, `downloads`), raw `SignalStudyInput` bars/chains (`signal_history.inputs`), raw review passages (`reviews`, `event_archive`), and raw `obs`/`labels` rows are never pushed.
+
+Configure `DG_AZURE_SQL_SERVER`, `DG_AZURE_SQL_DATABASE`, `DG_AZURE_SQL_USER`, `DG_AZURE_SQL_PASSWORD`, and `DG_AZURE_SQL_ENABLED=1` in `.env`, then verify with:
+
+```bash
+./Start-Collection.command --check-env
+./DeepGreen --env-file .env --azure-check
+./DeepGreen --env-file .env --azure-sync
+```
 

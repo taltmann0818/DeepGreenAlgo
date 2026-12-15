@@ -687,6 +687,7 @@ pub fn start(app: &Arc<App>, action: &str, key: &str) -> R<String> {
             let _ = put(&db.conn, "paper_error", &issue);
         }
         app.paper_busy.store(false, Ordering::Release);
+        crate::azure::trigger_if_active(&app);
     });
     Ok("Requested Alpaca Paper update".into())
 }
