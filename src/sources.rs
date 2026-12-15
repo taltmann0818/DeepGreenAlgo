@@ -15,6 +15,7 @@ DeepGreen --fetch submissions|facts CIK OUTPUT.json
 DeepGreen --fetch fred SERIES OUTPUT.json
 DeepGreen --fetch courtlistener|dockets QUERY OUTPUT.json
 DeepGreen --fetch massive SYMBOL OUTPUT.json
+DeepGreen --fetch massive-filings CIK OUTPUT.json
 DeepGreen --fetch tradier SYMBOL YYYY-MM-DD OUTPUT.json";
 
 pub(crate) fn encode(s: &str) -> String {
@@ -88,6 +89,17 @@ fn request(args: &[String], lookup: impl Fn(&str) -> Option<&'static str>) -> R<
                 "https://www.courtlistener.com/api/rest/v4/search/?type={kind}&q={}",
                 encode(q)
             )
+        }
+        [src, cik]
+            if src == "massive-filings"
+                && (1..=10).contains(&cik.len())
+                && cik.bytes().all(|b| b.is_ascii_digit()) =>
+        {
+            config.push_str(&format!(
+                "header = \"Authorization: Bearer {}\"\n",
+                token(env::MASSIVE)?
+            ));
+            format!("https://api.massive.com/stocks/filings/vX/index?cik={cik:0>10}&limit=1000&sort=filing_date.desc")
         }
         [src, ticker] if src == "massive" && valid_symbol(ticker) => {
             config.push_str(&format!(

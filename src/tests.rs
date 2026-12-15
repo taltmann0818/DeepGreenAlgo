@@ -425,6 +425,12 @@ fn backtest_chronology_handles_announced_future_effective_corporate_actions() {
 
 #[test]
 fn generate_signals_dispatch_updates_alpha_and_keeps_alpaca_isolated() {
+    if !std::path::Path::new("Models/chronos-bolt-small.safetensors").is_file()
+        && !std::path::Path::new("Models/Kronos-small.safetensors").is_file()
+    {
+        // Model-free checkouts exercise the review path in the independent archive tests.
+        return;
+    }
     let a = Arc::new(desk(now()));
     let t = now();
     let study = signals::SignalStudyInput::sample(t);
@@ -452,16 +458,44 @@ fn generate_signals_dispatch_updates_alpha_and_keeps_alpaca_isolated() {
         .unwrap();
     let first_key = target_row["key"].as_str().unwrap().to_string();
 
-    // Operator verification updates review flag without mutating immutable obs table
-    dispatch(&a, &json!({"action": "verify_row", "key": first_key})).unwrap();
-    let state2 = dispatch(&a, &json!({"action": "state"})).unwrap();
-    let row0 = state2["rankings"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|r| r["key"] == first_key)
+    // Approval is a new decision. Move the original unverified row into the past.
+    let first_key = {
+        let mut db = a.db().unwrap();
+        let mut row = db
+            .data()
+            .unwrap()
+            .rows
+            .into_iter()
+            .find(|r| r.key() == first_key)
+            .unwrap();
+        row.at = t - 30;
+        row.event_at = row.event_at.min(row.at);
+        row.option = None;
+        let k = row.key();
+        db.save_batch(
+            Batch {
+                rows: vec![row],
+                outcomes: vec![],
+            },
+            t,
+        )
         .unwrap();
-    assert!(row0["row"]["verified"].as_bool().unwrap());
+        k
+    };
+    dispatch(&a, &json!({"action": "verify_row", "key": first_key})).unwrap();
+    let data = a.db().unwrap().data().unwrap();
+    assert!(
+        !data
+            .rows
+            .iter()
+            .find(|r| r.key() == first_key)
+            .unwrap()
+            .verified
+    );
+    assert!(data
+        .rows
+        .iter()
+        .any(|r| r.verified && r.at >= t && first_key.starts_with(&r.ticker)));
 
     // Autopilot / MVO settings roundtrip safely and keep Alpaca tables clean
     let mut cfg = a.db().unwrap().config().unwrap();
@@ -489,4 +523,61 @@ fn generate_signals_dispatch_updates_alpha_and_keeps_alpaca_isolated() {
     assert_eq!(count("fills"), 0);
     assert_eq!(count("intents"), 0);
     assert_eq!(count("equity_history"), 0);
+}
+
+#[test]
+fn manual_review_does_not_rewrite_a_frozen_observation() {
+    let t = DEMO_START;
+    let mut db = Store::open(std::path::Path::new(":memory:"), false).unwrap();
+    let mut row = candidate(t);
+    row.verified = false;
+    let key = row.key();
+    db.save_batch(
+        Batch {
+            rows: vec![row],
+            outcomes: vec![],
+        },
+        t,
+    )
+    .unwrap();
+    let before = db.workspace_backtest_dataset(t).unwrap();
+    db.verify_row(&key, t + 60).unwrap();
+    let after = db.workspace_backtest_dataset(t).unwrap();
+    assert_eq!(json!(before), json!(after));
+    let later = db.workspace_backtest_dataset(t + 60).unwrap();
+    assert_eq!(later.decisions.len(), 2);
+    let check = backtest::verify_chronology(&later, &Default::default(), Some(t)).unwrap();
+    assert!(check.passed);
+    assert_eq!(check.checked_decisions, 1);
+}
+
+#[test]
+fn missed_session_does_not_create_a_backdated_decision() {
+    let c = Store::open(std::path::Path::new(":memory:"), false)
+        .unwrap()
+        .conn;
+    put(&c, "coverage_since", &DEMO_START).unwrap();
+    for _ in 0..2 {
+        market::detect_gaps(&c, DEMO_START + 86400).unwrap();
+    }
+    archive_schema::mark(&c, "Test feed", DEMO_START, None).unwrap();
+    archive_schema::mark(&c, "Test feed", DEMO_START + 1, Some("Unavailable")).unwrap();
+    let status = archive_schema::status(&c).unwrap();
+    assert_eq!(status["sources"][0]["success"], DEMO_START);
+    assert_eq!(status["sources"][0]["error"], "Unavailable");
+    assert_eq!(status["missed"].as_array().unwrap().len(), 1);
+    assert_eq!(status["panels"], 0);
+}
+
+#[test]
+fn legacy_auto_approval_preferences_are_disarmed() {
+    let db = Store::open(std::path::Path::new(":memory:"), false).unwrap();
+    let mut cfg = json!(Settings::initial());
+    cfg["auto_verify_events"] = json!(true);
+    put(&db.conn, "config", &cfg).unwrap();
+    assert!(!db.config().unwrap().auto_verify_events);
+    assert!(serde_json::from_value::<Settings>(cfg)
+        .unwrap()
+        .validate()
+        .is_err());
 }

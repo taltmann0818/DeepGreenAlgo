@@ -241,9 +241,17 @@ pub struct HistoricalObservation {
     pub matter_ids: Vec<String>,
 }
 
+impl HistoricalStockQuote {
+    fn available(&self) -> i64 {
+        self.received_at.unwrap_or(self.at).max(self.at)
+    }
+}
+
 #[derive(Clone, Serialize, Deserialize, Debug)]
 #[serde(deny_unknown_fields)]
 pub struct HistoricalStockQuote {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub received_at: Option<i64>,
     pub ticker: String,
     #[serde(default)]
     pub issuer_id: Option<String>,
@@ -256,9 +264,17 @@ pub struct HistoricalStockQuote {
     pub total_return_factor: Option<f64>,
 }
 
+impl HistoricalOptionQuote {
+    fn available(&self) -> i64 {
+        self.received_at.unwrap_or(self.at).max(self.at)
+    }
+}
+
 #[derive(Clone, Serialize, Deserialize, Debug)]
 #[serde(deny_unknown_fields)]
 pub struct HistoricalOptionQuote {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub received_at: Option<i64>,
     pub symbol: String,
     pub underlying: String,
     #[serde(default)]
@@ -539,6 +555,7 @@ impl BacktestDataset {
                 let wave = ((d_idx as f64 * 1.7 + i as f64 * 2.3).sin()) * 0.012;
                 let px = (base_px * (1.0 + drift * (d_idx as f64 / 3.0) + wave)).max(2.0);
                 stock_quotes.push(HistoricalStockQuote {
+                    received_at: None,
                     ticker: active_tkr.into(),
                     issuer_id: Some(iss.into()),
                     at: t,
@@ -549,6 +566,7 @@ impl BacktestDataset {
                 });
                 // Also add quote right after decision and at +60s for execution checks
                 stock_quotes.push(HistoricalStockQuote {
+                    received_at: None,
                     ticker: active_tkr.into(),
                     issuer_id: Some(iss.into()),
                     at: t + 60,
@@ -699,6 +717,7 @@ impl BacktestDataset {
 
                 // Entry quote
                 option_quotes.push(HistoricalOptionQuote {
+                    received_at: None,
                     symbol: occ_sym.clone(),
                     underlying: active_tkr.into(),
                     issuer_id: Some(iss.into()),
@@ -723,6 +742,7 @@ impl BacktestDataset {
 
                 // Quote 60s later for approval-delay sensitivity (make d_idx==3 ask jump for limit-miss test)
                 option_quotes.push(HistoricalOptionQuote {
+                    received_at: None,
                     symbol: occ_sym.clone(),
                     underlying: active_tkr.into(),
                     issuer_id: Some(iss.into()),
@@ -758,6 +778,7 @@ impl BacktestDataset {
                 let miss_first_exit = d_idx == 4 && i == 0;
                 if !miss_first_exit {
                     option_quotes.push(HistoricalOptionQuote {
+                        received_at: None,
                         symbol: occ_sym.clone(),
                         underlying: active_tkr.into(),
                         issuer_id: Some(iss.into()),
@@ -783,6 +804,7 @@ impl BacktestDataset {
                 // Delayed retry exit quote (+1 trading day)
                 if d_idx + 4 < sessions.len() {
                     option_quotes.push(HistoricalOptionQuote {
+                        received_at: None,
                         symbol: occ_sym,
                         underlying: active_tkr.into(),
                         issuer_id: Some(iss.into()),
@@ -1325,7 +1347,7 @@ fn build_resolved_timeline(
         // Exclude prior-decision events older than the 48-hour event freshness window.
         let mut latest: BTreeMap<(String, String), (i64, i64, &EventVersion)> = BTreeMap::new();
         for &(u, ev) in &valid_events {
-            if u > t || t - ev.event_at > 172_800 {
+            if u > t {
                 continue;
             }
             let key = (ev.issuer_id.clone(), ev.event_id.clone());
@@ -1339,8 +1361,12 @@ fn build_resolved_timeline(
 
         // Group verified active events by issuer_id
         let mut issuer_events: BTreeMap<String, Vec<&EventVersion>> = BTreeMap::new();
-        for (_, _, ev) in latest.values() {
-            if ev.status == "verified" {
+        for (u, _, ev) in latest.values() {
+            if ev.status == "verified"
+                && t - u <= 172_800
+                && ev.event_at <= t
+                && t.saturating_sub(ev.event_at) <= 172800
+            {
                 issuer_events
                     .entry(ev.issuer_id.clone())
                     .or_default()
@@ -1510,10 +1536,15 @@ fn compute_outcomes_map(
         return out;
     }
 
+    // Prospective labels require the original peer basket and action checks.
+    // Never substitute a later quote for a missed collector measurement.
+    if dataset.stock_quotes.iter().all(|q| q.received_at.is_some()) {
+        return out;
+    }
     // 2. Fallback to stock_quotes when outcomes are not pre-supplied
     let mut quotes_by_issuer: BTreeMap<String, Vec<&HistoricalStockQuote>> = BTreeMap::new();
     for q in &dataset.stock_quotes {
-        if q.at <= eval_cutoff {
+        if q.received_at.is_none() && q.available() <= eval_cutoff {
             let raw = q.issuer_id.as_deref().unwrap_or(&q.ticker);
             let (iss, _, _) = resolve_issuer_at(raw, &dataset.issuer_map, q.at);
             quotes_by_issuer.entry(iss).or_default().push(q);
@@ -1755,7 +1786,7 @@ struct SelectedOption {
     spot_at: i64,
 }
 
-fn build_occ_symbol(ticker: &str, expiry: &str, right: &str, strike: i64) -> R<String> {
+pub(crate) fn build_occ_symbol(ticker: &str, expiry: &str, right: &str, strike: i64) -> R<String> {
     if !ticker.bytes().all(|b| b.is_ascii_uppercase()) || ticker.len() > 6 || strike > 9_999_999 {
         return Err("Only simple standard US option roots supported".into());
     }
@@ -1854,7 +1885,7 @@ fn select_contract_for_decision(
         // Keep latest quote per symbol at or before d.at within freshness window
         let mut latest_by_sym: BTreeMap<&str, &HistoricalOptionQuote> = BTreeMap::new();
         for q in option_quotes {
-            if q.at <= d.at && d.at - q.at <= cfg.quote_freshness_secs {
+            if q.available() <= d.at && d.at - q.at <= cfg.quote_freshness_secs {
                 match latest_by_sym.get(q.symbol.as_str()) {
                     Some(prev) if prev.at >= q.at => {}
                     _ => {
@@ -1864,6 +1895,13 @@ fn select_contract_for_decision(
             }
         }
         for q in latest_by_sym.values() {
+            if q.received_at.is_some()
+                && (spot_info.is_none_or(|(_, at)| at.abs_diff(q.at) > 2)
+                    || !crate::market::oi_current(q, d.at)
+                    || q.bid_size <= 0)
+            {
+                continue;
+            }
             let spot_at = spot_info.map_or(q.at, |v| v.1);
             candidates.push(SelectedOption {
                 symbol: q.symbol.clone(),
@@ -2091,7 +2129,7 @@ fn simulate_ledger(
 
     let mut stock_by_issuer: BTreeMap<String, Vec<&HistoricalStockQuote>> = BTreeMap::new();
     for q in &dataset.stock_quotes {
-        if q.at <= eval_cutoff {
+        if q.available() <= eval_cutoff {
             let raw = q.issuer_id.as_deref().unwrap_or(&q.ticker);
             let (iss, _, _) = resolve_issuer_at(raw, &dataset.issuer_map, q.at);
             stock_by_issuer.entry(iss).or_default().push(q);
@@ -2104,7 +2142,7 @@ fn simulate_ledger(
     let mut opt_by_issuer: BTreeMap<String, Vec<&HistoricalOptionQuote>> = BTreeMap::new();
     let mut opt_by_sym: BTreeMap<String, Vec<&HistoricalOptionQuote>> = BTreeMap::new();
     for q in &dataset.option_quotes {
-        if q.at <= eval_cutoff {
+        if q.available() <= eval_cutoff {
             let raw = q.issuer_id.as_deref().unwrap_or(&q.underlying);
             let (iss, _, _) = resolve_issuer_at(raw, &dataset.issuer_map, q.at);
             opt_by_issuer.entry(iss).or_default().push(q);
@@ -2126,8 +2164,8 @@ fn simulate_ledger(
     }
     let mut all_events_ts: BTreeSet<i64> = by_ts.keys().copied().collect();
     for q in &dataset.option_quotes {
-        if q.at <= eval_cutoff {
-            all_events_ts.insert(q.at);
+        if q.available() <= eval_cutoff {
+            all_events_ts.insert(q.available());
         }
     }
 
@@ -2183,7 +2221,7 @@ fn simulate_ledger(
         for mut pos in open_positions.drain(..) {
             // Update mark-to-market bid
             if let Some(qs) = opt_by_sym.get(&pos.symbol) {
-                if let Some(q) = qs.iter().rev().find(|q| q.at <= t) {
+                if let Some(q) = qs.iter().rev().find(|q| q.available() <= t) {
                     let (adj_b, _) = adjusted_bid_ask(q.bid, q.ask, cfg.spread_multiplier);
                     pos.last_bid_cents = adj_b;
                 }
@@ -2245,7 +2283,7 @@ fn simulate_ledger(
             if et_date(t) >= pos.expiry_date {
                 let spot_cents = stock_by_issuer
                     .get(&pos.issuer_id)
-                    .and_then(|qs| qs.iter().rev().find(|q| q.at <= t))
+                    .and_then(|qs| qs.iter().rev().find(|q| q.available() <= t))
                     .and_then(|q| q.close.or(Some(0.5 * (q.bid + q.ask))))
                     .map_or(pos.strike_cents, |p| (p * 100.0).round() as i64);
                 let intrinsic = if pos.right == "call" {
@@ -2317,7 +2355,7 @@ fn simulate_ledger(
                 let quote = opt_by_sym.get(&pos.symbol).and_then(|qs| {
                     qs.iter()
                         .rev()
-                        .find(|q| q.at <= t && t - q.at <= cfg.quote_freshness_secs)
+                        .find(|q| q.available() <= t && t - q.at <= cfg.quote_freshness_secs)
                 });
                 if let Some(q) = quote {
                     let (adj_bid, _) = adjusted_bid_ask(q.bid, q.ask, cfg.spread_multiplier);
@@ -2430,7 +2468,7 @@ fn simulate_ledger(
 
                 let latest_spot = stock_by_issuer
                     .get(&d.issuer_id)
-                    .and_then(|qs| qs.iter().rev().find(|q| q.at <= t))
+                    .and_then(|qs| qs.iter().rev().find(|q| q.available() <= t))
                     .and_then(|q| q.close.or(Some(0.5 * (q.bid + q.ask))).map(|p| (p, q.at)));
                 let quotes_for_iss = opt_by_issuer
                     .get(&d.issuer_id)
@@ -2517,9 +2555,9 @@ fn simulate_ledger(
 
                 // Check refreshed quote at execution time (handles approval delay & spread stress)
                 let exec_quote = opt_by_sym.get(&sel.symbol).and_then(|qs| {
-                    qs.iter()
-                        .rev()
-                        .find(|q| q.at <= exec_at && exec_at - q.at <= cfg.quote_freshness_secs)
+                    qs.iter().rev().find(|q| {
+                        q.available() <= exec_at && exec_at - q.at <= cfg.quote_freshness_secs
+                    })
                 });
                 let (exec_bid, exec_ask, exec_size) = if let Some(q) = exec_quote {
                     let (ab, aa) = adjusted_bid_ask(q.bid, q.ask, cfg.spread_multiplier);
@@ -2924,21 +2962,19 @@ fn evaluate_random_slot_pnl(
         return 0;
     }
     let chosen = pool[rng.usize_below(pool.len())];
-    let quote = opt_by_issuer
-        .get(&chosen.issuer_id)
-        .and_then(|qs| {
-            let valid: Vec<&&HistoricalOptionQuote> = qs
-                .iter()
-                .filter(|q| {
-                    q.at <= slot_at
-                        && slot_at - q.at <= cfg.quote_freshness_secs
-                        && q.ask > 0
-                        && q.ask_size > 0
-                        && q.ask * q.multiplier.unwrap_or(100) + cfg.reserve_cents <= cap_budget
-                })
-                .collect();
-            valid.first().copied().copied()
-        });
+    let quote = opt_by_issuer.get(&chosen.issuer_id).and_then(|qs| {
+        let valid: Vec<&&HistoricalOptionQuote> = qs
+            .iter()
+            .filter(|q| {
+                q.available() <= slot_at
+                    && slot_at - q.at <= cfg.quote_freshness_secs
+                    && q.ask > 0
+                    && q.ask_size > 0
+                    && q.ask * q.multiplier.unwrap_or(100) + cfg.reserve_cents <= cap_budget
+            })
+            .collect();
+        valid.first().copied().copied()
+    });
     let Some(entry_q) = quote else {
         return 0;
     };
@@ -2972,7 +3008,7 @@ fn run_random_controls(
     let mut opt_by_issuer: BTreeMap<String, Vec<&HistoricalOptionQuote>> = BTreeMap::new();
     let mut opt_by_sym: BTreeMap<String, Vec<&HistoricalOptionQuote>> = BTreeMap::new();
     for q in &dataset.option_quotes {
-        if q.at <= eval_cutoff {
+        if q.available() <= eval_cutoff {
             let raw = q.issuer_id.as_deref().unwrap_or(&q.underlying);
             let (iss, _, _) = resolve_issuer_at(raw, &dataset.issuer_map, q.at);
             opt_by_issuer.entry(iss).or_default().push(q);
@@ -3255,13 +3291,13 @@ pub fn verify_chronology(
         stock_quotes: dataset
             .stock_quotes
             .iter()
-            .filter(|q| q.at <= cutoff)
+            .filter(|q| q.available() <= cutoff)
             .cloned()
             .collect(),
         option_quotes: dataset
             .option_quotes
             .iter()
-            .filter(|q| q.at <= cutoff)
+            .filter(|q| q.available() <= cutoff)
             .cloned()
             .collect(),
         outcomes: dataset
@@ -3348,7 +3384,7 @@ pub fn run_backtest(dataset: &BacktestDataset, cfg: &BacktestConfig) -> R<Backte
         .decisions
         .iter()
         .map(|d| d.at)
-        .chain(dataset.option_quotes.iter().map(|q| q.at))
+        .chain(dataset.option_quotes.iter().map(|q| q.available()))
         .chain(dataset.outcomes.iter().map(|o| o.known))
         .chain(dataset.event_versions.iter().filter_map(event_usable_at))
         .max()

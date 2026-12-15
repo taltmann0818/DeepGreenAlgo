@@ -8,8 +8,6 @@ use std::{
     io::Write,
     path::Path,
     process::{Command, Stdio},
-    thread,
-    time::Duration,
 };
 pub fn digest(data: &[u8]) -> String {
     format!("{:x}", Sha256::digest(data))
@@ -34,6 +32,10 @@ pub fn system_curl() -> R<Command> {
     Ok(cmd)
 }
 fn http(url: &str, body: Option<Value>, ua: &str) -> R<Value> {
+    serde_json::from_slice(&download(url, body, ua)?)
+        .map_err(|_| "Connector returned invalid JSON".into())
+}
+pub(crate) fn download(url: &str, body: Option<Value>, ua: &str) -> R<Vec<u8>> {
     let mut cmd = system_curl()?;
     cmd.args([
         "--disable",
@@ -45,7 +47,11 @@ fn http(url: &str, body: Option<Value>, ua: &str) -> R<Value> {
         "--connect-timeout",
         "5",
         "--max-filesize",
-        "16000000",
+        if body.is_some() {
+            "16000000"
+        } else {
+            "128000000"
+        },
         "--max-time",
         if body.is_some() { "120" } else { "20" },
         "--user-agent",
@@ -85,7 +91,23 @@ fn http(url: &str, body: Option<Value>, ua: &str) -> R<Value> {
             .take(240)
             .collect());
     }
-    serde_json::from_slice(&res.stdout).map_err(|_| "Connector returned invalid JSON".into())
+    Ok(res.stdout)
+}
+pub fn supported_form(form: &str) -> bool {
+    matches!(
+        form.trim_end_matches("/A"),
+        "10-K"
+            | "10-Q"
+            | "8-K"
+            | "4"
+            | "3"
+            | "5"
+            | "SC 13D"
+            | "SCHEDULE 13D"
+            | "NT 10-Q"
+            | "NT 10-K"
+            | "N-2"
+    )
 }
 pub fn parse_sec(src: &Value, cik: &str) -> R<Vec<Value>> {
     let recent = &src["filings"]["recent"];
@@ -93,26 +115,13 @@ pub fn parse_sec(src: &Value, cik: &str) -> R<Vec<Value>> {
         .as_array()
         .ok_or("EDGAR schema changed")?;
     let mut out = vec![];
-    for (i, id) in ids.iter().take(100).enumerate() {
+    for (i, id) in ids.iter().enumerate() {
         let form = recent["form"][i].as_str().unwrap_or("");
-        if !matches!(
-            form.trim_end_matches("/A"),
-            "10-K"
-                | "10-Q"
-                | "8-K"
-                | "4"
-                | "3"
-                | "5"
-                | "SC 13D"
-                | "SCHEDULE 13D"
-                | "NT 10-Q"
-                | "NT 10-K"
-                | "N-2"
-        ) {
+        if !supported_form(form) {
             continue;
         }
         let a = id.as_str().ok_or("Missing accession")?;
-        if a.len() != 20 || !a.bytes().all(|b| b == b'-' || b.is_ascii_digit()) {
+        if !crate::ingest::accession(a) {
             continue;
         }
         let c = cik.trim_start_matches('0');
@@ -124,52 +133,8 @@ pub fn parse_sec(src: &Value, cik: &str) -> R<Vec<Value>> {
     }
     Ok(out)
 }
-pub fn poll_sec(app: &App) -> R<String> {
-    let cfg = app.db()?.config()?;
-    if !cfg.edgar || app.demo {
-        return Err("Enable SEC monitoring and set your CIKs first".into());
-    }
-    let mut count = 0;
-    let mut checked = 0;
-    for cik in &cfg.ciks {
-        if !app.db()?.config()?.edgar {
-            break;
-        }
-        let url = format!("https://data.sec.gov/submissions/CIK{cik}.json");
-        let body = http(
-            &url,
-            None,
-            &format!(
-                "DeepGreen/0.2 {}",
-                crate::environment::get(crate::environment::SEC).unwrap_or(&cfg.contact)
-            ),
-        )
-        .map_err(|e| format!("SEC {cik}: {e}"))?;
-        let rows = parse_sec(&body, cik)?;
-        {
-            let mut db = app.db()?;
-            let tx = db.conn.transaction().map_err(err)?;
-            for row in rows {
-                let key = format!("{cik}/{}", row["id"].as_str().unwrap());
-                count += tx
-                    .execute(
-                        "INSERT OR IGNORE INTO filings(k,t,v) VALUES(?1,?2,?3)",
-                        params![key, now(), row.to_string()],
-                    )
-                    .map_err(err)?;
-            }
-            tx.commit().map_err(err)?;
-        }
-        checked += 1;
-        thread::sleep(Duration::from_millis(650));
-    }
-    put(&app.db()?.conn, "last_sec", &now())?;
-    Ok(format!(
-        "Checked {checked} issuers · {count} new filing records"
-    ))
-}
 pub fn model_ready(model: &str) -> R<String> {
-    let list = http("http://127.0.0.1:11434/api/tags", None, "DeepGreen/0.2")
+    let list = http("http://127.0.0.1:11434/api/tags", None, "DeepGreen/0.3")
         .map_err(|e| format!("Local Ollama unavailable. {e}"))?;
     let models = list["models"]
         .as_array()
@@ -250,7 +215,11 @@ pub fn brief(app: &App, kind: &str, note: &str) -> R<String> {
                 "options": {"temperature": 0, "num_ctx": 8192, "num_predict": 550},
                 "messages": messages
             });
-            let Ok(step) = http("http://127.0.0.1:11434/api/chat", Some(probe_req), "DeepGreen/0.2") else {
+            let Ok(step) = http(
+                "http://127.0.0.1:11434/api/chat",
+                Some(probe_req),
+                "DeepGreen/0.3",
+            ) else {
                 break;
             };
             let msg = &step["message"];
@@ -314,7 +283,7 @@ pub fn brief(app: &App, kind: &str, note: &str) -> R<String> {
     let res = http(
         "http://127.0.0.1:11434/api/chat",
         Some(body),
-        "DeepGreen/0.2",
+        "DeepGreen/0.3",
     )?;
     if res["done"] != true || res["done_reason"] == "length" {
         return Err("Truncated local report".into());
@@ -413,23 +382,14 @@ pub fn save_report(app: &App, t: i64) -> R<()> {
 }
 pub fn run_signals(app: &App, study_opt: Option<crate::signals::SignalStudyInput>) -> R<String> {
     let t = app.time()?;
-    let (cfg, book, filings_json) = {
+    let (cfg, book, events) = {
         let db = app.db()?;
-        (db.config()?, db.book()?, db.filings()?)
+        (
+            db.config()?,
+            db.book()?,
+            crate::archive::active(&db.conn, t)?,
+        )
     };
-    let sec_pairs: Vec<(String, String, i64)> = filings_json
-        .iter()
-        .filter_map(|f| {
-            let co = format!(
-                "{} {}",
-                f["company"].as_str().unwrap_or(""),
-                f["cik"].as_str().unwrap_or("")
-            );
-            let form = f["form"].as_str().unwrap_or("SEC").to_string();
-            let at = f["filed"].as_i64().or_else(|| f["at"].as_i64()).unwrap_or(0);
-            if at > 0 { Some((co, form, at)) } else { None }
-        })
-        .collect();
 
     app.begin_progress(
         "signals",
@@ -449,7 +409,7 @@ pub fn run_signals(app: &App, study_opt: Option<crate::signals::SignalStudyInput
                 &cfg.watchlist,
                 t,
                 cfg.indicative || app.demo,
-                &sec_pairs,
+                &events,
                 true,
                 &mut |phase, step, total, detail| {
                     app.update_progress(phase, step, total, detail);
@@ -458,14 +418,14 @@ pub fn run_signals(app: &App, study_opt: Option<crate::signals::SignalStudyInput
         };
         let mut sig_cfg = crate::signals::SignalGenConfig::default();
         sig_cfg.allow_indicative = cfg.indicative || app.demo;
-        sig_cfg.auto_verify_with_public_evidence = cfg.auto_verify_events && cfg.autopilot;
+
         sig_cfg.alpha.risk_aversion = cfg.risk_aversion;
         sig_cfg.alpha.max_positions = cfg.max_positions;
         let pv_cents = book.high.max(book.cash);
         if pv_cents > 0 {
             sig_cfg.alpha.portfolio_value = (pv_cents as f64) / 100.0;
         }
-        let live_opts = if study_opt.is_none() && !app.demo && study.tickers.len() > 12 {
+        let live_opts = if study_opt.is_none() && !app.demo {
             Some((t, cfg.indicative))
         } else {
             None
@@ -480,7 +440,13 @@ pub fn run_signals(app: &App, study_opt: Option<crate::signals::SignalStudyInput
             },
         )?;
         let n_rows = out.batch.rows.len();
-        app.update_progress("saving", n_rows, n_rows, "Writing batch & alpha metrics to SQLite");
+        app.update_progress(
+            "saving",
+            n_rows,
+            n_rows,
+            "Writing batch & alpha metrics to SQLite",
+        );
+        let t = app.time()?;
         let mut db = app.db()?;
         let saved = db.save_batch(out.batch.clone(), t)?;
         let alpha_view = json!({
@@ -491,6 +457,14 @@ pub fn run_signals(app: &App, study_opt: Option<crate::signals::SignalStudyInput
             "assets": out.alpha.assets,
             "details": out.details,
         });
+        if cfg.archive {
+            db.conn
+                .execute(
+                    "INSERT OR IGNORE INTO signal_history VALUES(?1,?2)",
+                    params![t, json!({"inputs":study,"alpha":alpha_view}).to_string()],
+                )
+                .map_err(err)?;
+        }
         put(&db.conn, "latest_alpha", &alpha_view)?;
         put(&db.conn, "last_signals", &t)?;
         let msg = format!(

@@ -1,6 +1,6 @@
 # Project DeepGreen | Rust operations and Alpaca Paper
 
-**Spring 2027 · Apple Silicon and Windows x64 · 0.2.0 · December 14, 2026**
+**Spring 2027 · Apple Silicon and Windows x64 · 0.3.0 · December 15, 2026**
 
 Run `DeepGreen` on Apple Silicon or `DeepGreen.exe` on Windows x64. It serves the dashboard locally, records research in SQLite and runs scheduled work while the process stays open. **Alpaca Paper is the only execution venue and the authority for order status, fills, positions, cash and equity.** A local Ollama model reviews evidence and writes reports. It has no broker tools. The program contains no live trading route.
 
@@ -15,7 +15,7 @@ The first experiment asks whether a newly disclosed litigation reserve predicts 
 | Capability | Rust application | Work still required |
 |---|---|---|
 | Daily desk | Portfolio and fill reconciliation, order status, activity log, entry pause and export | Personal alert delivery and independent uptime monitoring |
-| Filing discovery | SEC submissions polling, accession deduplication and links to the originals | Full text, exhibits, court dockets, ownership XML and footnote extraction |
+| Filing discovery | EDGAR monitoring, Massive index reconciliation and complete submissions including embedded exhibits and XML | Automated extraction, external docket archives and classification benchmarks |
 | Research | JSON observations, six signed inputs, rank statistics, weekly snapshot, native TFT scoring on prepared tensors and panel conversion | Fitted transforms, point-in-time features and realized outcomes supplied upstream |
 | Agent | Local structured daily and Saturday reports, optional public evidence, model digest and prompt hash | Evidence verification stays with the operator. No unattended model promotion |
 | Execution | One long option at a time, refreshed Alpaca quotes, individual confirmation or opt-in paper rules | No multi-asset optimizer, automatic chain discovery, exercise instructions or local fill simulator |
@@ -95,6 +95,8 @@ Maintain three distinct result sets. Keep observations that never became trades.
 
 ## 2. Data and costs
 
+Use the [0.3.0 collection guide](COLLECTION.md) for setup, retention, timing, review and recovery. The [Massive index](https://massive.com/docs/rest/stocks/filings/index) supplements SEC discovery with daily reconciliation. A vendor filing date cannot establish intraday availability.
+
 Target zero recurring API spend before hardware, electricity and account charges. Use free indicative data for plumbing tests and preserve its label. A paid feed can overwhelm a small research account. For perspective, even a hypothetical $20 per month for five months consumes 20% of $500. Verify entitlements and retention terms before collecting history.
 
 | Source | Access and scope |
@@ -114,7 +116,7 @@ Target zero recurring API spend before hardware, electricity and account charges
 | [SEC BDC datasets](https://www.sec.gov/data-research/sec-markets-data/bdc-data-sets) | Monthly holdings backfill. Use filed schedules for timely updates | Free. [SOI specification, section 5.08](https://www.sec.gov/files/bdc_readme.pdf) describes dynamic columns and omitted custom tags |
 | [FRED DGS3MO](https://fred.stlouisfed.org/series/DGS3MO) | Latest available 3-month Treasury yield divided by 100 as a short-maturity rate proxy | Free [observations API](https://fred.stlouisfed.org/docs/api/fred/series_observations.html) with key. Respect release lag and vintages. Test sensitivity to the proxy |
 
-The SEC worker calls `https://data.sec.gov/submissions/CIK{ten_digits}.json` for up to 20 CIKs every 30 minutes when enabled. It scans the latest 100 submissions per issuer and filters for supported current, annual, quarterly, insider, late filing, beneficial ownership and N-2 forms. The first scan includes historical records. Local discovery order can differ from acceptance order. The app spaces issuer requests by at least 650 ms and throttles manual checks. Observe [SEC access guidance](https://www.sec.gov/search-filings/edgar-search-assistance/accessing-edgar-data) across all clients. A high-volume issuer may need a separate backfill.
+The SEC worker calls `https://data.sec.gov/submissions/CIK{ten_digits}.json` for up to 20 CIKs every 30 minutes in metadata-only mode or every 10 minutes in archive mode. It scans the recent submissions array per issuer and filters for supported current, annual, quarterly, insider, late filing, beneficial ownership and N-2 forms. The first scan includes historical records. Local discovery order can differ from acceptance order. The app spaces issuer requests by at least 650 ms and throttles manual checks. Observe [SEC access guidance](https://www.sec.gov/search-filings/edgar-search-assistance/accessing-edgar-data) across all clients. A high-volume issuer may need a separate backfill.
 
 **Other brokers.** [Robinhood Trading MCP](https://robinhood.com/us/en/support/articles/onboarding-an-external-agent/) and [Robin Stocks](https://github.com/jmfernandes/robin_stocks) remain historical design references. Neither is linked to the executable. Do not install a second broker as a fallback for a missed Alpaca response.
 
@@ -161,7 +163,7 @@ Exact duplicates are harmless. A conflicting observation or outcome rolls back t
 
 ### Target evidence archive
 
-The following is a design for extending the current `obs`, `labels`, `filings`, `intents`, `orders`, `fills`, `equity_history`, `briefs`, `kv` and `log` tables. The evidence archive and revision tables are planned work.
+The following is a design for extending the current `obs`, `labels`, `filings`, `intents`, `orders`, `fills`, `equity_history`, `briefs`, `kv` and `log` tables. Version 0.3.0 implements the collection subset described in Section 2. The following table also includes longer-term research fields.
 
 Persist the document before inference. Separate the date an event happened from when the market learned of it and when DeepGreen could use it. Keep all system timestamps timezone-aware in UTC. Convert exchange sessions with `America/New_York`.
 
@@ -473,7 +475,7 @@ An automatic exit requires exactly one long option and a filled purchase linked 
 |---|---|
 | Every second | Check the optional inbox for completed files |
 | Approximately every 30 seconds | Reconcile Alpaca if enabled and check schedule thresholds. Busy workers skip overlapping starts |
-| Every 30 minutes | Poll opted-in SEC issuers and preserve new accessions |
+| Every 10 or 30 minutes | Poll opted-in SEC issuers and preserve new accessions |
 | Monday–Friday at or after 13:00 UTC | One scheduled daily model attempt if enabled, 8 a.m. Eastern standard time or 9 a.m. Eastern daylight time |
 | Saturday at or after 15:00 UTC | Store the latest weekly research snapshot. If enabled, generate one agent review, 10 a.m. Eastern standard time or 11 a.m. Eastern daylight time |
 | Sunday or on demand | Review source excerpts, missing data and broker discrepancies. Export before the next snapshot replaces the previous one |
@@ -498,11 +500,11 @@ The application checks the loopback host, browser origin and a per-launch reques
 4. Run the three pricing scenarios in section 6. Reconcile a supervised paper order only if a genuinely eligible candidate exists. Verify the client ID, acceptance, eventual fill or cancellation and restart recovery before testing automatic mode.
 5. Compare the dated export against the prior week. Document how many names failed evidence, affordability or liquidity checks. Treat no eligible trade as a valid result.
 
-### Historical testing still to build
+### Historical replay
 
-The current executable **does not run a historical portfolio backtest**. It evaluates supplied outcomes, calculates hypothetical option values and records forward Alpaca Paper activity. None of these reconstructs an executable historical portfolio. The sample clock is a UI fixture.
+The executable supports point-in-time historical replay from the sample, uploaded JSON or workspace archive. Check chronology for the actual study and inspect coverage. The sample clock is a UI fixture.
 
-A future replay engine should stream decision-time versions in order, freeze the eligible universe, run each model against the same cutoffs, and apply a separate historical execution model to time-stamped quotes. Preserve missing quotes, unfilled limits, partial fills, feed, fees, corporate actions, cash, open exposure and exercise handling. Historical simulated fills belong in a separate research dataset. They must never enter the Alpaca order or fill tables. Historical coverage and [paper execution assumptions](https://docs.alpaca.markets/us/docs/paper-trading) limit any inference about live performance.
+The replay specification is to stream decision-time versions in order, freeze the eligible universe, run each model against the same cutoffs, and apply a separate historical execution model to time-stamped quotes. Preserve missing quotes, unfilled limits, partial fills, feed, fees, corporate actions, cash, open exposure and exercise handling. Historical simulated fills belong in a separate research dataset. They must never enter the Alpaca order or fill tables. Historical coverage and [paper execution assumptions](https://docs.alpaca.markets/us/docs/paper-trading) limit any inference about live performance.
 
 ### Evidence required before using capital
 
