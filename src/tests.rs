@@ -581,3 +581,18 @@ fn legacy_auto_approval_preferences_are_disarmed() {
         .validate()
         .is_err());
 }
+
+#[test]
+fn brand_logo_and_window_icon_assets_are_clean_vectors_and_rgba() {
+    let svg = std::str::from_utf8(crate::glass::LOGO_SVG_BYTES).unwrap();
+    assert!(svg.contains("<svg"));
+    assert!(svg.contains("viewBox=\"0 0 512 512\""));
+    assert!(!svg.contains("<image"));
+    assert!(!svg.contains("data:image"));
+
+    let rgba = crate::glass::WINDOW_ICON_RGBA;
+    assert_eq!(rgba.len(), 64 * 64 * 4);
+    assert_eq!(rgba[3], 0, "top-left corner should be transparent outside squircle");
+    let center = (32 * 64 + 32) * 4;
+    assert_eq!(rgba[center + 3], 255, "center pixel should be opaque");
+}
