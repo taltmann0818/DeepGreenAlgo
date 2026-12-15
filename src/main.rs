@@ -348,9 +348,36 @@ fn launch() {
     }
     #[cfg(not(windows))]
     {
+        #[cfg(target_os = "macos")]
+        let mut cmd = std::process::Command::new("/usr/bin/open");
+        #[cfg(not(target_os = "macos"))]
         let mut cmd = std::process::Command::new("xdg-open");
         alpaca::strip_env(&mut cmd);
-        let _ = cmd.arg(HOME).spawn();
+        // Reap the short-lived browser launcher without blocking the HTTP server.
+        thread::spawn(move || {
+            if !cmd.arg(HOME).status().is_ok_and(|status| status.success()) {
+                eprintln!("Open {HOME} in your browser.");
+            }
+        });
+    }
+}
+fn default_root() -> R<PathBuf> {
+    #[cfg(target_os = "macos")]
+    {
+        let home = std::env::var_os("HOME")
+            .map(PathBuf::from)
+            .filter(|p| p.is_absolute())
+            .ok_or("Set HOME or specify --data PATH")?;
+        Ok(home.join("Library/Application Support/DeepGreen"))
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        Ok(PathBuf::from(
+            std::env::var_os("LOCALAPPDATA")
+                .or_else(|| std::env::var_os("HOME"))
+                .ok_or("No user data directory")?,
+        )
+        .join("DeepGreen"))
     }
 }
 fn run() -> R<()> {
@@ -381,15 +408,20 @@ fn run() -> R<()> {
     let root = if let Some(i) = args.iter().position(|v| v == "--data") {
         PathBuf::from(args.get(i + 1).ok_or("--data needs a directory")?)
     } else {
-        PathBuf::from(
-            std::env::var_os("LOCALAPPDATA")
-                .or_else(|| std::env::var_os("HOME"))
-                .ok_or("No user data directory")?,
-        )
-        .join("DeepGreen")
+        default_root()?
     };
     let server = Server::http(URL)
         .map_err(|e| format!("Cannot bind {HOME}. Is another instance already running? {e}"))?;
+    #[cfg(target_os = "macos")]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        // Private on first creation. Preserve permissions of user-provided folders.
+        std::fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(&root)
+            .map_err(err)?;
+    }
     ops::ensure_dirs(&root)?;
     let app = Arc::new(App::new(root.clone(), false)?);
     let demo = Arc::new(App::new(root.clone(), true)?);

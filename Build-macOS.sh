@@ -1,0 +1,22 @@
+#!/bin/bash
+# Native Apple Silicon build, run from a checkout on an arm64 Mac.
+set -euo pipefail
+cd "$(dirname "$0")"
+if [[ "$(uname -s)" != Darwin || "$(uname -m)" != arm64 ]]; then
+    echo 'Use a native Apple Silicon terminal on macOS.' >&2
+    exit 1
+fi
+export MACOSX_DEPLOYMENT_TARGET=13.0
+target=aarch64-apple-darwin
+cargo test --locked --target-dir target --target "$target"
+cargo build --release --locked --target-dir target --target "$target"
+exe="target/$target/release/DeepGreen"
+xcrun lipo -verify_arch arm64 "$exe"
+/usr/bin/codesign --verify --strict "$exe"
+"$exe" --self-test
+if [[ -n "${DG_ORT_LIBRARY:-}" || -f "$(dirname "$exe")/libonnxruntime.dylib" ]]; then
+    "$exe" --tft-check Models/Tempus_tft
+fi
+/usr/bin/shasum -a 256 "$exe"
+printf 'Run ./%s to open the dashboard.\n' "$exe"
+

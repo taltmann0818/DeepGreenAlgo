@@ -1,8 +1,8 @@
 # Project DeepGreen | Rust operations and Alpaca Paper
 
-**Spring 2027 · Windows x64 · 0.2.0 · December 14, 2026**
+**Spring 2027 · Apple Silicon and Windows x64 · 0.2.0 · December 14, 2026**
 
-Run `DeepGreen.exe` on a personal Windows computer. It serves the dashboard locally, records research in SQLite and runs scheduled work while the process stays open. **Alpaca Paper is the only execution venue and the authority for order status, fills, positions, cash and equity.** A local Ollama model reviews evidence and writes reports. It has no broker tools. The Windows program contains no live trading route.
+Run `DeepGreen` on Apple Silicon or `DeepGreen.exe` on Windows x64. It serves the dashboard locally, records research in SQLite and runs scheduled work while the process stays open. **Alpaca Paper is the only execution venue and the authority for order status, fills, positions, cash and equity.** A local Ollama model reviews evidence and writes reports. It has no broker tools. The program contains no live trading route.
 
 The first experiment asks whether a newly disclosed litigation reserve predicts a three-session move after the disclosure could have been verified. Measure that effect against comparable stocks. Then ask whether the move was large enough to pay the option spread, time decay and change in implied volatility. Record the cost of passing on unaffordable contracts. **The $500 trial has a $10 opening budget including a $1 reserve.** That permits a maximum quoted ask of $0.09 per share for a standard 100-share contract. Many sessions may produce zero eligible orders. A 5× or 10× target plays no part in sizing or model selection.
 
@@ -12,7 +12,7 @@ The first experiment asks whether a newly disclosed litigation reserve predicts 
 
 ### What runs today
 
-| Capability | Windows build | Work still required |
+| Capability | Rust application | Work still required |
 |---|---|---|
 | Daily desk | Portfolio and fill reconciliation, order status, activity log, entry pause and export | Personal alert delivery and independent uptime monitoring |
 | Filing discovery | SEC submissions polling, accession deduplication and links to the originals | Full text, exhibits, court dockets, ownership XML and footnote extraction |
@@ -23,7 +23,23 @@ The first experiment asks whether a newly disclosed litigation reserve predicts 
 
 ### Install and run
 
-Use Windows x64 with a current system `curl.exe` in `%SystemRoot%\System32`, an accurate system clock and a browser. SQLite, JavaScript, styling and HTML are embedded in the application. The app has no Python, Node.js, Azure Functions or WSL runtime requirement. Model weights and Ollama are separate so models can be updated without rebuilding the application.
+Use an accurate system clock, a browser and system curl (`/usr/bin/curl` on macOS or `%SystemRoot%\System32\curl.exe` on Windows). SQLite, JavaScript, styling and HTML are embedded in the application. The app has no Python, Node.js, Azure Functions or WSL runtime requirement. Model weights and Ollama are separate so models can be updated without rebuilding the application.
+
+#### Apple Silicon
+
+The Mac dashboard targets macOS 13 or later. Use macOS 13.3 or later for the bundled arm64 ONNX Runtime. After unzipping in Downloads, open Terminal and run
+
+```bash
+cd ~/Downloads/DeepGreen_Apple_Silicon
+shasum -a 256 -c SHA256SUMS.txt
+./DeepGreen --self-test && ./DeepGreen
+```
+
+The cross-compiled binary uses an ad hoc signature and has no Apple notarization. To build locally, install Xcode Command Line Tools and [Rust](https://rustup.rs/) 1.88+ for Apple Silicon. From the checkout root, run `./Build-macOS.sh` and then `./target/aarch64-apple-darwin/release/DeepGreen`. The script checks the architecture, signature and offline sample. With a runtime supplied it also runs the graph check in section 5.
+
+DeepGreen stores local state in `~/Library/Application Support/DeepGreen`. Use `./DeepGreen --data "$HOME/DeepGreenStudy"` for a separate study. For the pricing and forecast import examples, run `./DeepGreen` with forward slashes in file paths on Mac. Use `--headless` to suppress browser launch.
+
+#### Windows x64
 
 For an existing executable, open it directly or run the following commands from its folder. For a source build, install [Rust](https://rustup.rs/) 1.88 or later with the Windows C++ build tools, then run `.\Build.ps1` at the repository root. The equivalent manual build is `cargo test --locked` followed by `cargo build --release --locked`. The default Windows output is `target\release\DeepGreen.exe`. The distributed build targets [Windows GNU x64](https://doc.rust-lang.org/rustc/platform-support/windows-gnu.html). The [Cargo lockfile](https://doc.rust-lang.org/cargo/commands/cargo-build.html) pins dependencies.
 
@@ -32,14 +48,16 @@ For an existing executable, open it directly or run the following commands from 
 .\DeepGreen.exe
 ```
 
-1. Open [the dashboard](http://127.0.0.1:47631/) if Windows did not open it automatically. Keep the console open. Ctrl+C stops the process. Closing the browser just closes the view.
+#### First launch on either platform
+
+1. Open [the dashboard](http://127.0.0.1:47631/) if the app did not open it automatically. Keep the console open. Ctrl+C stops the process. Closing the browser just closes the view.
 2. Select **Explore sample**. Advance the sample clock and inspect **Signals**, **Research** and **Activity**. The ten-symbol sample is held in memory. It cannot send orders or record broker fills. The regular desk continues running in the background while you view the sample.
-3. Use `.\DeepGreen.exe --data "$env:LOCALAPPDATA\DeepGreenStudy"` for a separate disposable study. Select **Signals → Import JSON** and choose `examples/study.json` from the source checkout. The five fictional observations have outcomes and no contracts. Keep test observations out of the account workspace.
+3. On Windows, use `.\DeepGreen.exe --data "$env:LOCALAPPDATA\DeepGreenStudy"` for a separate disposable study. On Mac, use the study directory above. Select **Signals → Import JSON** and choose `examples/study.json` from the source checkout. The five fictional observations have outcomes and no contracts. Keep test observations out of the account workspace.
 4. Return to the normal directory by restarting without `--data`. Connect the model, SEC watchlist and broker individually. Start Alpaca in monitoring mode and inspect its snapshot before allowing any orders. Section 7 covers all switches.
 
 ### Local hardware and process ownership
 
-Budget 16 GB system RAM for a small watchlist and short local prompts, preferably 32 GB for concurrent analysis. An existing 4070 or 5070 class GPU is a reasonable starting point for a quantized 4B model. Use actual memory and latency measurements before increasing context or model size. Run one generation at a time. Reserve disk space for weights, source documents, SQLite and backups. Use these as planning estimates until the machine has been benchmarked.
+Budget 16 GB system RAM for a small watchlist and short local prompts, preferably 32 GB for concurrent analysis. On Apple Silicon, budget for model weights and the operating system together in unified memory. On Windows, an existing 4070 or 5070 class GPU is a reasonable starting point for a quantized 4B model. Use actual memory and latency measurements before increasing context or model size. Run one generation at a time. Reserve disk space for weights, source documents, SQLite and backups. Use these as planning estimates until the machine has been benchmarked.
 
 | Rust module | Responsibility |
 |---|---|
@@ -54,7 +72,7 @@ Budget 16 GB system RAM for a small watchlist and short local prompts, preferabl
 
 The repository retains the earlier functions and models. The executable never imports or invokes those Python modules. A deployment that was already running independently must be checked separately.
 
-| Existing code in the repository | Original behavior | Behavior in the Windows application |
+| Existing code in the repository | Original behavior | Behavior in the Rust application |
 |---|---|---|
 | [TFT inference](Models/Tempus_tft/inference.py) | Produces three-session medians, tails and returns, including `Predicted`, `q_low` and `q_high` | Runs the original graph on prepared tensors or imports a reviewed forecast panel. No raw feature builder or Parquet reader in this build |
 | [Alpha pipeline](Components/alpha_pipeline.py) | Scales log forecasts by uncertainty, normalizes by date, residualizes against exposures including market beta, sectors and size, then scales by idiosyncratic risk | Uses a signed feature mean and optional forecast rank. **The score is not factor-neutral.** |
@@ -84,7 +102,7 @@ Target zero recurring API spend before hardware, electricity and account charges
 | [Alpaca Paper](https://docs.alpaca.markets/us/docs/paper-trading) and [options trading](https://docs.alpaca.markets/us/docs/options-trading) | Dedicated paper credentials, REST account and order records, simulated fills. Set the starting equity explicitly and check options permissions |
 | [Alpaca data](https://docs.alpaca.markets/us/docs/about-market-data-api) and [option quotes](https://docs.alpaca.markets/us/reference/optionlatestquotes) | IEX underlying quotes. Select indicative explicitly for preliminary paper trials or use entitled OPRA data. Indicative quotes can be modified. They cannot establish achievable execution |
 | [SEC submissions](https://www.sec.gov/search-filings/edgar-application-programming-interfaces) | Free public metadata. Supply a name and contact email. Company Facts and filing exhibits are possible extensions |
-| [Ollama for Windows](https://docs.ollama.com/windows) and [Qwen3 4B](https://ollama.com/library/qwen3:4b) | Local weights downloaded separately. No paid inference API required |
+| [Ollama for macOS](https://docs.ollama.com/macos) or [Windows](https://docs.ollama.com/windows) and [Qwen3 4B](https://ollama.com/library/qwen3:4b) | Local weights downloaded separately. No paid inference API required |
 
 **Research sources for later connectors**
 
@@ -104,7 +122,7 @@ The SEC worker calls `https://data.sec.gov/submissions/CIK{ten_digits}.json` for
 
 ### File contract used by the executable
 
-**Signals → Import JSON** accepts one UTF-8 object with `rows` and/or `outcomes`. The optional inbox watches `%LOCALAPPDATA%\DeepGreen\inbox` every second. Write to a temporary file elsewhere on the same volume, close it, then rename it into the inbox with a lowercase `.json` suffix. The app moves it to `processed` or `rejected`. Limit each batch to 4 MB and 15,000 total records. Only trusted programs and the operator should be able to write here. A verified row can start a paper order when automation is enabled.
+**Signals → Import JSON** accepts one UTF-8 object with `rows` and/or `outcomes`. The optional inbox watches the `inbox` folder under the selected data directory every second. Write to a temporary file elsewhere on the same volume, close it, then rename it into the inbox with a lowercase `.json` suffix. The app moves it to `processed` or `rejected`. Limit each batch to 4 MB and 15,000 total records. Only trusted programs and the operator should be able to write here. A verified row can start a paper order when automation is enabled.
 
 ```json
 {
@@ -181,7 +199,7 @@ SELECT * FROM latest WHERE version_rank = 1 AND status = 'verified';
 
 ## 4. Signal design
 
-Begin with up to 20 issuers in the built-in SEC watchlist. For a later offline panel, select 50–100 US issuers before looking at outcomes. The following subsections specify upstream research. The Windows build accepts the resulting features as imports. Include optionable small caps, liquid control names and listed BDCs as distinct cohorts. Build a separate historical universe from dated listings and filings. A current watchlist supports a prospective pilot only. Record delistings, ticker changes, splits, mergers and companies with no eligible contracts.
+Begin with up to 20 issuers in the built-in SEC watchlist. For a later offline panel, select 50–100 US issuers before looking at outcomes. The following subsections specify upstream research. Both builds accept the resulting features as imports. Include optionable small caps, liquid control names and listed BDCs as distinct cohorts. Build a separate historical universe from dated listings and filings. A current watchlist supports a prospective pilot only. Record delistings, ticker changes, splits, mergers and companies with no eligible contracts.
 
 ### A. Litigation and obscure SEC disclosures
 
@@ -268,6 +286,15 @@ For each ticker it recomputes `Predicted / Close − 1`, checks the quantile ord
 The [shared config](Models/Tempus_tft/onnx_bundle/config.yaml) contains the inference fields from the supplied training run. JSON syntax keeps this YAML document readable by both Rust and the legacy PyYAML loader. The export omits run identifiers, tracking URLs, local paths and unrelated training settings. Rust embeds it at build time. Rebuild if it changes. In the checkout the graph lives at `Models/Tempus_tft/tft_20250803_152503_b5ce4d.onnx`. The legacy loader also accepts its old layout inside `onnx_bundle`.
 
 DeepGreen checks the graph's 89,819,352-byte length and SHA-256 digest before creating a session. The accepted digest is `5c23e14dae8cadacfbcc9376d49b1a3af5cb488f3692166f981a187f77911461`. An incomplete download or a different export fails closed.
+
+The Apple Silicon archive includes the arm64 library from [ONNX Runtime 1.22.1](https://pypi.org/project/onnxruntime/1.22.1/). Keep `libonnxruntime.dylib` beside `DeepGreen`. The model stays in the repository. In the extracted app folder, adjust the path to your checkout and run
+
+```bash
+model="$HOME/DeepGreenAlgo/Models/Tempus_tft"
+./DeepGreen --tft-check "$model"
+./DeepGreen --tft-example tft-input.json
+./DeepGreen --tft-run "$model" tft-input.json tft-raw.json
+```
 
 The Windows archive includes CPU [ONNX Runtime](https://onnxruntime.ai/docs/install/) 1.22.1. Keep the DLLs beside the executable and use a trusted folder. Windows may require the Microsoft Visual C++ x64 runtime. For a separate installation, set `DG_ORT_LIBRARY` to the full trusted library path. No ONNX library is loaded for the dashboard, the ordinary self-test or the exported-panel converter.
 
@@ -382,7 +409,9 @@ This is a no-dividend, constant-volatility sensitivity calculation. It never sen
 
 Use the [Alpaca dashboard](https://app.alpaca.markets/) in **Paper** mode. Choose a dedicated account and configure $500 of simulated equity for this experiment. Verify equity, available cash, the options trading level, active orders and positions. A larger default account would distort reported account returns. DeepGreen caps sizing at $500 even if Alpaca shows more. The app cannot reset the account or move money. Avoid resetting an account with history. A reset or a change of account calls for a new data directory.
 
-The optional [Start-Paper.ps1](Start-Paper.ps1) launcher prompts locally for the paper key as the username and the paper secret as the password. It looks for the built program under `target\release` or beside the script. Stop an earlier process before restarting in a different mode. Start with the first command only.
+On Mac, use [Start-Paper.command](Start-Paper.command) from the checkout or place the script beside the extracted executable. Run `./Start-Paper.command Monitor` in Terminal. The script prompts for both credentials with hidden input and explicitly turns off submissions in Monitor mode. To change modes, stop the process first and replace `Monitor` with `Confirm` or `Automatic`. Only enable these modes after reviewing the controls below.
+
+On Windows, the optional [Start-Paper.ps1](Start-Paper.ps1) launcher prompts locally for the paper key as the username and the paper secret as the password. It looks for the built program under `target\release` or beside the script. Stop an earlier process before restarting in a different mode. Start with the first command only.
 
 ```powershell
 .\Start-Paper.ps1 -Mode Monitor
@@ -399,7 +428,7 @@ The optional [Start-Paper.ps1](Start-Paper.ps1) launcher prompts locally for the
 | Confirm | Also `DG_PAPER_ORDERS=1` | Adds **Check & submit** on the Signals tab and **Close at bid** for supported positions. Each manual submission requests confirmation |
 | Automatic | Also `DG_PAPER_AUTOMATION=1` plus the separate **Allow automatic paper entries and three-session exits** checkbox | Enables deterministic scheduled submissions as well as the manual controls. Saved preferences alone cannot arm orders |
 
-The launcher sets environment variables in the current process for the duration of the command. The Rust client passes authorization headers through a pipe to Windows system curl, removes paper keys from the child environment and disables curl configuration-file processing. Keep the parent shell private. Process environment values are accessible to sufficiently privileged software. Never put secrets in the repository, JSON imports, model prompts, scheduled task arguments or screenshots.
+The launcher sets environment variables in the current process for the duration of the command. The Rust client passes authorization headers through a pipe to system curl, removes paper keys from the child environment and disables curl configuration-file processing. Keep the parent shell private. Process environment values are accessible to sufficiently privileged software. Never put secrets in the repository, JSON imports, model prompts, scheduled task arguments or screenshots.
 
 Open **Settings**, enable Alpaca sync and select the quote feed. Choose **Use indicative quotes** only for an explicitly labeled trial. Leaving it off requests OPRA. A denied feed stops the request. **Sync Alpaca** updates the view. The app stores a hash of the account ID on the first successful reconciliation. An account change blocks synchronization in that directory. Confirm the identity and funding in the broker dashboard.
 
@@ -457,7 +486,7 @@ An optional [Windows Task Scheduler](https://learn.microsoft.com/en-us/windows/w
 
 ### Data protection and recovery
 
-The application checks the loopback host, browser origin and a per-launch request token. It trusts the signed-in Windows account. SQLite is unencrypted. Use a private user profile, disk encryption and restricted directories. Keep the dashboard off network shares and public tunnels. Stop the app and copy the entire data directory including any WAL files before migrations. Restore to a separate path in monitoring mode, verify the bound account, then review the first sync against Alpaca. Never let two installations operate the same account.
+The application checks the loopback host, browser origin and a per-launch request token. It trusts the signed-in user account. SQLite is unencrypted. Use a private user profile, disk encryption and restricted directories. Keep the dashboard off network shares and public tunnels. Stop the app and copy the entire data directory including any WAL files before migrations. Restore to a separate path in monitoring mode, verify the bound account, then review the first sync against Alpaca. Never let two installations operate the same account.
 
 ## 8. Validation and rollout
 

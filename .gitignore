@@ -126,9 +126,12 @@ local.settings.json
 .junie
 .kiro
 
-# DeepGreen Windows desk
+# DeepGreen local desk
 /target/
 /DeepGreen.exe
+/DeepGreen
+.DS_Store
+/libonnxruntime*.dylib
 *.sqlite3
 *.sqlite3-*
 /inbox/
