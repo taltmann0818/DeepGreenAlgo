@@ -6,6 +6,37 @@ let demo = false,
   state = null,
   seq = 0,
   note = "",
+  btReport = null,
+  btLedger = "capped",
+  btBusy = false,
+  btScenario = null,
+  mcpTools = null,
+  btParams = {
+    cap_dollars: 500,
+    starting_cash_dollars: 500,
+    hold_sessions: 3,
+    approval_delay_secs: 0,
+    spread_multiplier: 1.0,
+    fee_dollars: 0.65,
+    random_controls: 1000,
+    bootstrap_iters: 1000,
+    research_expense_dollars: 0,
+    feed_filter: "any",
+  },
+  scParams = {
+    right: "put",
+    entry_spot: 10.0,
+    exit_spot: 9.7,
+    strike: 10.0,
+    entry_days: 35,
+    exit_days: 28,
+    entry_bid: 0.46,
+    entry_ask: 0.49,
+    entry_iv: "",
+    iv_shock: 0.16,
+    spread_multiplier: 2.0,
+    fees_dollars: 0,
+  },
   toastId;
 const titles = [
   "Overview",
@@ -13,6 +44,7 @@ const titles = [
   "Alpaca Paper",
   "Filings",
   "Research",
+  "Backtest",
   "Local agent",
   "Activity",
   "Settings",
@@ -228,7 +260,7 @@ function logs(n = 60) {
             .join(""),
         )
       : blank("No activity yet", "Checks and reports will appear here."),
-    n < 60 ? go(6, "See log") : "",
+    n < 60 ? go(7, "See log") : "",
   );
 }
 function checks() {
@@ -297,7 +329,7 @@ function checks() {
           ),
         ),
     ),
-    demo ? "" : go(7, "Configure"),
+    demo ? "" : go(8, "Configure"),
   );
 }
 function summary() {
@@ -335,7 +367,7 @@ function summary() {
   const lead =
     !demo && !p
       ? '<div class="card focus"><div class="eyebrow">Getting started</div><h2>Connect your Alpaca paper account</h2><p>Use paper keys to pull balances, orders, positions and fills. Run the sample first to inspect the research workflow without credentials.</p><div class="actions">' +
-        btn("Open settings", "nav", 7) +
+        btn("Open settings", "nav", 8) +
         btn("Explore sample", "swap", "", "secondary") +
         "</div></div>"
       : "";
@@ -345,7 +377,7 @@ function summary() {
       demo
         ? "A fictional case study for testing the interface."
         : "Daily monitoring and research in one local workspace.",
-      demo ? btn("Advance sample", "tick") : syncButton() + go(5, "Run brief"),
+      demo ? btn("Advance sample", "tick") : syncButton() + go(6, "Run brief"),
     ) +
     '<div class="stats">' +
     stats +
@@ -400,7 +432,7 @@ function broker() {
     p
       ? "Broker snapshot · " + dt(p.synced)
       : "Order and fill records come directly from Alpaca.",
-    syncButton() + go(7, "Settings"),
+    syncButton() + go(8, "Settings"),
   );
   if (!p) return ui + checks() + positions();
   ui +=
@@ -478,7 +510,7 @@ function research() {
     title(
       "Weekend research",
       "First verified observation per symbol and UTC date. Three-session outcomes are supplied separately.",
-      go(5, "Agent review") + btn("Export results", "export"),
+      go(5, "Open backtest") + go(6, "Agent review") + btn("Export results", "export"),
     ) +
     card(
       "Cross-sectional evidence",
@@ -536,7 +568,7 @@ function filings() {
         "",
         "",
         state.sec_busy || !state.config.edgar,
-      ) + go(7, "Edit watchlist"),
+      ) + go(8, "Edit watchlist"),
     ) +
     card(
       "Recent records",
@@ -559,21 +591,487 @@ function filings() {
         : blank(
             "No SEC records yet",
             "Enable the SEC monitor and add an issuer CIK to begin collecting records.",
-            go(7, "Configure"),
+            go(8, "Configure"),
           ),
     ) +
     logs(3)
   );
 }
+function equitySvg(capped, uncapped) {
+  const cPts = capped?.equity_curve || [],
+    uPts = uncapped?.equity_curve || [];
+  if (cPts.length < 2 && uPts.length < 2) return "";
+  const norm = (pts, start) => pts.map((p) => ({ at: p.at, ret: ((p.equity_cents - start) / Math.max(1, start)) * 100 }));
+  const cs = norm(cPts, capped.starting_cash_cents),
+    us = norm(uPts, uncapped.starting_cash_cents);
+  const all = [...cs, ...us];
+  const minT = Math.min(...all.map((p) => p.at)),
+    maxT = Math.max(...all.map((p) => p.at));
+  const minR = Math.min(0, ...all.map((p) => p.ret)),
+    maxR = Math.max(0.5, ...all.map((p) => p.ret));
+  const W = 760,
+    H = 140,
+    P = 14;
+  const x = (t) => P + ((t - minT) / Math.max(1, maxT - minT)) * (W - 2 * P);
+  const y = (r) => H - P - ((r - minR) / Math.max(0.01, maxR - minR)) * (H - 2 * P);
+  const path = (arr) =>
+    arr.map((p, i) => (i ? "L" : "M") + x(p.at).toFixed(1) + "," + y(p.ret).toFixed(1)).join(" ");
+  const y0 = y(0).toFixed(1);
+  return (
+    '<div class="chartbox"><div class="split" style="margin-bottom:6px"><small>Cumulative return % over simulated sessions</small><small><span class="pos">■ Capped ($' +
+    (capped.starting_cash_cents / 100).toFixed(0) +
+    ')</span> &nbsp; <span style="color:#1b4d89">■ Uncapped</span></small></div><svg viewBox="0 0 ' +
+    W +
+    " " +
+    H +
+    '" preserveAspectRatio="none"><line x1="' +
+    P +
+    '" y1="' +
+    y0 +
+    '" x2="' +
+    (W - P) +
+    '" y2="' +
+    y0 +
+    '" stroke="#d7e0d8" stroke-dasharray="4 4"/>' +
+    (us.length > 1 ? '<path d="' + path(us) + '" fill="none" stroke="#1b4d89" stroke-width="2"/>' : "") +
+    (cs.length > 1 ? '<path d="' + path(cs) + '" fill="none" stroke="#06624d" stroke-width="2.4"/>' : "") +
+    "</svg></div>"
+  );
+}
+function readBtForm() {
+  const f = $("btparams");
+  if (!f) return;
+  const g = (k) => Number(f.elements[k]?.value);
+  btParams = {
+    cap_dollars: g("cap_dollars") || 500,
+    starting_cash_dollars: g("starting_cash_dollars") || 500,
+    hold_sessions: Math.max(1, Math.round(g("hold_sessions") || 3)),
+    approval_delay_secs: Math.max(0, Math.round(g("approval_delay_secs") || 0)),
+    spread_multiplier: Math.max(1, g("spread_multiplier") || 1),
+    fee_dollars: Math.max(0, g("fee_dollars") || 0),
+    random_controls: Math.max(0, Math.round(g("random_controls") || 0)),
+    bootstrap_iters: Math.max(0, Math.round(g("bootstrap_iters") || 0)),
+    research_expense_dollars: Math.max(0, g("research_expense_dollars") || 0),
+    feed_filter: f.elements.feed_filter?.value || "any",
+  };
+}
+function btConfigPayload() {
+  readBtForm();
+  return {
+    cap_cents: Math.round(btParams.cap_dollars * 100),
+    starting_cash_cents: Math.round(btParams.starting_cash_dollars * 100),
+    hold_sessions: btParams.hold_sessions,
+    approval_delay_secs: btParams.approval_delay_secs,
+    spread_multiplier: btParams.spread_multiplier,
+    fee_cents_per_contract: Math.round(btParams.fee_dollars * 100),
+    random_controls: btParams.random_controls,
+    bootstrap_iters: btParams.bootstrap_iters,
+    research_expense_cents: Math.round(btParams.research_expense_dollars * 100),
+    feed_filter: btParams.feed_filter,
+  };
+}
+function backtestView() {
+  const r = btReport;
+  const inp = (name, label, val, step = "any") =>
+    '<label class="field" style="margin:0"><small>' +
+    esc(label) +
+    '</small><input type="number" step="' +
+    step +
+    '" name="' +
+    name +
+    '" value="' +
+    esc(val) +
+    '"></label>';
+  const formCard = card(
+    "Replay parameters & controls",
+    "Point-in-time frozen decisions, standard 100-share options, and Section 8 validation.",
+    pad(
+      '<form id="btparams" class="grid5">' +
+        inp("cap_dollars", "Cap ($)", btParams.cap_dollars, "50") +
+        inp("starting_cash_dollars", "Start cash ($)", btParams.starting_cash_dollars, "50") +
+        inp("hold_sessions", "Hold sessions", btParams.hold_sessions, "1") +
+        inp("approval_delay_secs", "Delay (sec)", btParams.approval_delay_secs, "1") +
+        inp("spread_multiplier", "Spread mult", btParams.spread_multiplier, "0.25") +
+        inp("fee_dollars", "Fee / ctr ($)", btParams.fee_dollars, "0.05") +
+        inp("random_controls", "Random ctrls", btParams.random_controls, "50") +
+        inp("bootstrap_iters", "Bootstrap", btParams.bootstrap_iters, "50") +
+        inp("research_expense_dollars", "Data cost ($)", btParams.research_expense_dollars, "1") +
+        '<label class="field" style="margin:0"><small>Quote feed</small><select name="feed_filter">' +
+        ["any", "indicative", "confirmed", "synthetic"]
+          .map(
+            (v) =>
+              '<option value="' +
+              v +
+              '"' +
+              (btParams.feed_filter === v ? " selected" : "") +
+              ">" +
+              v +
+              "</option>",
+          )
+          .join("") +
+        "</select></label>" +
+        "</form>",
+    ),
+    tag(
+      "Variants tried: " + (state.variants_tried || 0),
+      (state.variants_tried || 0) > 1 ? "warn" : "neutral",
+    ),
+  );
+  const scenCard = card(
+    "Option scenario & IV calculator",
+    "CRR 1,200-step American tree with midpoint IV inversion, IV crush, and doubled-spread stress.",
+    pad(
+      '<form id="scparams" class="grid5">' +
+        '<label class="field" style="margin:0"><small>Right</small><select name="right"><option value="put"' +
+        (scParams.right === "put" ? " selected" : "") +
+        '>put</option><option value="call"' +
+        (scParams.right === "call" ? " selected" : "") +
+        ">call</option></select></label>" +
+        inp("entry_spot", "Entry spot ($)", scParams.entry_spot, "0.01") +
+        inp("exit_spot", "Exit spot ($)", scParams.exit_spot, "0.01") +
+        inp("strike", "Strike ($)", scParams.strike, "0.5") +
+        inp("entry_days", "Entry DTE", scParams.entry_days, "1") +
+        inp("exit_days", "Exit DTE", scParams.exit_days, "1") +
+        inp("entry_bid", "Bid ($)", scParams.entry_bid, "0.01") +
+        inp("entry_ask", "Ask ($)", scParams.entry_ask, "0.01") +
+        '<label class="field" style="margin:0"><small>Entry IV (blank=solve)</small><input name="entry_iv" placeholder="auto" value="' +
+        esc(scParams.entry_iv) +
+        '"></label>' +
+        inp("iv_shock", "IV drop", scParams.iv_shock, "0.01") +
+        "</form>" +
+        (btScenario
+          ? '<div class="grid4" style="margin-top:14px">' +
+            stat("Solved / Entry IV", (btScenario.entry_iv * 100).toFixed(2) + "%", "Entry theo " + usd(btScenario.entry_theo)) +
+            stat("Exit (IV held)", usd(btScenario.exit_iv_held_theo), "Base exit bid " + usd(btScenario.base_exit_bid)) +
+            stat("Exit (IV crush)", usd(btScenario.exit_iv_crush_theo), "Stress exit bid " + usd(btScenario.stress_exit_bid)) +
+            stat("Base / Stress Net", usd(btScenario.base_net_cents / 100) + " / " + usd(btScenario.stress_net_cents / 100), "Zero-bid " + usd(btScenario.zero_bid_net_cents / 100)) +
+            "</div>"
+          : ""),
+    ),
+    btn("Price scenario", "bt_price", "", "tiny primary"),
+  );
+  const runsCard = state.backtest_runs?.length
+    ? card(
+        "Saved workspace backtest runs",
+        "Isolated from Alpaca Paper orders and fills.",
+        table(
+          ["Run ID", "Dataset", "When", "Capped", "Uncapped", "Chronology", ""],
+          state.backtest_runs.map((x) => [
+            '<span class="mono">' + esc(x.id) + "</span>",
+            wrap(x.dataset_name),
+            dt(x.created_at),
+            usd(x.capped_net_cents / 100) + " (" + x.capped_trades + ")",
+            usd(x.uncapped_net_cents / 100) + " (" + x.uncapped_trades + ")",
+            tag(x.chronology_passed ? "PASS" : "FAIL", x.chronology_passed ? "" : "bad"),
+            btn("Load", "bt_load", x.id, "tiny"),
+          ]),
+        ),
+      )
+    : "";
+
+  let body =
+    title(
+      "Historical backtest",
+      "Point-in-time replay, dual $500-capped vs uncapped ledgers, and Section 8 validation.",
+      btn(btBusy ? "Running…" : "Run sample", "bt_sample", "", "primary", btBusy) +
+        (demo ? "" : btn("Run workspace", "bt_workspace", "", "", btBusy)) +
+        btn("Upload JSON", "bt_upload", "", "", btBusy) +
+        btn("Verify chronology", "bt_verify", "", "", btBusy) +
+        (r ? btn("Export report", "bt_export") : ""),
+    ) + formCard;
+
+  if (!r) {
+    return (
+      body +
+      card(
+        "No backtest loaded yet",
+        "Simulated fills stay isolated from Alpaca Paper.",
+        blank(
+          "Run the point-in-time historical engine",
+          "Run the built-in 16-session sample dataset (covering versioned filings, withdrawals, ticker renames, corporate actions, and $500 cap vs uncapped contracts) or upload your own BacktestDataset JSON.",
+          btn("Run sample backtest", "bt_sample", "", "primary", btBusy),
+        ),
+      ) +
+      scenCard +
+      runsCard
+    );
+  }
+
+  const c = r.capped_ledger,
+    u = r.uncapped_ledger,
+    rc = r.random_controls,
+    chk = r.chronology,
+    activeLedger = btLedger === "uncapped" ? u : c;
+
+  let banners =
+    '<div class="alert ' +
+    (chk.passed ? "" : "error") +
+    '"><b>Chronology prefix-invariance: ' +
+    (chk.passed ? "PASS" : "FAIL") +
+    "</b> · Cutoff " +
+    dt(chk.cutoff) +
+    " · " +
+    chk.checked_decisions +
+    " decisions, " +
+    chk.checked_intents +
+    ' intents · SHA-256 <span class="mono">' +
+    esc(chk.prefix_hash.slice(0, 16)) +
+    "</span></div>";
+  if (r.warnings?.length) {
+    banners +=
+      '<div class="alert">' +
+      r.warnings.map((w) => "• " + esc(w)).join("<br>") +
+      "</div>";
+  }
+
+  const kpis =
+    '<div class="stats">' +
+    stat(
+      "Capped ($" + (r.config.cap_cents / 100).toFixed(0) + ") Net P&L",
+      usd(c.net_pnl_cents / 100),
+      c.total_return_pct.toFixed(2) + "% · " + c.trade_count + " fills · DD " + usd(c.max_drawdown_cents / 100),
+    ) +
+    stat(
+      "Uncapped Net P&L",
+      usd(u.net_pnl_cents / 100),
+      u.total_return_pct.toFixed(2) + "% · " + u.trade_count + " fills · DD " + usd(u.max_drawdown_cents / 100),
+    ) +
+    stat(
+      "Random controls (N=" + rc.iterations + ")",
+      rc.capped_p_value != null ? "p=" + rc.capped_p_value.toFixed(3) : "—",
+      "Capped pct " + (rc.capped_percentile != null ? rc.capped_percentile.toFixed(1) + "%" : "—") + " · Uncap p=" + (rc.uncapped_p_value != null ? rc.uncapped_p_value.toFixed(3) : "—"),
+    ) +
+    stat(
+      "Combined ex-research cost",
+      usd(r.combined_capped_net_cents / 100),
+      "Uncapped " + usd(r.combined_uncapped_net_cents / 100) + " · Cost " + usd(r.research_expense_cents / 100),
+    ) +
+    "</div>";
+
+  const ledgerComp = card(
+    "Dual ledger & equity curve",
+    r.dataset_name + " · Simulated research only (never enters Alpaca tables)",
+    equitySvg(c, u) +
+      table(
+        ["Metric", c.label, u.label],
+        [
+          ["Starting cash", usd(c.starting_cash_cents / 100), usd(u.starting_cash_cents / 100)],
+          ["Ending equity", usd(c.ending_equity_cents / 100), usd(u.ending_equity_cents / 100)],
+          ["Gross P&L", usd(c.gross_pnl_cents / 100), usd(u.gross_pnl_cents / 100)],
+          ["Total fees", usd(c.total_fees_cents / 100), usd(u.total_fees_cents / 100)],
+          ["Net P&L", usd(c.net_pnl_cents / 100), usd(u.net_pnl_cents / 100)],
+          ["Premium deployed", usd(c.total_premium_deployed_cents / 100), usd(u.total_premium_deployed_cents / 100)],
+          ["Premium loss (sum losers)", usd(c.premium_loss_cents / 100), usd(u.premium_loss_cents / 100)],
+          ["Max drawdown", usd(c.max_drawdown_cents / 100) + " (" + c.max_drawdown_pct.toFixed(2) + "%)", usd(u.max_drawdown_cents / 100) + " (" + u.max_drawdown_pct.toFixed(2) + "%)"],
+          ["Idle cash %", c.idle_cash_pct.toFixed(1) + "%", u.idle_cash_pct.toFixed(1) + "%"],
+          ["Trades (W / L · Win%)", c.trade_count + " (" + c.wins + "/" + c.losses + " · " + c.win_rate.toFixed(0) + "%)", u.trade_count + " (" + u.wins + "/" + u.losses + " · " + u.win_rate.toFixed(0) + "%)"],
+          ["Profit factor", c.profit_factor != null ? c.profit_factor.toFixed(2) : "—", u.profit_factor != null ? u.profit_factor.toFixed(2) : "—"],
+          ["Combined ex-data cost", usd(r.combined_capped_net_cents / 100), usd(r.combined_uncapped_net_cents / 100)],
+        ],
+      ),
+  );
+
+  const funnelCard = card(
+    "Conversion funnel & rejections",
+    "Instrument selection precedes affordability; rejections are preserved.",
+    table(
+      ["Stage / Gate", "Capped", "Uncapped"],
+      [
+        ["Total observations", c.funnel.total_observations, u.funnel.total_observations],
+        ["Verified + fresh event", c.funnel.verified_with_event, u.funnel.verified_with_event],
+        ["Optionable", c.funnel.optionable, u.funnel.optionable],
+        ["Liquid", c.funnel.liquid, u.funnel.liquid],
+        ["Positive base & stress edge", c.funnel.positive_edge, u.funnel.positive_edge],
+        ["Affordable", c.funnel.affordable, u.funnel.affordable],
+        ["Risk eligible", c.funnel.risk_eligible, u.funnel.risk_eligible],
+        ["Attempted entries", c.funnel.attempted_entries, u.funnel.attempted_entries],
+        ["Filled entries", c.funnel.filled_entries, u.funnel.filled_entries],
+        ["Unfilled limits / Missing quotes", c.funnel.unfilled_limits + " / " + c.funnel.missing_quotes, u.funnel.unfilled_limits + " / " + u.funnel.missing_quotes],
+        ["Unfilled exits / Partial fills", c.funnel.unfilled_exits + " / " + c.funnel.partial_fills, u.funnel.unfilled_exits + " / " + u.funnel.partial_fills],
+        ...Array.from(
+          new Set([
+            ...Object.keys(c.funnel.rejections_by_reason || {}),
+            ...Object.keys(u.funnel.rejections_by_reason || {}),
+          ]),
+        )
+          .sort()
+          .map((k) => [
+            "Rejected: " + esc(k),
+            c.funnel.rejections_by_reason?.[k] || 0,
+            u.funnel.rejections_by_reason?.[k] || 0,
+          ]),
+      ],
+    ),
+  );
+
+  const bootCard = card(
+    "Date-block bootstrap CIs",
+    "Block length >= max(3, hold sessions).",
+    table(
+      ["Metric", "Mean", "2.5%", "Median", "97.5%", "Includes 0?"],
+      r.bootstrap.map((b) => [
+        "<b>" + esc(b.metric) + "</b>",
+        b.mean != null ? b.mean.toFixed(2) : "—",
+        b.p02_5 != null ? b.p02_5.toFixed(2) : "—",
+        b.p50 != null ? b.p50.toFixed(2) : "—",
+        b.p97_5 != null ? b.p97_5.toFixed(2) : "—",
+        tag(b.ci95_includes_zero ? "Yes" : "No", b.ci95_includes_zero ? "warn" : ""),
+      ]),
+    ),
+  );
+
+  const concCard = card(
+    "Concentration, ex-top-5 & execution stress",
+    "Matched controls median: capped " +
+      (rc.capped_ctrl_median_cents != null ? usd(rc.capped_ctrl_median_cents / 100) : "—") +
+      ", uncapped " +
+      (rc.uncapped_ctrl_median_cents != null ? usd(rc.uncapped_ctrl_median_cents / 100) : "—"),
+    pad(
+      kpi("Top-1 / Top-5 issuer share (capped)", tag(r.concentration_capped.top1_issuer_share_pct.toFixed(1) + "% / " + r.concentration_capped.top5_issuer_share_pct.toFixed(1) + "%", "neutral")) +
+        kpi("Top matter share / HHI (capped)", tag(r.concentration_capped.top_matter_share_pct.toFixed(1) + "% / " + r.concentration_capped.issuer_hhi.toFixed(2), "neutral")) +
+        kpi("Ex-top-5 net P&L (capped / uncapped)", tag(usd(r.concentration_capped.ex_top5_capped_net_cents / 100) + " / " + usd(r.concentration_uncapped.ex_top5_uncapped_net_cents / 100), "neutral")),
+    ) +
+      table(
+        ["Stress test", "Delay", "Spread", "Capped net", "Uncapped net", "Fills"],
+        r.sensitivity.map((s) => [
+          "<b>" + esc(s.label) + "</b>",
+          s.delay_secs + "s",
+          s.spread_multiplier.toFixed(2) + "x",
+          usd(s.capped_net_cents / 100),
+          usd(s.uncapped_net_cents / 100),
+          s.capped_fills + " / " + s.uncapped_fills,
+        ]),
+      ),
+  );
+
+  const wfCard = card(
+    "Walk-forward purged cross-validation",
+    r.walk_forward.note,
+    r.walk_forward.folds.length
+      ? table(
+          ["Fold", "Train", "Test", "Train/Purged/Embargo", "Test Obs", "OOS IC", "OOS Spread", "Capped", "Uncapped"],
+          [
+            ...r.walk_forward.folds.map((f) => [
+              f.fold,
+              esc(f.train_start) + " → " + esc(f.train_end),
+              esc(f.test_start) + " → " + esc(f.test_end),
+              f.train_obs + " / " + f.purged_obs + " / " + f.embargoed_obs,
+              f.test_obs,
+              num(f.test_mean_ic, 3),
+              num(f.test_mean_spread_bps, 1),
+              usd(f.test_capped_net_cents / 100),
+              usd(f.test_uncapped_net_cents / 100),
+            ]),
+            [
+              "<b>Pooled OOS</b>",
+              "—",
+              "—",
+              "—",
+              "—",
+              num(r.walk_forward.pooled_oos_ic, 3),
+              num(r.walk_forward.pooled_oos_spread_bps, 1),
+              usd(r.walk_forward.pooled_oos_capped_net_cents / 100),
+              usd(r.walk_forward.pooled_oos_uncapped_net_cents / 100),
+            ],
+          ],
+        )
+      : blank("Too few dates", r.walk_forward.note),
+  );
+
+  const modelCard = card(
+    "Model & signal family comparison",
+    "Evaluated at identical cutoffs on the frozen universe (equal-weight benchmark: " +
+      (rc.equal_weight_universe_bps != null ? rc.equal_weight_universe_bps.toFixed(1) + " bp" : "—") +
+      ").",
+    table(
+      ["Model / Family", "Obs", "Matched", "IC dates", "Mean IC", "Spread dates", "Spread (bp)", "Coverage"],
+      r.model_comparison.map((m) => [
+        "<b>" + esc(m.name) + "</b>",
+        m.observations,
+        m.matched_outcomes,
+        m.ic_dates,
+        num(m.mean_ic, 3),
+        m.spread_dates,
+        num(m.mean_spread_bps, 1),
+        m.coverage_pct.toFixed(1) + "%",
+      ]),
+    ),
+  );
+
+  const tradesCard = card(
+    "Simulated research trades (" + activeLedger.label + ")",
+    "Historical simulated fills never enter Alpaca order or fill tables.",
+    activeLedger.trades.length
+      ? table(
+          ["#", "Contract", "Entry", "Exit", "Entry Ask", "Exit Bid", "Fees", "Net P&L", "Status / Reason"],
+          activeLedger.trades.map((tr) => [
+            tr.seq,
+            "<b>" + esc(tr.option_symbol) + "</b><br><small>" + esc(tr.sector) + " · " + esc(tr.feed) + "</small>",
+            dt(tr.entry_at),
+            tr.exit_at ? dt(tr.exit_at) : "Open MTM",
+            usd(tr.entry_ask_cents / 100),
+            usd(tr.exit_bid_cents / 100),
+            usd(tr.fees_cents / 100),
+            num(tr.net_pnl_cents / 100, 2),
+            tag(tr.status + " · " + tr.exit_reason, tr.net_pnl_cents > 0 ? "" : "warn"),
+          ]),
+        )
+      : blank("No simulated fills", "Inspect the conversion funnel rejections above."),
+    btn(btLedger === "capped" ? "Show uncapped trades" : "Show capped trades", "bt_toggle", "", "tiny"),
+  );
+
+  return (
+    body +
+    banners +
+    kpis +
+    '<div class="half">' +
+    ledgerComp +
+    funnelCard +
+    '</div><div class="half">' +
+    bootCard +
+    concCard +
+    "</div>" +
+    wfCard +
+    modelCard +
+    tradesCard +
+    scenCard +
+    runsCard
+  );
+}
 function agent() {
   const controls = pad(
-    '<p>Runs against local Ollama. Only use public notes. The agent cannot place trades.</p><label class="field">Optional public evidence<textarea maxlength="3500" rows="5" id="note" placeholder="Paste disclosure excerpts or a question to investigate.">' +
+    '<p>Runs against local Ollama. Only use public notes. Backtest audit can invoke read-only MCP tools. The agent cannot place trades.</p><label class="field">Optional public evidence<textarea maxlength="3500" rows="5" id="note" placeholder="Paste disclosure excerpts or a question to investigate.">' +
       esc(note) +
       '</textarea></label><div class="actions">' +
       btn("Daily brief", "daily", "", "primary", state.llm_busy) +
       btn("Weekend review", "research", "", "", state.llm_busy) +
+      btn("Backtest audit (MCP)", "backtest", "", "", state.llm_busy) +
       btn("Check model", "probe", "", "", state.llm_busy) +
       "</div>",
+  );
+  const mcpCard = card(
+    "MCP read-only research server",
+    "Callable by external MCP hosts or the local Ollama backtest audit.",
+    pad(
+      '<p class="path">DeepGreen --mcp' +
+        (demo ? "" : " --data " + esc(state.directory)) +
+        "</p><p style='margin:10px 0'>Exposes only read-only tools: run_backtest, verify_backtest_chronology, list_backtest_runs, get_backtest_run, price_option_scenario, get_research_summary.</p>" +
+        btn("Inspect MCP schema", "mcp_tools", "", "tiny") +
+        (mcpTools
+          ? '<div style="margin-top:12px">' +
+            mcpTools
+              .map(
+                (t) =>
+                  '<div class="rule"><b>' +
+                  esc(t.name) +
+                  "</b><br><small>" +
+                  esc(t.description) +
+                  "</small></div>",
+              )
+              .join("") +
+            "</div>"
+          : ""),
+    ),
   );
   return (
     title(
@@ -581,7 +1079,7 @@ function agent() {
       state.llm_busy
         ? "Working locally…"
         : state.config.model + " · 127.0.0.1:11434",
-      go(7, "Model settings"),
+      go(8, "Model settings"),
     ) +
     '<div class="cols">' +
     stack(
@@ -589,8 +1087,15 @@ function agent() {
         state.briefs
           .map((b) =>
             card(
-              b.kind === "daily" ? "Daily brief" : "Weekend review",
-              dt(b.at) + " · " + b.model,
+              b.kind === "daily"
+                ? "Daily brief"
+                : b.kind === "backtest"
+                  ? "Backtest audit (MCP)"
+                  : "Weekend review",
+              dt(b.at) +
+                " · " +
+                b.model +
+                (b.mcp_tools?.length ? " · MCP: " + b.mcp_tools.join(", ") : ""),
               pad(
                 '<div class="brief">' +
                   ["summary", "risk", "next_test"]
@@ -609,7 +1114,7 @@ function agent() {
           )
           .join(""),
     ) +
-    stack(logs(4)) +
+    stack(mcpCard + logs(4)) +
     "</div>"
   );
 }
@@ -738,7 +1243,7 @@ function settings() {
   );
 }
 function render() {
-  if (demo && tab === 7) {
+  if (demo && tab === 8) {
     tab = 0;
   }
   $("mode").textContent = demo ? "Sample" : "Alpaca Paper";
@@ -746,7 +1251,7 @@ function render() {
   $("swap").textContent = demo ? "Return to desk" : "Explore sample";
   $("tabs").innerHTML = titles
     .map((s, i) =>
-      demo && i === 7 ? "" : btn(s, "nav", i, tab === i ? "on" : ""),
+      demo && i === 8 ? "" : btn(s, "nav", i, tab === i ? "on" : ""),
     )
     .join("");
   let html = demo
@@ -794,6 +1299,7 @@ function render() {
     broker,
     filings,
     research,
+    backtestView,
     agent,
     () =>
       title(
@@ -813,7 +1319,12 @@ async function refresh(force = true) {
     if (id !== seq) return;
     state = v;
     $("status").innerHTML = "";
-    if (force || !(tab === 7 || document.activeElement === $("note"))) render();
+    const editing =
+      tab === 8 ||
+      tab === 5 ||
+      document.activeElement === $("note") ||
+      Boolean(document.activeElement?.closest?.("input,select,textarea"));
+    if (force || !editing) render();
   } catch (e) {
     $("status").innerHTML =
       '<div class="alert error">Disconnected · ' + esc(e.message) + "</div>";
@@ -830,11 +1341,104 @@ async function action(a, k) {
     demo = !demo;
     tab = 0;
     note = "";
+    btReport = null;
     await refresh();
     return;
   }
   if (a === "import") {
     $("upload").click();
+    return;
+  }
+  if (a === "bt_upload") {
+    $("btupload").click();
+    return;
+  }
+  if (a === "bt_toggle") {
+    btLedger = btLedger === "capped" ? "uncapped" : "capped";
+    render();
+    return;
+  }
+  if (a === "bt_export" && btReport) {
+    const u = URL.createObjectURL(
+      new Blob([JSON.stringify(btReport, null, 2)], { type: "application/json" }),
+    );
+    const el = document.createElement("a");
+    el.href = u;
+    el.download = "DeepGreen-Backtest-" + btReport.id + ".json";
+    el.click();
+    setTimeout(() => URL.revokeObjectURL(u), 5000);
+    return;
+  }
+  if (a === "bt_sample" || a === "bt_workspace" || a === "bt_verify") {
+    const config = btConfigPayload();
+    btBusy = true;
+    render();
+    try {
+      const src = a === "bt_workspace" ? "workspace" : "sample";
+      if (a === "bt_verify") {
+        const res = await request("backtest_verify", { source: src });
+        toast(res.message + " (SHA " + res.chronology.prefix_hash.slice(0, 12) + ")");
+      } else {
+        const res = await request("backtest_run", { source: src, config });
+        btReport = res.report;
+        toast(res.message);
+      }
+    } finally {
+      btBusy = false;
+    }
+    await refresh();
+    return;
+  }
+  if (a === "bt_load") {
+    const res = await request("backtest_get", { id: k });
+    btReport = res.report;
+    toast("Loaded backtest " + k);
+    render();
+    return;
+  }
+  if (a === "bt_price") {
+    const f = $("scparams");
+    if (f) {
+      const g = (n) => Number(f.elements[n]?.value);
+      scParams = {
+        right: f.elements.right.value,
+        entry_spot: g("entry_spot"),
+        exit_spot: g("exit_spot"),
+        strike: g("strike"),
+        entry_days: Math.round(g("entry_days")),
+        exit_days: Math.round(g("exit_days")),
+        entry_bid: g("entry_bid"),
+        entry_ask: g("entry_ask"),
+        entry_iv: f.elements.entry_iv.value.trim(),
+        iv_shock: g("iv_shock"),
+        spread_multiplier: 2.0,
+        fees_dollars: 0,
+      };
+    }
+    const input = {
+      right: scParams.right,
+      entry_spot: scParams.entry_spot,
+      exit_spot: scParams.exit_spot,
+      strike: scParams.strike,
+      entry_days: scParams.entry_days,
+      exit_days: scParams.exit_days,
+      entry_bid: scParams.entry_bid,
+      entry_ask: scParams.entry_ask,
+      iv_shock: scParams.iv_shock,
+      spread_multiplier: 2.0,
+      ...(scParams.entry_iv ? { entry_iv: Number(scParams.entry_iv) } : {}),
+    };
+    const res = await request("price_scenario", { input });
+    btScenario = res.scenario;
+    toast("Scenario priced");
+    render();
+    return;
+  }
+  if (a === "mcp_tools") {
+    const res = await request("mcp_tools");
+    mcpTools = res.tools;
+    toast("Loaded " + mcpTools.length + " read-only MCP tools");
+    render();
     return;
   }
   if (a === "export") {
@@ -923,6 +1527,32 @@ $("upload").onchange = async (e) => {
     toast(e.message, true);
   } finally {
     e.target.value = "";
+  }
+};
+$("btupload").onchange = async (e) => {
+  const file = e.target.files[0];
+  if (!file) return;
+  btBusy = true;
+  render();
+  try {
+    if (file.size > 16000000) throw Error("Dataset limit is 16 MB");
+    const parsed = JSON.parse(await file.text());
+    const config = btConfigPayload();
+    const res = await request("backtest_run", {
+      source: "dataset",
+      dataset: parsed,
+      archive: !demo,
+      config,
+    });
+    btReport = res.report;
+    toast(res.message);
+    await refresh();
+  } catch (err) {
+    toast(err.message, true);
+  } finally {
+    btBusy = false;
+    e.target.value = "";
+    render();
   }
 };
 function clock() {

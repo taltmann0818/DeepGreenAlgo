@@ -334,3 +334,91 @@ fn legacy_tft_bridge_preserves_ties_and_requires_review() {
     let bad = src.replace("EXMPLA", "EXMPLD");
     assert!(forecast::convert(serde_json::from_str(&bad).unwrap(), DEMO_START).is_err());
 }
+
+#[test]
+fn implied_vol_and_section6_worked_example_match() {
+    use crate::pricing::{evaluate_scenario, implied_vol, ScenarioInput};
+    let iv = implied_vol("put", 10.0, 10.0, 35, 0.4764, 0.04, 1200).unwrap();
+    assert!((iv - 0.40).abs() < 0.001, "solved iv={iv}");
+    assert!(implied_vol("put", 10.0, 10.0, 35, 10.5, 0.04, 1200).is_err());
+    let out = evaluate_scenario(&ScenarioInput {
+        right: "put".into(),
+        entry_spot: 10.0,
+        exit_spot: 9.70,
+        strike: 10.0,
+        entry_days: 35,
+        exit_days: 28,
+        rate: 0.04,
+        entry_bid: 0.46,
+        entry_ask: 0.49,
+        entry_iv: Some(0.40),
+        iv_shock: 0.16,
+        spread_multiplier: 2.0,
+        contracts: 1,
+        multiplier: 100,
+        fees_cents: 0,
+        steps: 1200,
+    })
+    .unwrap();
+    assert!((out.entry_theo - 0.4764).abs() < 0.0001);
+    assert!((out.exit_iv_held_theo - 0.5853).abs() < 0.0001);
+    assert!((out.exit_iv_crush_theo - 0.4215).abs() < 0.0001);
+    // Entry $0.49, exit bid ~$0.4065 -> loss around $8-9 per contract
+    assert!(out.stress_net_cents < -700 && out.stress_net_cents > -1200);
+}
+
+#[test]
+fn backtest_persists_in_isolated_tables_and_never_touches_alpaca_ledger() {
+    let t = DEMO_START;
+    let a = Arc::new(desk(t));
+    let res = dispatch(
+        &a,
+        &json!({
+            "action": "backtest_run",
+            "source": "sample",
+            "config": { "random_controls": 20, "bootstrap_iters": 20, "approval_delay_secs": 60 }
+        }),
+    )
+    .unwrap();
+    let run_id = res["report"]["id"].as_str().unwrap();
+    assert!(res["report"]["chronology"]["passed"] == true);
+    assert!(
+        res["report"]["uncapped_ledger"]["funnel"]["unfilled_limits"]
+            .as_u64()
+            .unwrap()
+            > 0
+    );
+    let db = a.db().unwrap();
+    assert_eq!(db.list_backtest_runs(10).unwrap().len(), 1);
+    assert!(db.get_backtest_run(run_id).unwrap().is_some());
+    assert_eq!(db.variants_tried().unwrap(), 1);
+    // Alpaca operational tables must remain strictly isolated and untouched by simulated runs
+    let count = |table: &str| -> i64 {
+        db.conn
+            .query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |r| r.get(0))
+            .unwrap()
+    };
+    assert_eq!(count("orders"), 0);
+    assert_eq!(count("fills"), 0);
+    assert_eq!(count("intents"), 0);
+    assert_eq!(count("equity_history"), 0);
+}
+
+#[test]
+fn backtest_chronology_handles_announced_future_effective_corporate_actions() {
+    let mut ds = backtest::BacktestDataset::example();
+    // Action announced BEFORE cutoff (session 4) effective AFTER cutoff (session 7)
+    let t_s4 = ds.decisions[4 * 12].at;
+    let t_s7 = ds.decisions[7 * 12].at;
+    ds.corporate_actions.push(backtest::CorporateAction {
+        issuer_or_ticker: "ISS-ALDR".into(),
+        effective_at: t_s7,
+        known_at: Some(t_s4 - 600),
+        kind: "split".into(),
+        factor: Some(2.0),
+        note: "Announced 2-for-1 split effective after cutoff".into(),
+    });
+    let chk =
+        backtest::verify_chronology(&ds, &backtest::BacktestConfig::default(), Some(t_s4)).unwrap();
+    assert!(chk.passed, "{:?}", chk.mismatches);
+}

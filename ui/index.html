@@ -223,6 +223,25 @@
         grid-template-columns: repeat(2, minmax(0, 1fr));
         gap: 18px;
       }
+      .grid4 {
+        display: grid;
+        grid-template-columns: repeat(4, minmax(0, 1fr));
+        gap: 12px;
+      }
+      .grid5 {
+        display: grid;
+        grid-template-columns: repeat(5, minmax(0, 1fr));
+        gap: 12px;
+      }
+      .chartbox {
+        padding: 16px 22px;
+        border-bottom: 1px solid var(--line);
+      }
+      .chartbox svg {
+        width: 100%;
+        height: 150px;
+        display: block;
+      }
       .card,
       .stats {
         border: 1px solid var(--line);
@@ -523,7 +542,9 @@
         .stat {
           padding: 14px;
         }
-        .half {
+        .half,
+        .grid4,
+        .grid5 {
           grid-template-columns: 1fr;
         }
         nav {
@@ -613,6 +634,7 @@
     </footer>
     <div id="toast" role="status" hidden></div>
     <input id="upload" type="file" accept=".json,application/json" hidden />
+    <input id="btupload" type="file" accept=".json,application/json" hidden />
     <script src="/app.js"></script>
   </body>
 </html>

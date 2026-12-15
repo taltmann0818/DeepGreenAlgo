@@ -1,8 +1,11 @@
 //! One local operator, one process, one writable paper ledger.
 mod alpaca;
+mod backtest;
+mod calendar;
 mod engine;
 mod environment;
 mod forecast;
+mod mcp;
 mod ops;
 mod pricing;
 mod sources;
@@ -107,7 +110,7 @@ impl App {
         }
     }
     fn start(self: &Arc<Self>, job: &str, note: String) -> R<()> {
-        if !matches!(job, "research" | "daily" | "sec" | "probe") {
+        if !matches!(job, "research" | "daily" | "backtest" | "sec" | "probe") {
             return Err("Unknown job".into());
         }
         let sec = job == "sec";
@@ -228,8 +231,97 @@ fn dispatch(app: &Arc<App>, v: &Value) -> R<Value> {
                 "current": stats,
                 "weekend": get(&db.conn,"weekend",Value::Null)?,
                 "filings": db.filings()?,
-                "briefs": load::<Value>(&db.conn,"SELECT v FROM briefs ORDER BY id DESC LIMIT 14")?
+                "briefs": load::<Value>(&db.conn,"SELECT v FROM briefs ORDER BY id DESC LIMIT 14")?,
+                "backtest_runs": db.list_backtest_runs(15)?
             }));
+        }
+        "backtest_run" => {
+            let source = v["source"].as_str().unwrap_or("sample");
+            let ds = match source {
+                "sample" => backtest::BacktestDataset::example(),
+                "workspace" => app.db()?.workspace_backtest_dataset(t)?,
+                "dataset" => {
+                    let bytes = serde_json::to_vec(&v["dataset"]).map_err(err)?;
+                    let parsed = backtest::load_dataset_or_batch(&bytes, "Uploaded dataset")?;
+                    if !app.demo && v["archive"].as_bool() == Some(true) {
+                        app.db()?.archive_backtest_dataset(&parsed)?;
+                    }
+                    parsed
+                }
+                _ => return Err("Use source 'sample', 'workspace', or 'dataset'".into()),
+            };
+            let mut cfg = backtest::BacktestConfig::default();
+            if let Some(obj) = v.get("config").and_then(Value::as_object) {
+                let mut merged = serde_json::to_value(&cfg).map_err(err)?;
+                if let Some(m) = merged.as_object_mut() {
+                    for (k, val) in obj {
+                        m.insert(k.clone(), val.clone());
+                    }
+                }
+                cfg = serde_json::from_value(merged).map_err(err)?;
+            }
+            if !app.demo {
+                cfg.variants_tried = app.db()?.next_variant_count()?;
+            }
+            let report = backtest::run_backtest(&ds, &cfg)?;
+            if !app.demo {
+                app.db()?.save_backtest_run(&report, t)?;
+            }
+            return Ok(json!({
+                "message": format!(
+                    "Backtest {} · capped {}c ({} fills) · uncapped {}c ({} fills)",
+                    report.id,
+                    report.capped_ledger.net_pnl_cents,
+                    report.capped_ledger.trade_count,
+                    report.uncapped_ledger.net_pnl_cents,
+                    report.uncapped_ledger.trade_count
+                ),
+                "report": report
+            }));
+        }
+        "backtest_verify" => {
+            let source = v["source"].as_str().unwrap_or("sample");
+            let ds = match source {
+                "sample" => backtest::BacktestDataset::example(),
+                "workspace" => app.db()?.workspace_backtest_dataset(t)?,
+                "dataset" => {
+                    let bytes = serde_json::to_vec(&v["dataset"]).map_err(err)?;
+                    backtest::load_dataset_or_batch(&bytes, "Uploaded dataset")?
+                }
+                _ => return Err("Use source 'sample', 'workspace', or 'dataset'".into()),
+            };
+            let cutoff = v["cutoff"].as_i64();
+            let chk = backtest::verify_chronology(&ds, &backtest::BacktestConfig::default(), cutoff)?;
+            return Ok(json!({
+                "message": if chk.passed {
+                    "Chronology prefix-invariance PASSED"
+                } else {
+                    "Chronology prefix-invariance FAILED"
+                },
+                "chronology": chk
+            }));
+        }
+        "backtest_get" => {
+            let id = v["id"].as_str().ok_or("Missing backtest run id")?;
+            let Some(report) = app.db()?.get_backtest_run(id)? else {
+                return Err("Backtest run not found".into());
+            };
+            return Ok(json!({ "report": report }));
+        }
+        "price_scenario" => {
+            let input: pricing::ScenarioInput =
+                serde_json::from_value(v["input"].clone()).map_err(err)?;
+            let out = pricing::evaluate_scenario(&input)?;
+            return Ok(json!({ "message": "Scenario priced", "scenario": out }));
+        }
+        "mcp_tools" => {
+            return Ok(json!({ "tools": mcp::tool_definitions() }));
+        }
+        "mcp_call" => {
+            let name = v["name"].as_str().ok_or("Missing MCP tool name")?;
+            let args = v.get("arguments").unwrap_or(&Value::Null);
+            let out = mcp::call_tool(app, name, args)?;
+            return Ok(json!({ "message": format!("MCP {name} completed"), "result": out }));
         }
         "tick" => {
             app.tick()?;
@@ -241,6 +333,10 @@ fn dispatch(app: &Arc<App>, v: &Value) -> R<Value> {
             "Paper entry controls updated".into()
         }
         "import" if !app.demo => {
+            let batch_bytes = serde_json::to_vec(&v["batch"]).map_err(err)?;
+            if batch_bytes.len() > 4_000_000 {
+                return Err("Import batch exceeds 4 MB limit".into());
+            }
             let n = app
                 .db()?
                 .save_batch(serde_json::from_value(v["batch"].clone()).map_err(err)?, t)?;
@@ -258,7 +354,7 @@ fn dispatch(app: &Arc<App>, v: &Value) -> R<Value> {
             }
             "Saved local preferences".into()
         }
-        "research" | "daily" | "probe" | "sec" => {
+        "research" | "daily" | "backtest" | "probe" | "sec" => {
             if action == "sec" {
                 let last = get(&app.db()?.conn, "last_attempt", 0i64)?;
                 if t - last < 60 {
@@ -321,10 +417,10 @@ fn serve(mut req: Request, token: &str, normal: &Arc<App>, demo: &Arc<App>) {
     let result = (|| -> R<Value> {
         let mut body = String::new();
         req.as_reader()
-            .take(4_100_001)
+            .take(16_100_001)
             .read_to_string(&mut body)
             .map_err(err)?;
-        if body.len() > 4_100_000 {
+        if body.len() > 16_100_000 {
             return Err("File too large".into());
         }
         let v: Value = serde_json::from_str(&body).map_err(err)?;
@@ -388,11 +484,38 @@ fn default_root() -> R<PathBuf> {
 fn run() -> R<()> {
     let mut args: Vec<_> = std::env::args().skip(1).collect();
     if args.first().is_some_and(|a| a == "--help") {
-        println!("DeepGreen [--env-file PATH | --no-env] [--init-env | --check-env | --headless | --self-test] [--data PATH]\nDeepGreen --price put|call SPOT STRIKE DAYS IV RATE\nDeepGreen --from-tft INPUT.json OUTPUT.json\nDeepGreen --tft-check MODEL_DIR\nDeepGreen --tft-example OUTPUT.json\nDeepGreen --tft-run MODEL_DIR INPUT.json OUTPUT.json\n{}", sources::USAGE);
+        println!("DeepGreen [--env-file PATH | --no-env] [--init-env | --check-env | --headless | --self-test | --mcp] [--data PATH]\nDeepGreen --price put|call SPOT STRIKE DAYS IV RATE\nDeepGreen --from-tft INPUT.json OUTPUT.json\nDeepGreen --tft-check MODEL_DIR\nDeepGreen --tft-example OUTPUT.json\nDeepGreen --tft-run MODEL_DIR INPUT.json OUTPUT.json\nDeepGreen --backtest-example OUTPUT.json\nDeepGreen --backtest INPUT.json OUTPUT.json [--cap-cents N] [--controls N] [--delay-secs N] [--spread-mult F] [--research-cost-cents N] [--hold-sessions N]\nDeepGreen --backtest-verify INPUT.json [--cutoff UNIX_SECS]\n{}", sources::USAGE);
         return Ok(());
     }
     if environment::configure(&mut args)? {
         return Ok(());
+    }
+    if args.first().is_some_and(|x| x == "--mcp") {
+        let mut rest = &args[1..];
+        let mut custom_root = None;
+        while let Some((flag, tail)) = rest.split_first() {
+            match flag.as_str() {
+                "--data"
+                    if tail
+                        .first()
+                        .is_some_and(|v| !v.is_empty() && !v.starts_with("--")) =>
+                {
+                    custom_root = Some(PathBuf::from(&tail[0]));
+                    rest = &tail[1..];
+                }
+                _ => return Err("Use DeepGreen --mcp [--data PATH]".into()),
+            }
+        }
+        let root = match custom_root {
+            Some(p) => p,
+            None => default_root()?,
+        };
+        ops::ensure_dirs(&root)?;
+        let app = Arc::new(App::new(root, false)?);
+        return mcp::serve_stdio(&app);
+    }
+    if args.first().is_some_and(|x| matches!(x.as_str(), "--backtest" | "--backtest-example" | "--backtest-verify")) {
+        return backtest::run_cli(&args);
     }
     if args.first().is_some_and(|x| x == "--fetch") {
         return sources::fetch(&args[1..]);
@@ -431,7 +554,17 @@ fn run() -> R<()> {
         if snap["rankings"].as_array().is_none_or(|r| r.len() != 10) {
             return Err("Sample failed".into());
         }
-        println!("DeepGreen 0.2.1 · TFT configuration, SQLite and ten-instrument sample passed. No broker access.");
+        let bt_ds = backtest::BacktestDataset::example();
+        let bt_cfg = backtest::BacktestConfig {
+            random_controls: 20,
+            bootstrap_iters: 20,
+            ..Default::default()
+        };
+        let bt_rep = backtest::run_backtest(&bt_ds, &bt_cfg)?;
+        if !bt_rep.chronology.passed {
+            return Err("Backtest chronology check failed".into());
+        }
+        println!("DeepGreen 0.2.1 · TFT configuration, SQLite, ten-instrument sample, and historical backtest engine passed. No broker access.");
         return Ok(());
     }
     let root = if let Some(i) = args.iter().position(|v| v == "--data") {

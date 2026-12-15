@@ -11,7 +11,7 @@ target=aarch64-apple-darwin
 cargo test --locked --target-dir target --target "$target"
 cargo build --release --locked --target-dir target --target "$target"
 exe="target/$target/release/DeepGreen"
-xcrun lipo -verify_arch arm64 "$exe"
+xcrun lipo "$exe" -verify_arch arm64
 /usr/bin/codesign --verify --strict "$exe"
 "$exe" --self-test
 if [[ -n "${DG_ORT_LIBRARY:-}" || -f "$(dirname "$exe")/libonnxruntime.dylib" ]]; then

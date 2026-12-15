@@ -1,4 +1,7 @@
-use crate::engine::*;
+use crate::{
+    backtest::{BacktestDataset, BacktestReport, EventVersion, HistoricalOptionQuote, HistoricalStockQuote},
+    engine::*,
+};
 use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -138,7 +141,11 @@ impl Store {
  CREATE TABLE IF NOT EXISTS labels(k TEXT PRIMARY KEY,v TEXT NOT NULL);
  CREATE TABLE IF NOT EXISTS log(id INTEGER PRIMARY KEY,t INTEGER NOT NULL,kind TEXT NOT NULL,detail TEXT NOT NULL);
  CREATE TABLE IF NOT EXISTS filings(k TEXT PRIMARY KEY,t INTEGER NOT NULL,v TEXT NOT NULL);
- CREATE TABLE IF NOT EXISTS briefs(id INTEGER PRIMARY KEY,t INTEGER NOT NULL,v TEXT NOT NULL);").map_err(err)?;
+ CREATE TABLE IF NOT EXISTS briefs(id INTEGER PRIMARY KEY,t INTEGER NOT NULL,v TEXT NOT NULL);
+ CREATE TABLE IF NOT EXISTS backtest_runs(id TEXT PRIMARY KEY,created_at INTEGER NOT NULL,name TEXT NOT NULL,config_json TEXT NOT NULL,summary_json TEXT NOT NULL,report_json TEXT NOT NULL);
+ CREATE TABLE IF NOT EXISTS backtest_trades(run_id TEXT NOT NULL,ledger TEXT NOT NULL,seq INTEGER NOT NULL,detail_json TEXT NOT NULL,PRIMARY KEY(run_id,ledger,seq));
+ CREATE TABLE IF NOT EXISTS event_archive(event_id TEXT NOT NULL,revision INTEGER NOT NULL,issuer_id TEXT NOT NULL,usable_at INTEGER NOT NULL,status TEXT NOT NULL,body_json TEXT NOT NULL,PRIMARY KEY(event_id,revision));
+ CREATE TABLE IF NOT EXISTS quote_archive(symbol TEXT NOT NULL,kind TEXT NOT NULL,at INTEGER NOT NULL,body_json TEXT NOT NULL,PRIMARY KEY(symbol,kind,at));").map_err(err)?;
         Ok(Self { conn, demo })
     }
     pub fn config(&self) -> R<Settings> {
@@ -227,6 +234,177 @@ impl Store {
         let it=q.query_map([],|r|Ok(json!({"at":r.get::<_,i64>(0)?,"kind":r.get::<_,String>(1)?,"detail":r.get::<_,String>(2)?}))).map_err(err)?;
         it.collect::<rusqlite::Result<Vec<_>>>().map_err(err)
     }
+    pub fn variants_tried(&self) -> R<usize> {
+        get(&self.conn, "backtest_variants", 0usize)
+    }
+    pub fn next_variant_count(&mut self) -> R<usize> {
+        let next = self.variants_tried()?.saturating_add(1);
+        put(&self.conn, "backtest_variants", &next)?;
+        Ok(next)
+    }
+    pub fn save_backtest_run(&mut self, report: &BacktestReport, t: i64) -> R<()> {
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(err)?;
+        let summary = json!({
+            "id": report.id,
+            "dataset_name": report.dataset_name,
+            "created_at": report.created_at,
+            "eval_cutoff": report.eval_cutoff,
+            "resolved_decisions": report.resolved_decisions,
+            "quarantined_events": report.quarantined_events,
+            "capped_net_cents": report.capped_ledger.net_pnl_cents,
+            "capped_trades": report.capped_ledger.trade_count,
+            "capped_dd_cents": report.capped_ledger.max_drawdown_cents,
+            "uncapped_net_cents": report.uncapped_ledger.net_pnl_cents,
+            "uncapped_trades": report.uncapped_ledger.trade_count,
+            "uncapped_dd_cents": report.uncapped_ledger.max_drawdown_cents,
+            "chronology_passed": report.chronology.passed,
+            "capped_p_value": report.random_controls.capped_p_value,
+            "uncapped_p_value": report.random_controls.uncapped_p_value,
+            "combined_capped_net_cents": report.combined_capped_net_cents,
+            "combined_uncapped_net_cents": report.combined_uncapped_net_cents,
+            "warnings": report.warnings
+        });
+        tx.execute(
+            "INSERT OR REPLACE INTO backtest_runs(id,created_at,name,config_json,summary_json,report_json) VALUES(?1,?2,?3,?4,?5,?6)",
+            params![
+                report.id,
+                report.created_at,
+                report.dataset_name,
+                serde_json::to_string(&report.config).map_err(err)?,
+                summary.to_string(),
+                serde_json::to_string(report).map_err(err)?
+            ],
+        )
+        .map_err(err)?;
+        tx.execute("DELETE FROM backtest_trades WHERE run_id=?1", [&report.id])
+            .map_err(err)?;
+        for (ledger, trades) in [
+            ("capped", &report.capped_ledger.trades),
+            ("uncapped", &report.uncapped_ledger.trades),
+        ] {
+            for (i, tr) in trades.iter().enumerate() {
+                tx.execute(
+                    "INSERT INTO backtest_trades(run_id,ledger,seq,detail_json) VALUES(?1,?2,?3,?4)",
+                    params![
+                        report.id,
+                        ledger,
+                        i as i64,
+                        serde_json::to_string(tr).map_err(err)?
+                    ],
+                )
+                .map_err(err)?;
+            }
+        }
+        audit(
+            &tx,
+            t,
+            "Backtest",
+            &format!(
+                "{} · capped {}c ({} fills) · uncapped {}c ({} fills) · chronology {}",
+                report.id,
+                report.capped_ledger.net_pnl_cents,
+                report.capped_ledger.trade_count,
+                report.uncapped_ledger.net_pnl_cents,
+                report.uncapped_ledger.trade_count,
+                if report.chronology.passed { "PASS" } else { "FAIL" }
+            ),
+        )?;
+        tx.commit().map_err(err)
+    }
+    pub fn list_backtest_runs(&self, limit: usize) -> R<Vec<Value>> {
+        let mut q = self
+            .conn
+            .prepare("SELECT summary_json FROM backtest_runs ORDER BY created_at DESC LIMIT ?1")
+            .map_err(err)?;
+        let rows = q
+            .query_map([limit.clamp(1, 100) as i64], |r| r.get::<_, String>(0))
+            .map_err(err)?;
+        rows.map(|s| serde_json::from_str(&s.map_err(err)?).map_err(err))
+            .collect()
+    }
+    pub fn get_backtest_run(&self, id: &str) -> R<Option<BacktestReport>> {
+        let raw: Option<String> = self
+            .conn
+            .query_row(
+                "SELECT report_json FROM backtest_runs WHERE id=?1",
+                [id],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(err)?;
+        raw.map(|s| serde_json::from_str(&s).map_err(err)).transpose()
+    }
+    pub fn latest_backtest_summary(&self) -> R<Option<Value>> {
+        Ok(self.list_backtest_runs(1)?.into_iter().next())
+    }
+    pub fn archive_backtest_dataset(&mut self, ds: &BacktestDataset) -> R<usize> {
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(err)?;
+        let mut n = 0usize;
+        for ev in &ds.event_versions {
+            let usable = ev
+                .usable_at
+                .unwrap_or(ev.public_at.max(ev.first_seen_at).max(ev.parsed_at).max(ev.validated_at));
+            n += tx
+                .execute(
+                    "INSERT OR IGNORE INTO event_archive(event_id,revision,issuer_id,usable_at,status,body_json) VALUES(?1,?2,?3,?4,?5,?6)",
+                    params![
+                        ev.event_id,
+                        ev.revision,
+                        ev.issuer_id,
+                        usable,
+                        ev.status,
+                        serde_json::to_string(ev).map_err(err)?
+                    ],
+                )
+                .map_err(err)?;
+        }
+        for q in &ds.stock_quotes {
+            n += tx
+                .execute(
+                    "INSERT OR IGNORE INTO quote_archive(symbol,kind,at,body_json) VALUES(?1,'stock',?2,?3)",
+                    params![q.ticker, q.at, serde_json::to_string(q).map_err(err)?],
+                )
+                .map_err(err)?;
+        }
+        for q in &ds.option_quotes {
+            n += tx
+                .execute(
+                    "INSERT OR IGNORE INTO quote_archive(symbol,kind,at,body_json) VALUES(?1,'option',?2,?3)",
+                    params![q.symbol, q.at, serde_json::to_string(q).map_err(err)?],
+                )
+                .map_err(err)?;
+        }
+        tx.commit().map_err(err)?;
+        Ok(n)
+    }
+    pub fn workspace_backtest_dataset(&self, t: i64) -> R<BacktestDataset> {
+        let data = self.data()?;
+        let mut ds = BacktestDataset::from_batch("Workspace SQLite Archive", &data);
+        ds.event_versions = load::<EventVersion>(
+            &self.conn,
+            "SELECT body_json FROM event_archive ORDER BY usable_at, revision",
+        )?;
+        ds.stock_quotes = load::<HistoricalStockQuote>(
+            &self.conn,
+            "SELECT body_json FROM quote_archive WHERE kind='stock' ORDER BY at",
+        )?;
+        ds.option_quotes = load::<HistoricalOptionQuote>(
+            &self.conn,
+            "SELECT body_json FROM quote_archive WHERE kind='option' ORDER BY at",
+        )?;
+        if ds.decisions.is_empty() && ds.event_versions.is_empty() {
+            return Err(format!(
+                "No observations or archived events in workspace at {t}. Import JSON or run the sample backtest."
+            ));
+        }
+        Ok(ds)
+    }
     pub fn snapshot(&self, t: i64) -> R<Value> {
         let data = self.data()?;
         let book = self.book()?;
@@ -257,7 +435,9 @@ impl Store {
             "log":self.logs()?,
             "config":config,
             "last_sec":get(&self.conn,"last_sec",0i64)?,
-            "last_scan":get(&self.conn,"last_scan",0i64)?
+            "last_scan":get(&self.conn,"last_scan",0i64)?,
+            "backtest_runs":self.list_backtest_runs(15)?,
+            "variants_tried":self.variants_tried()?
         }))
     }
 }

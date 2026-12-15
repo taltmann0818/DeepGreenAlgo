@@ -2,7 +2,7 @@
 
 **DeepGreen** runs a local dashboard for public-company research and Alpaca Paper options. Rust owns the schedule, screens, SQLite database and broker connection. A local Ollama model writes daily and weekend reviews. Only the Alpaca paper endpoint accepts orders. The sample is isolated and cannot transact.
 
-[Implementation notes](DeepGreen_Implementation_Notes.md) · [Example observations](examples/study.json) · [Forecast input](examples/tft.json)
+[Implementation notes](DeepGreen_Implementation_Notes.md) · [Example observations](examples/study.json) · [Historical backtest example](examples/backtest.json) · [Forecast input](examples/tft.json)
 
 ## Run on Apple Silicon
 
@@ -21,6 +21,12 @@ To build from source, install Xcode Command Line Tools and [Rust](https://rustup
 ```bash
 ./Build-macOS.sh
 ./target/aarch64-apple-darwin/release/DeepGreen
+```
+
+To build a complete distributable Apple Silicon archive (`dist/DeepGreen_Apple_Silicon.zip` with `libonnxruntime.dylib`, `Start-Paper.command`, `Launch-DeepGreen.command`, `.env.example`, examples, checksums, and license notices), run:
+
+```bash
+./Package-macOS.sh
 ```
 
 The script runs the test suite with locked dependencies, builds the binary, checks its architecture and signature and runs the offline self-test. For an optional graph check, set `DG_ORT_LIBRARY` to the absolute path of a trusted arm64 `libonnxruntime.dylib` before building.
@@ -66,19 +72,36 @@ $exe = '.\target\release\DeepGreen.exe'
 
 Use new output filenames. The check runs the real graph on synthetic tensors. The example writes a synthetic input template. The last command accepts already transformed inputs and returns all three horizons and seven outputs per symbol. It never creates orders or signals. The training export describes the scalers but lacks their fitted parameters. See [section 5](DeepGreen_Implementation_Notes.md#5-models-and-ranking) before preparing real data.
 
+## Historical backtest engine & read-only MCP server
+
+DeepGreen includes a point-in-time historical replay engine implementing the research and validation workflow in [section 8](DeepGreen_Implementation_Notes.md#8-validation-and-rollout):
+
+- **Dashboard**: Open the **Backtest** tab to run the built-in 16-session sample study, workspace SQLite archive, or uploaded JSON datasets, inspect capped ($500) vs. uncapped ledgers, conversion funnels, walk-forward purged CV folds, matched random controls, date-block bootstrap confidence intervals, concentration/ex-top-5 sensitivity, and the CRR American option IV/scenario calculator.
+- **CLI**:
+
+```bash
+./DeepGreen --backtest-example my-study.json
+./DeepGreen --backtest examples/backtest.json backtest-report.json
+./DeepGreen --backtest-verify examples/backtest.json
+```
+
+- **Read-only MCP & local agent**: Launch `./DeepGreen --mcp [--data PATH]` for a stdio JSON-RPC 2.0 MCP server exposing `run_backtest`, `verify_backtest_chronology`, `list_backtest_runs`, `get_backtest_run`, `price_option_scenario`, and `get_research_summary`. In the dashboard **Local agent** tab, **Backtest audit (MCP)** invokes those same read-only tools with local Ollama. Simulated historical fills live in isolated SQLite tables (`backtest_runs`, `backtest_trades`) and never enter Alpaca order or fill tables. No broker or order tools are exposed to MCP or Ollama.
+
 ## Research boundaries
 
-The rank study uses imported outcomes. It does not simulate historical portfolios. Kronos, Chronos-Bolt, multi-model comparisons, factor neutralization and portfolio optimization remain outside the new runtime. Sections 5 and 8 of the implementation notes explain the dependencies and comparison design.
+The cross-sectional **Research** tab evaluates supplied outcomes, while the **Backtest** engine simulates historical contracts and portfolios in isolated research tables separate from Alpaca Paper. Kronos, Chronos-Bolt inference weights, and multi-asset equity portfolio optimization remain external inputs (compare supplied model columns in the Backtest model comparison table). Sections 5 and 8 of the implementation notes explain the dependencies and comparison design.
 
 ## Repository layout
 
 | Area | Purpose |
 |---|---|
 | `src/main.rs`, `ui/` | Local HTTP dashboard, scheduler and task dispatch |
-| `src/engine.rs`, `src/forecast.rs`, `src/tft.rs`, `src/pricing.rs` | Screens, rank studies, TFT import and inference, and American option scenarios |
+| `src/engine.rs`, `src/backtest.rs`, `src/calendar.rs`, `src/forecast.rs`, `src/tft.rs`, `src/pricing.rs` | Screens, historical backtesting & validation, NY calendar, TFT import/inference, and American option pricing |
+| `src/mcp.rs` | Read-only MCP stdio server and in-process agent tool registry |
 | `src/alpaca.rs` | Paper-only REST client, order intents and reconciliation |
-| `src/ops.rs`, `src/store.rs` | Public filing watchlist, Ollama, file inbox and persistent state |
+| `src/ops.rs`, `src/store.rs` | Public filing watchlist, Ollama, file inbox and isolated SQLite state |
 | `src/tests.rs` | Offline tests with a simulated transport |
+| `Package-macOS.sh`, `Build-macOS.sh` | Apple Silicon build, verification and `.zip` release packager |
 | `Components/`, `Models/` and Azure function directories | Original graph and inference config, plus legacy code retained for comparison |
 
 The [previous README](https://github.com/taltmann0818/DeepGreenAlgo/blob/76ae2f9a43effdbfd56d2df10d8636167d83f06b/README.md) documents the old Azure deployment. Building the Rust project does not start those jobs, connect to Robinhood or turn off an already deployed service. Keep old broker processes separate. Review the existing Azure workflow before merging this branch into a deployment branch.
