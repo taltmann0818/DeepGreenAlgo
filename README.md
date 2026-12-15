@@ -14,7 +14,7 @@ shasum -a 256 -c SHA256SUMS.txt
 ./DeepGreen --self-test && ./DeepGreen
 ```
 
-The dashboard targets macOS 13+. The optional bundled TFT runtime needs macOS 13.3+. Select **Explore sample** for ten fictional instruments. No keys or model downloads are needed. If the browser stays closed, open [the dashboard](http://127.0.0.1:47631/). Keep Terminal running until you press Ctrl+C. Use `--headless` to skip opening a browser.
+DeepGreen opens directly in its native Apple Liquid Glass desktop window on macOS 13+ (optional bundled TFT runtime needs macOS 13.3+). Select **Explore sample** for ten fictional instruments. No keys or model downloads are needed. Close the window to quit, or pass `--headless` to run the scheduler in Terminal without opening a GUI window.
 
 To build from source, install Xcode Command Line Tools and [Rust](https://rustup.rs/) 1.88+ for Apple Silicon. In a native arm64 Terminal, run these commands from the checkout root.
 
@@ -23,7 +23,7 @@ To build from source, install Xcode Command Line Tools and [Rust](https://rustup
 ./target/aarch64-apple-darwin/release/DeepGreen
 ```
 
-To build a complete distributable Apple Silicon archive (`dist/DeepGreen_Apple_Silicon.zip` with `libonnxruntime.dylib`, bundled `Models/` weights for Tempus TFT + Kronos-small + Chronos-Bolt-small, `Start-Paper.command`, `Launch-DeepGreen.command`, `.env.example`, examples, checksums, and license notices), run:
+To build a complete distributable Apple Silicon archive (`dist/DeepGreen_Apple_Silicon.zip` with `DeepGreen.app`, `libonnxruntime.dylib`, bundled `Models/` weights for Tempus TFT + Kronos-small + Chronos-Bolt-small, `Start-Paper.command`, `.env.example`, examples, checksums, and license notices), run:
 
 ```bash
 ./Package-macOS.sh
@@ -40,7 +40,13 @@ Use a current [Rust toolchain](https://rustup.rs/) with its Windows C++ build to
 .\target\release\DeepGreen.exe
 ```
 
-The build script runs the tests and the executable’s offline self-test. Alternatively use `cargo test --locked` and `cargo build --release --locked`. For a prebuilt copy, open `DeepGreen.exe` directly. The dashboard opens at [127.0.0.1:47631](http://127.0.0.1:47631/). Leave the console open. **Explore sample** has ten fictional symbols. No keys, model download or Python environment are needed to inspect it.
+To build a complete self-contained Windows x64 archive (`dist\DeepGreen_Windows_x64.zip` with `DeepGreen.exe`, `onnxruntime.dll`, bundled `Models\` weights, `Start-Paper.ps1`, `.env.example`, examples, checksums, and license notices), run:
+
+```powershell
+.\Package-Windows.ps1
+```
+
+The build script runs the tests and the executable’s offline self-test. Alternatively use `cargo test --locked` and `cargo build --release --locked`. For a prebuilt copy, double-click `DeepGreen.exe` directly to open the native local desktop window (no browser needed). **Explore sample** has ten fictional symbols. No keys, model download or Python environment are needed to inspect it.
 
 ## Connect one service at a time
 
@@ -49,7 +55,7 @@ The build script runs the tests and the executable’s offline self-test. Altern
 3. For the broker, stop the app and run `./Start-Paper.command Monitor` on Mac or `.\Start-Paper.ps1 -Mode Monitor` on Windows from the source checkout. Enter a dedicated **Alpaca Paper** key ID and secret locally. Enable paper synchronization in Settings and verify the account, positions and orders. Use `Confirm` only when ready for individual paper orders. `Automatic` also requires a separate in-app opt-in. See the guide for quote entitlements, controls, exit timing and recovery.
 4. **Signals → Import JSON & Built-in Generator** accepts normalized observations and runs the built-in end-to-end Rust pipeline (`--generate-signals` / `--generate-signals-live` / **Signals → Generate signals**): **Tempus TFT** (ONNX) + **NeoQuasar/Kronos-small** + **amazon/chronos-bolt-small** (`safetensors`), followed by cross-sectional beta/sector/SMB neutralization, Black-Litterman + constrained MVO portfolio optimization, and Section 6 option pricing. Click **Start full automation** on the dashboard Overview to continuously run signal generation, MVO optimization, local Ollama briefs, and Alpaca Paper operations (subject to `DG_PAPER_ORDERS=1` and `DG_PAPER_AUTOMATION=1`).
 
-The app uses system curl. Data lives in `~/Library/Application Support/DeepGreen` on macOS or `%LOCALAPPDATA%\DeepGreen` on Windows. Use `--data PATH` to override it. Never commit local data or keys. The console must remain running for monitoring and scheduled actions. Check Alpaca directly for pending orders, missing fills or failed exits.
+The app uses system curl. Data lives in `~/Library/Application Support/DeepGreen` on macOS or `%LOCALAPPDATA%\DeepGreen` on Windows. Use `--data PATH` to override it. Never commit local data or keys. Keep the desktop window (or `--headless` process) open for monitoring and scheduled actions. Check Alpaca directly for pending orders, missing fills or failed exits.
 
 ## Run the original TFT
 
@@ -95,14 +101,14 @@ The cross-sectional **Research** tab evaluates supplied outcomes, while the **Ba
 
 | Area | Purpose |
 |---|---|
-| `src/main.rs`, `ui/` | Local HTTP dashboard, autopilot scheduler, and task dispatch |
+| `src/main.rs`, `src/desktop.rs`, `src/glass.rs`, `src/views.rs`, `ui/` | Native `iced` Apple Liquid Glass desktop UI, autopilot scheduler, and task dispatch |
 | `src/signals.rs`, `src/alpha.rs`, `src/kronos.rs`, `src/chronos.rs`, `src/safetensors.rs` | Built-in TFT + Kronos-small + Chronos-Bolt-small signal generation, causal feature pipeline, beta/sector/SMB neutralization, and MVO optimization |
 | `src/engine.rs`, `src/backtest.rs`, `src/calendar.rs`, `src/forecast.rs`, `src/tft.rs`, `src/pricing.rs` | Screens, historical backtesting & validation, NY calendar, TFT inference, and American option pricing |
 | `src/mcp.rs` | Read-only MCP stdio server and in-process agent tool registry |
 | `src/alpaca.rs` | Paper-only REST client, order intents and reconciliation |
 | `src/ops.rs`, `src/store.rs` | Public filing watchlist, Ollama, file inbox and isolated SQLite state |
 | `src/tests.rs` | Offline tests with a simulated transport |
-| `Package-macOS.sh`, `Build-macOS.sh` | Apple Silicon build, verification and `.zip` release packager |
+| `Package-macOS.sh`, `Build-macOS.sh`, `Package-Windows.ps1`, `Build.ps1` | Native macOS Apple Silicon & Windows x64 build, verification, and `.zip` release packagers |
 | `Components/`, `Models/` and Azure function directories | Original graph and inference config, plus legacy code retained for comparison |
 
 The [previous README](https://github.com/taltmann0818/DeepGreenAlgo/blob/76ae2f9a43effdbfd56d2df10d8636167d83f06b/README.md) documents the old Azure deployment. Building the Rust project does not start those jobs, connect to Robinhood or turn off an already deployed service. Keep old broker processes separate. Review the existing Azure workflow before merging this branch into a deployment branch.

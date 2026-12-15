@@ -47,22 +47,20 @@ chmod 755 "$ort_lib"
 export DG_ORT_LIBRARY="$ort_lib"
 ./Build-macOS.sh
 
-# Render DeepGreen.icns cleanly from the embedded DeepGreen vector logo in ui/index.html
+# Render DeepGreen.icns cleanly from the DeepGreen vector logo in ui/logo.svg
 icns_out="$cache_dir/AppIcon.icns"
-if [[ ! -f "$icns_out" || "ui/index.html" -nt "$icns_out" ]]; then
+if [[ ! -f "$icns_out" || "ui/logo.svg" -nt "$icns_out" ]]; then
     echo 'Generating AppIcon.icns from DeepGreen vector logo...'
     iconset_dir="$cache_dir/DeepGreen.iconset"
     rm -rf "$iconset_dir"
     mkdir -p "$iconset_dir"
     master_png="$cache_dir/icon_512.png"
-    python3 - ui/index.html "$master_png" <<'PY'
+    python3 - ui/logo.svg "$master_png" <<'PY'
 import bisect, math, re, struct, sys, zlib
 
-html_path, out_png = sys.argv[1], sys.argv[2]
-html = open(html_path, "r", encoding="utf-8").read()
-svg_m = re.search(r'<svg class="logo"[\s\S]*?</svg>', html)
-assert svg_m, "Embedded DeepGreen SVG logo missing in ui/index.html"
-svg = svg_m.group(0)
+svg_path, out_png = sys.argv[1], sys.argv[2]
+svg = open(svg_path, "r", encoding="utf-8").read()
+assert "<svg" in svg, "DeepGreen SVG logo missing in ui/logo.svg"
 
 # Render at 512x512 natively ( crisp Retina icon_512x512.png; upsampled cleanly to 1024 for iconset )
 W = H = 512
@@ -419,7 +417,7 @@ First launch on macOS 13 or later
        shasum -a 256 -c SHA256SUMS.txt
 2. Drag DeepGreen.app to Applications (or double-click DeepGreen.app right here).
    If macOS warns about an unidentified developer, right-click DeepGreen.app -> Open.
-3. Your browser opens http://127.0.0.1:47631/ automatically.
+3. DeepGreen opens its native local desktop window automatically (no browser required).
 
 Where to keep .env credentials for DeepGreen.app
 Place your optional .env file either:
