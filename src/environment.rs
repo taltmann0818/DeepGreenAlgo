@@ -19,6 +19,13 @@ pub const FRED: &str = "DG_FRED_API_KEY";
 pub const COURT: &str = "DG_COURTLISTENER_TOKEN";
 pub const MASSIVE: &str = "DG_MASSIVE_API_KEY";
 pub const TRADIER: &str = "DG_TRADIER_TOKEN";
+pub const AZURE_SERVER: &str = "DG_AZURE_SQL_SERVER";
+pub const AZURE_DATABASE: &str = "DG_AZURE_SQL_DATABASE";
+pub const AZURE_USER: &str = "DG_AZURE_SQL_USER";
+pub const AZURE_PASSWORD: &str = "DG_AZURE_SQL_PASSWORD";
+pub const AZURE_INSTANCE: &str = "DG_AZURE_SQL_INSTANCE";
+pub const AZURE_ENABLED: &str = "DG_AZURE_SQL_ENABLED";
+pub const AZURE_CONN: [&str; 4] = [AZURE_SERVER, AZURE_DATABASE, AZURE_USER, AZURE_PASSWORD];
 const KEYS: &[&[&str]] = &[
     &[PAPER[0]],
     &[PAPER[1]],
@@ -38,6 +45,12 @@ const KEYS: &[&[&str]] = &[
         "POLYGON_API_KEY",
     ],
     &[TRADIER, "TRADIER_ACCESS_TOKEN"],
+    &[AZURE_SERVER],
+    &[AZURE_DATABASE],
+    &[AZURE_USER],
+    &[AZURE_PASSWORD],
+    &[AZURE_INSTANCE],
+    &[AZURE_ENABLED],
 ];
 type Values = BTreeMap<&'static str, String>;
 static CONFIG: OnceLock<Values> = OnceLock::new();
@@ -58,6 +71,12 @@ pub fn strip_env(cmd: &mut Command) {
         cmd.env_remove(name);
     }
 }
+pub fn azure_ready() -> bool {
+    AZURE_CONN.iter().all(|k| get(k).is_some())
+}
+pub fn azure_enabled() -> bool {
+    azure_ready() && get(AZURE_ENABLED) == Some("1")
+}
 pub fn status() -> serde_json::Value {
     serde_json::json!({
         "alpaca_data": pair(true).is_some(),
@@ -65,7 +84,9 @@ pub fn status() -> serde_json::Value {
         "fred": get(FRED).is_some(),
         "courtlistener": get(COURT).is_some(),
         "massive": get(MASSIVE).is_some(),
-        "tradier": get(TRADIER).is_some()
+        "tradier": get(TRADIER).is_some(),
+        "azure_sql": azure_ready(),
+        "azure_enabled": get(AZURE_ENABLED) == Some("1")
     })
 }
 
@@ -124,7 +145,7 @@ fn parse(text: &str) -> R<Values> {
 
 fn resolve(mut file: Values, process: Values) -> R<Values> {
     // A partially exported pair must never complete itself from a different account.
-    for keys in [PAPER, DATA] {
+    for keys in [&PAPER[..], &DATA[..], &AZURE_CONN[..]] {
         if keys.iter().any(|k| process.contains_key(k)) {
             for k in keys {
                 file.remove(k);
@@ -140,7 +161,31 @@ fn resolve(mut file: Values, process: Values) -> R<Values> {
             ));
         }
     }
-    for name in ["DG_PAPER_ORDERS", "DG_PAPER_AUTOMATION"] {
+    let azure_set = AZURE_CONN.iter().filter(|k| file.contains_key(*k)).count();
+    if azure_set != 0 && azure_set != AZURE_CONN.len() {
+        return Err(
+            "Provide DG_AZURE_SQL_SERVER, DG_AZURE_SQL_DATABASE, DG_AZURE_SQL_USER, and DG_AZURE_SQL_PASSWORD from one source, or leave all empty."
+                .into(),
+        );
+    }
+    if let Some(server) = file.get(AZURE_SERVER) {
+        if server.len() > 253
+            || !server
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b".-".contains(&b))
+            || !server.contains('.')
+        {
+            return Err("DG_AZURE_SQL_SERVER must be a valid hostname".into());
+        }
+    }
+    for name in [AZURE_DATABASE, AZURE_USER, AZURE_INSTANCE] {
+        if let Some(v) = file.get(name) {
+            if v.len() > 128 || !v.bytes().all(|b| b.is_ascii_graphic() || b == b' ') {
+                return Err(format!("{name} contains invalid characters or length"));
+            }
+        }
+    }
+    for name in ["DG_PAPER_ORDERS", "DG_PAPER_AUTOMATION", AZURE_ENABLED] {
         if file
             .get(name)
             .is_some_and(|v| !matches!(v.as_str(), "0" | "1"))
@@ -298,14 +343,16 @@ pub fn configure(args: &mut Vec<String>) -> R<bool> {
             ("CourtListener", get(COURT).is_some()),
             ("Massive / Polygon", get(MASSIVE).is_some()),
             ("Tradier", get(TRADIER).is_some()),
+            ("Azure SQL telemetry", azure_ready()),
             ("ONNX library override", get("DG_ORT_LIBRARY").is_some()),
         ] {
             println!("{source}  {}", if set { "set" } else { "unset" });
         }
         println!(
-            "Paper orders switch  {}  |  Automation switch  {}",
+            "Paper orders switch  {}  |  Automation switch  {}  |  Azure SQL switch  {}",
             get("DG_PAPER_ORDERS").unwrap_or("0"),
-            get("DG_PAPER_AUTOMATION").unwrap_or("0")
+            get("DG_PAPER_AUTOMATION").unwrap_or("0"),
+            get(AZURE_ENABLED).unwrap_or("0")
         );
         return Ok(true);
     }
@@ -314,11 +361,41 @@ pub fn configure(args: &mut Vec<String>) -> R<bool> {
 
 pub fn contains_secret(text: &str) -> bool {
     [
-        PAPER[0], PAPER[1], DATA[0], DATA[1], FRED, COURT, MASSIVE, TRADIER,
+        PAPER[0],
+        PAPER[1],
+        DATA[0],
+        DATA[1],
+        FRED,
+        COURT,
+        MASSIVE,
+        TRADIER,
+        AZURE_PASSWORD,
     ]
     .into_iter()
     .filter_map(get)
-    .any(|s| text.contains(s))
+    .any(|s| !s.is_empty() && text.contains(s))
+}
+
+pub fn redact_secrets(text: &str) -> String {
+    let mut out = text.to_string();
+    for key in [
+        PAPER[0],
+        PAPER[1],
+        DATA[0],
+        DATA[1],
+        FRED,
+        COURT,
+        MASSIVE,
+        TRADIER,
+        AZURE_PASSWORD,
+    ] {
+        if let Some(secret) = get(key).filter(|s| !s.is_empty()) {
+            if out.contains(secret) {
+                out = out.replace(secret, "[REDACTED]");
+            }
+        }
+    }
+    out
 }
 
 #[cfg(test)]
@@ -329,7 +406,7 @@ mod tests {
         let vars = parse(TEMPLATE).unwrap();
         assert_eq!(vars.len(), KEYS.len());
         let defaults = resolve(vars, Values::new()).unwrap();
-        assert_eq!(defaults.len(), 2);
+        assert_eq!(defaults.len(), 3);
         assert!(defaults.values().all(|v| v == "0"));
     }
     #[test]
@@ -373,6 +450,9 @@ mod tests {
             "POLYGON_API_KEY=abc\nDG_MASSIVE_API_KEY=private",
             "DG_SEC_USER_AGENT=private",
             "DG_COURTLISTENER_TOKEN=private\0",
+            "DG_AZURE_SQL_ENABLED=private",
+            "DG_AZURE_SQL_PASSWORD=private",
+            "DG_AZURE_SQL_SERVER=host\nDG_AZURE_SQL_DATABASE=db\nDG_AZURE_SQL_USER=u\nDG_AZURE_SQL_PASSWORD=private",
         ] {
             let e = parse(value)
                 .and_then(|f| resolve(f, Values::new()))

@@ -1214,6 +1214,28 @@ fn checks_card<'a>(app: &'a DesktopApp, p: GlassPalette) -> Element<'a, Message>
         if briefs_on { TagTone::Pos } else { TagTone::Neutral },
     );
 
+    let az_ready = s["azure_ready"].as_bool() == Some(true);
+    let az_env_on = s["azure_enabled"].as_bool() == Some(true);
+    let az_cfg_on = s["config"]["azure_telemetry"].as_bool() != Some(false);
+    let az_busy = s["azure_busy"].as_bool() == Some(true);
+    let az_last = s["last_azure_sync"].as_i64().unwrap_or(0);
+    let az_err = s["azure_sync_error"].as_str().unwrap_or("");
+    let az_tag = if app.demo {
+        tag_pill(p, "Sample only", TagTone::Neutral)
+    } else if !az_ready {
+        tag_pill(p, "Not set", TagTone::Neutral)
+    } else if !az_env_on || !az_cfg_on {
+        tag_pill(p, "Off", TagTone::Neutral)
+    } else if az_busy {
+        tag_pill(p, "Syncing", TagTone::Neutral)
+    } else if !az_err.is_empty() {
+        tag_pill(p, "Check sync", TagTone::Warn)
+    } else if az_last > 0 {
+        tag_pill(p, fmt_dt(az_last), TagTone::Pos)
+    } else {
+        tag_pill(p, "Ready", TagTone::Pos)
+    };
+
     let body = container(
         column![
             kpi_row(p, "Alpaca Paper", alpaca_tag.into()),
@@ -1227,6 +1249,8 @@ fn checks_card<'a>(app: &'a DesktopApp, p: GlassPalette) -> Element<'a, Message>
             kpi_row(p, "Local model", model_tag.into()),
             rule_divider(p),
             kpi_row(p, "Auto briefs", briefs_tag.into()),
+            rule_divider(p),
+            kpi_row(p, "Azure SQL", az_tag.into()),
         ]
         .spacing(10),
     )
@@ -4113,6 +4137,7 @@ fn settings_tab<'a>(app: &'a DesktopApp, p: GlassPalette) -> Element<'a, Message
         ("CourtListener", src["courtlistener"].as_bool() == Some(true)),
         ("Massive / Polygon", src["massive"].as_bool() == Some(true)),
         ("Tradier", src["tradier"].as_bool() == Some(true)),
+        ("Azure SQL", src["azure_sql"].as_bool() == Some(true)),
     ];
     let mut cred_col = column![].spacing(10);
     for (idx, (lbl, set)) in cred_rows.into_iter().enumerate() {
@@ -4141,6 +4166,102 @@ fn settings_tab<'a>(app: &'a DesktopApp, p: GlassPalette) -> Element<'a, Message
         "Local configuration only. Access has not been tested.",
         None,
         container(cred_col).padding([16, 20]).into(),
+    );
+
+    let az_ready = s["azure_ready"].as_bool() == Some(true);
+    let az_env_on = s["azure_enabled"].as_bool() == Some(true);
+    let az_busy = s["azure_busy"].as_bool() == Some(true);
+    let az_last = s["last_azure_sync"].as_i64().unwrap_or(0);
+    let az_err = s["azure_sync_error"].as_str().unwrap_or("");
+    let az_info = &s["azure_sync_info"];
+    let mut az_col = column![
+        kpi_row(
+            p,
+            "SQL credentials",
+            tag_pill(
+                p,
+                if az_ready { "Available" } else { "Not set" },
+                if az_ready { TagTone::Pos } else { TagTone::Warn },
+            )
+            .into(),
+        ),
+        rule_divider(p),
+        kpi_row(
+            p,
+            "Environment switch",
+            tag_pill(
+                p,
+                if az_env_on { "Enabled" } else { "Disabled" },
+                if az_env_on { TagTone::Pos } else { TagTone::Neutral },
+            )
+            .into(),
+        ),
+        rule_divider(p),
+        kpi_row(
+            p,
+            "Last sync",
+            tag_pill(
+                p,
+                if az_busy {
+                    "Syncing…".into()
+                } else if az_last > 0 {
+                    fmt_dt(az_last)
+                } else {
+                    "Not synced".into()
+                },
+                if !az_err.is_empty() {
+                    TagTone::Warn
+                } else if az_last > 0 {
+                    TagTone::Pos
+                } else {
+                    TagTone::Neutral
+                },
+            )
+            .into(),
+        ),
+        rule_divider(p),
+        settings_toggle(
+            p,
+            "Push ongoing operations telemetry to Azure SQL",
+            sf.azure_telemetry,
+            |b| Message::UpdateSettingsForm(SettingsField::AzureTelemetry(b)),
+        ),
+    ]
+    .spacing(10);
+
+    if let Some(srv) = az_info["server"].as_str().filter(|x| !x.is_empty()) {
+        let db_name = az_info["database"].as_str().unwrap_or("");
+        let inst = az_info["instance_id"].as_str().unwrap_or("");
+        az_col = az_col.push(
+            text(format!("Target: {srv} / {db_name} · Instance: {inst}"))
+                .size(11.5)
+                .font(FONT_MONO)
+                .color(p.muted),
+        );
+    }
+    if !az_err.is_empty() {
+        az_col = az_col.push(alert_box(p, AlertTone::Warn, az_err));
+    }
+    az_col = az_col.push(
+        text("Pushes heartbeats, pipeline progress, activity logs, Alpaca paper ledgers, model/MVO targets, briefs, and collector health. Raw SEC documents, quote samples, and raw bars are never pushed.")
+            .size(12)
+            .color(p.muted),
+    );
+    let azure_card = padded_card(
+        p,
+        "Azure SQL telemetry",
+        "Remote operations monitoring · excludes raw collected data",
+        Some(
+            capsule_btn(
+                p,
+                if az_busy { "Syncing…" } else { "Push now" },
+                BtnKind::Default,
+                (az_ready && !az_busy).then_some(Message::SyncAzure),
+                true,
+            )
+            .into(),
+        ),
+        container(az_col).padding([16, 20]).into(),
     );
 
     let ws_card = padded_card(
@@ -4191,7 +4312,7 @@ fn settings_tab<'a>(app: &'a DesktopApp, p: GlassPalette) -> Element<'a, Message
             column![alpaca_card, agent_card, sig_card]
                 .spacing(16)
                 .width(Length::FillPortion(1)),
-            column![sec_card, cred_card, ws_card, a11y_card]
+            column![sec_card, cred_card, azure_card, ws_card, a11y_card]
                 .spacing(16)
                 .width(Length::FillPortion(1)),
         ]
@@ -5098,6 +5219,7 @@ pub enum SettingsField {
     IssuerBookAction(text_editor::Action),
     Edgar(bool),
     Inbox(bool),
+    AzureTelemetry(bool),
 }
 
 #[derive(Debug, Clone)]

@@ -22,7 +22,8 @@ This guide documents how local agents, MCP clients, and human contributors run e
 
 | File | Responsibility |
 |---|---|
-| [src/main.rs](src/main.rs) | CLI dispatch (`--self-test`, `--models-check`, `--generate-signals*`, `--enrich-backtest`, `--backtest*`, `--mcp`, `--tft-*`, `--from-tft`, `--price`, `--fetch`, `--*-env`), autopilot scheduler, `--headless` loop, isolated in-memory sample workspace, and native desktop UI launch |
+| [src/main.rs](src/main.rs) | CLI dispatch (`--self-test`, `--models-check`, `--generate-signals*`, `--enrich-backtest`, `--backtest*`, `--mcp`, `--azure-*`, `--tft-*`, `--from-tft`, `--price`, `--fetch`, `--*-env`), autopilot scheduler, `--headless` loop, isolated in-memory sample workspace, and native desktop UI launch |
+| [src/azure.rs](src/azure.rs), [sql/azure_ops_schema.sql](sql/azure_ops_schema.sql) | Optional Azure SQL Database (`ops.*`) remote operations telemetry publisher over TLS-encrypted TDS (`tiberius`), incremental watermarks, and schema/views; strictly excludes raw collected filings, documents, quote samples, and raw bars |
 | [src/signals.rs](src/signals.rs), [src/alpha.rs](src/alpha.rs) | End-to-end multi-model signal generator (Tempus TFT + Kronos-small + Chronos-Bolt-small), causal 83-feature preparation, live connectors (Alpaca, Massive, FRED, CourtListener, SEC, Tradier), beta/sector/SMB neutralization, EWMA idiosyncratic volatility, Black-Litterman + constrained MVO, and Section 6 option pricing |
 | [src/kronos.rs](src/kronos.rs), [src/chronos.rs](src/chronos.rs), [src/safetensors.rs](src/safetensors.rs) | Native Rust inference engines for `NeoQuasar/Kronos-small` (+ `Kronos-Tokenizer-base`) and `amazon/chronos-bolt-small` loaded from `.safetensors` |
 | [src/engine.rs](src/engine.rs) | `Row`, `Quote`, `Outcome`, `Batch`, `Book`, deterministic entry `gate()`, `budget()`, Spearman IC & quintile spread `research()`, 10-symbol `fixtures()` |

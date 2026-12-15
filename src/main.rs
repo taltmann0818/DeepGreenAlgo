@@ -3,6 +3,7 @@ mod alpaca;
 mod alpha;
 mod archive;
 mod archive_schema;
+mod azure;
 mod backtest;
 mod calendar;
 mod chronos;
@@ -55,11 +56,13 @@ pub struct App {
     db: Mutex<Store>,
     demo: bool,
     root: PathBuf,
+    started_at: i64,
     collectors: [AtomicBool; 3],
     sec_busy: AtomicBool,
     paper_busy: AtomicBool,
     llm_busy: AtomicBool,
     signal_busy: AtomicBool,
+    azure_busy: AtomicBool,
     progress: Mutex<Value>,
 }
 impl App {
@@ -79,11 +82,13 @@ impl App {
             db: Mutex::new(db),
             demo,
             root,
+            started_at: now(),
             collectors: Default::default(),
             sec_busy: AtomicBool::new(false),
             paper_busy: AtomicBool::new(false),
             llm_busy: AtomicBool::new(false),
             signal_busy: AtomicBool::new(false),
+            azure_busy: AtomicBool::new(false),
             progress: Mutex::new(json!({
                 "active": false,
                 "job": "",
@@ -271,6 +276,7 @@ impl App {
                 }
             }
             app.collectors[index].store(false, Ordering::Release);
+            azure::trigger_if_active(&app);
         });
         Ok(())
     }
@@ -365,6 +371,7 @@ impl App {
                 &app.llm_busy
             })
             .store(false, Ordering::Release);
+            azure::trigger_if_active(&app);
         });
         Ok(())
     }
@@ -427,6 +434,22 @@ fn schedule_pass(app: &Arc<App>) -> R<()> {
             put(&app.db()?.conn, &k, &true)?;
         }
     }
+    if cfg.azure_telemetry
+        && environment::azure_enabled()
+        && !app.demo
+        && !app.azure_busy.load(Ordering::Acquire)
+    {
+        let busy_now = app.signal_busy.load(Ordering::Acquire)
+            || app.sec_busy.load(Ordering::Acquire)
+            || app.paper_busy.load(Ordering::Acquire)
+            || app.llm_busy.load(Ordering::Acquire);
+        let interval = if busy_now { 10 } else { azure::SYNC_INTERVAL_SECS };
+        let last_az = get(&app.db()?.conn, "last_azure_attempt", 0i64)?;
+        if t - last_az >= interval {
+            put(&app.db()?.conn, "last_azure_attempt", &t)?;
+            let _ = azure::start(app, false);
+        }
+    }
     put(&app.db()?.conn, "last_scan", &t)
 }
 pub(crate) fn dispatch(app: &Arc<App>, v: &Value) -> R<Value> {
@@ -447,6 +470,9 @@ pub(crate) fn dispatch(app: &Arc<App>, v: &Value) -> R<Value> {
             view["sec_busy"] = json!(app.sec_busy.load(Ordering::Acquire));
             view["llm_busy"] = json!(app.llm_busy.load(Ordering::Acquire));
             view["signal_busy"] = json!(app.signal_busy.load(Ordering::Acquire));
+            view["azure_ready"] = json!(!app.demo && environment::azure_ready());
+            view["azure_enabled"] = json!(!app.demo && environment::azure_enabled());
+            view["azure_busy"] = json!(app.azure_busy.load(Ordering::Acquire));
             view["automation_progress"] = app.progress_snapshot();
             view["directory"] = if app.demo {
                 json!("Isolated sample • memory only")
@@ -518,6 +544,7 @@ pub(crate) fn dispatch(app: &Arc<App>, v: &Value) -> R<Value> {
             let report = backtest::run_backtest(&ds, &cfg)?;
             if !app.demo {
                 app.db()?.save_backtest_run(&report, t)?;
+                azure::trigger_if_active(app);
             }
             return Ok(json!({
                 "message": format!(
@@ -597,12 +624,20 @@ pub(crate) fn dispatch(app: &Arc<App>, v: &Value) -> R<Value> {
             )
         }
         "document" if !app.demo => return archive::document(&app.db()?.conn, key),
-        "review" if !app.demo => archive::review(&mut *app.db()?, &v["review"], t)?,
+        "review" if !app.demo => {
+            let msg = archive::review(&mut *app.db()?, &v["review"], t)?;
+            azure::trigger_if_active(app);
+            msg
+        }
         "backup" if !app.demo => {
             app.collect(CollectionJob::Backup { automatic: false }, 60, t)?;
             "Check backup status in SEC filings".into()
         }
-        "verify_row" => app.db()?.verify_row(key, t)?,
+        "verify_row" => {
+            let msg = app.db()?.verify_row(key, t)?;
+            azure::trigger_if_active(app);
+            msg
+        }
         "autopilot_start" if !app.demo => {
             let mut cfg = app.db()?.config()?;
             cfg.autopilot = true;
@@ -652,6 +687,7 @@ pub(crate) fn dispatch(app: &Arc<App>, v: &Value) -> R<Value> {
                     "",
                 );
             }
+            azure::trigger_if_active(app);
             if cfg.automation {
                 "Full automation active: signals (TFT+Kronos+Chronos+MVO), local agent, and scheduled paper trades running.".into()
             } else {
@@ -668,11 +704,14 @@ pub(crate) fn dispatch(app: &Arc<App>, v: &Value) -> R<Value> {
                 put(&db.conn, "config", &cfg)?;
                 audit(&db.conn, t, "Autopilot", "Full automation stopped")?;
             }
+            azure::trigger_if_active(app);
             "Full automation stopped. Scheduled entries halted.".into()
         }
         "buy" | "sell" | "sync" if !app.demo => alpaca::start(app, action, key)?,
+        "azure_sync" if !app.demo => azure::start(app, true)?,
         "pause" | "resume" => {
             app.db()?.action_pause(t, action == "pause")?;
+            azure::trigger_if_active(app);
             "Paper entry controls updated".into()
         }
         "import" if !app.demo => {
@@ -683,6 +722,7 @@ pub(crate) fn dispatch(app: &Arc<App>, v: &Value) -> R<Value> {
             let n = app
                 .db()?
                 .save_batch(serde_json::from_value(v["batch"].clone()).map_err(err)?, t)?;
+            azure::trigger_if_active(app);
             format!("Added {n} records")
         }
         "settings" if !app.demo => {
@@ -702,6 +742,7 @@ pub(crate) fn dispatch(app: &Arc<App>, v: &Value) -> R<Value> {
             cfg.watchlist.dedup();
             cfg.validate()?;
             archive_schema::save_settings(&mut app.db()?.conn, &cfg, t)?;
+            azure::trigger_if_active(app);
             "Saved local preferences".into()
         }
         "research" | "daily" | "backtest" | "probe" | "sec" => {
@@ -742,7 +783,7 @@ fn run() -> R<()> {
     let mut args: Vec<_> = std::env::args().skip(1).collect();
     args.retain(|a| !a.starts_with("-psn_"));
     if args.first().is_some_and(|a| a == "--help") {
-        println!("DeepGreen [--env-file PATH | --no-env] [--init-env | --check-env | --headless | --self-test | --mcp] [--data PATH]\nDeepGreen --check-universe UNIVERSE|SYM1,SYM2,...\nDeepGreen --check-collection CIK SYMBOL\nDeepGreen --models-check [MODELS_DIR]\nDeepGreen --generate-signals-example OUTPUT.json\nDeepGreen --generate-signals INPUT.json OUTPUT.json [MODELS_DIR]\nDeepGreen --generate-signals-live SYM1,SYM2,... OUTPUT.json\nDeepGreen --enrich-backtest BACKTEST.json STUDY.json OUTPUT.json\nDeepGreen --price put|call SPOT STRIKE DAYS IV RATE\nDeepGreen --from-tft INPUT.json OUTPUT.json\nDeepGreen --tft-check MODEL_DIR\nDeepGreen --tft-example OUTPUT.json\nDeepGreen --tft-run MODEL_DIR INPUT.json OUTPUT.json\nDeepGreen --backtest-example OUTPUT.json\nDeepGreen --backtest INPUT.json OUTPUT.json [--cap-cents N] [--controls N] [--delay-secs N] [--spread-mult F] [--research-cost-cents N] [--hold-sessions N]\nDeepGreen --backtest-verify INPUT.json [--cutoff UNIX_SECS]\n{}", sources::USAGE);
+        println!("DeepGreen [--env-file PATH | --no-env] [--init-env | --check-env | --headless | --self-test | --mcp] [--data PATH]\nDeepGreen --azure-check | --azure-init-schema | --azure-sync [--data PATH]\nDeepGreen --check-universe UNIVERSE|SYM1,SYM2,...\nDeepGreen --check-collection CIK SYMBOL\nDeepGreen --models-check [MODELS_DIR]\nDeepGreen --generate-signals-example OUTPUT.json\nDeepGreen --generate-signals INPUT.json OUTPUT.json [MODELS_DIR]\nDeepGreen --generate-signals-live SYM1,SYM2,... OUTPUT.json\nDeepGreen --enrich-backtest BACKTEST.json STUDY.json OUTPUT.json\nDeepGreen --price put|call SPOT STRIKE DAYS IV RATE\nDeepGreen --from-tft INPUT.json OUTPUT.json\nDeepGreen --tft-check MODEL_DIR\nDeepGreen --tft-example OUTPUT.json\nDeepGreen --tft-run MODEL_DIR INPUT.json OUTPUT.json\nDeepGreen --backtest-example OUTPUT.json\nDeepGreen --backtest INPUT.json OUTPUT.json [--cap-cents N] [--controls N] [--delay-secs N] [--spread-mult F] [--research-cost-cents N] [--hold-sessions N]\nDeepGreen --backtest-verify INPUT.json [--cutoff UNIX_SECS]\n{}", sources::USAGE);
         return Ok(());
     }
     if environment::configure(&mut args)? {
@@ -768,6 +809,9 @@ fn run() -> R<()> {
         }
     }
     if signals::run(&args)? {
+        return Ok(());
+    }
+    if azure::run_cli(&args)? {
         return Ok(());
     }
     if args.first().is_some_and(|x| x == "--mcp") {
@@ -866,6 +910,7 @@ fn run() -> R<()> {
     let app = Arc::new(App::new(root.clone(), false)?);
     let demo = Arc::new(App::new(root.clone(), true)?);
     app.event("Startup", "Alpaca Paper · no live route");
+    azure::trigger_if_active(&app);
     println!(
         "DeepGreen 0.3.0   |   Local paper workspace\nData: {}",
         root.display()
@@ -878,7 +923,11 @@ fn run() -> R<()> {
             let result = (|| -> R<()> {
                 if now() >= next {
                     schedule_pass(&runner)?;
-                    next = now() + 30
+                    let fast_az = runner.signal_busy.load(Ordering::Acquire)
+                        || runner.sec_busy.load(Ordering::Acquire)
+                        || runner.paper_busy.load(Ordering::Acquire)
+                        || runner.llm_busy.load(Ordering::Acquire);
+                    next = now() + if fast_az { 10 } else { 30 };
                 }
                 let enabled = runner.db()?.config()?.inbox;
                 if enabled {
