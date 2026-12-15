@@ -55,7 +55,10 @@ impl Settings {
                 .contact
                 .bytes()
                 .all(|b| b.is_ascii_graphic() || b == b' ')
-            || (self.edgar && (!self.contact.contains('@') || self.ciks.is_empty()))
+            || (self.edgar
+                && ((!self.contact.contains('@')
+                    && crate::environment::get(crate::environment::SEC).is_none())
+                    || self.ciks.is_empty()))
         {
             return Err(
                 "SEC polling needs an identifying contact email and at least one CIK".into(),

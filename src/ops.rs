@@ -15,8 +15,7 @@ pub fn digest(data: &[u8]) -> String {
     format!("{:x}", Sha256::digest(data))
 }
 
-fn http(url: &str, body: Option<Value>, ua: &str) -> R<Value> {
-    // Only the fixed SEC and local Ollama connectors call this function.
+pub fn system_curl() -> R<Command> {
     #[cfg(windows)]
     let path = std::path::PathBuf::from(
         std::env::var_os("SystemRoot").ok_or("Missing Windows directory")?,
@@ -26,12 +25,16 @@ fn http(url: &str, body: Option<Value>, ua: &str) -> R<Value> {
     #[cfg(not(windows))]
     let path = "/usr/bin/curl";
     let mut cmd = Command::new(path);
-    crate::alpaca::strip_env(&mut cmd);
+    crate::environment::strip_env(&mut cmd);
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
         cmd.creation_flags(0x08000000);
     }
+    Ok(cmd)
+}
+fn http(url: &str, body: Option<Value>, ua: &str) -> R<Value> {
+    let mut cmd = system_curl()?;
     cmd.args([
         "--disable",
         "--silent",
@@ -133,8 +136,15 @@ pub fn poll_sec(app: &App) -> R<String> {
             break;
         }
         let url = format!("https://data.sec.gov/submissions/CIK{cik}.json");
-        let body = http(&url, None, &format!("DeepGreen/0.2 {}", cfg.contact))
-            .map_err(|e| format!("SEC {cik}: {e}"))?;
+        let body = http(
+            &url,
+            None,
+            &format!(
+                "DeepGreen/0.2 {}",
+                crate::environment::get(crate::environment::SEC).unwrap_or(&cfg.contact)
+            ),
+        )
+        .map_err(|e| format!("SEC {cik}: {e}"))?;
         let rows = parse_sec(&body, cik)?;
         {
             let mut db = app.db()?;

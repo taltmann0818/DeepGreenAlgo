@@ -140,6 +140,7 @@ local.settings.json
 DeepGreen-*.json
 *.env
 .env.*
+!/.env.example
 *.pfx
 *.pem
 /onnxruntime*.dll

@@ -1,28 +1,22 @@
 //! Alpaca Paper is the sole source of orders, fills, balances and positions.
 //! No configurable broker URLs, live credential fallbacks or local fill path.
-use crate::{engine::*, now, ops::digest, store::*, App};
+use crate::{engine::*, environment, now, ops::digest, store::*, App};
 use chrono::{DateTime, Datelike};
 use rusqlite::params;
 use serde_json::{json, Value};
 use std::{
     io::Write,
-    process::{Command, Stdio},
+    process::Stdio,
     sync::{atomic::Ordering, Arc},
     thread,
 };
 const PAPER: &str = "https://paper-api.alpaca.markets";
 const DATA: &str = "https://data.alpaca.markets";
 pub fn enabled() -> bool {
-    ["DG_ALPACA_PAPER_KEY", "DG_ALPACA_PAPER_SECRET"]
-        .iter()
-        .all(|k| std::env::var(k).is_ok_and(|s| !s.is_empty()))
+    environment::pair(false).is_some()
 }
 pub fn writes() -> bool {
-    std::env::var("DG_PAPER_ORDERS").as_deref() == Ok("1")
-}
-pub fn strip_env(cmd: &mut Command) {
-    cmd.env_remove("DG_ALPACA_PAPER_KEY")
-        .env_remove("DG_ALPACA_PAPER_SECRET");
+    environment::get("DG_PAPER_ORDERS") == Some("1")
 }
 pub trait Api {
     fn send(&self, route: &str, body: Option<&Value>) -> R<Value>;
@@ -41,43 +35,24 @@ impl Api for Paper {
         if body.is_some() && (route != "/v2/orders" || !writes()) {
             return Err("Paper submissions disabled".into());
         }
-        let dest =
-            if route.starts_with("/v1beta1/options/quotes/") || route.starts_with("/v2/stocks/") {
-                DATA
-            } else {
-                PAPER
-            };
+        let data =
+            route.starts_with("/v1beta1/options/quotes/") || route.starts_with("/v2/stocks/");
+        let dest = if data { DATA } else { PAPER };
+        let (id, secret) =
+            environment::pair(data).ok_or("Missing Alpaca credentials for this request")?;
         let mut headers = String::new();
-        for (name, k) in [
-            ("APCA-API-KEY-ID", "DG_ALPACA_PAPER_KEY"),
-            ("APCA-API-SECRET-KEY", "DG_ALPACA_PAPER_SECRET"),
-        ] {
-            let v = std::env::var(k).map_err(|_| "Missing Alpaca paper keys")?;
+        for (name, v) in [("APCA-API-KEY-ID", id), ("APCA-API-SECRET-KEY", secret)] {
             if v.len() < 8
                 || v.len() > 256
                 || !v
                     .bytes()
                     .all(|b| b.is_ascii_alphanumeric() || b"_-".contains(&b))
             {
-                return Err("Check paper key format".into());
+                return Err("Check Alpaca key format".into());
             }
             headers.push_str(&format!("{name}: {v}\n"));
         }
-        #[cfg(windows)]
-        let bin = std::path::PathBuf::from(
-            std::env::var_os("SystemRoot").ok_or("Missing Windows folder")?,
-        )
-        .join("System32")
-        .join("curl.exe");
-        #[cfg(not(windows))]
-        let bin = "/usr/bin/curl";
-        let mut cmd = Command::new(bin);
-        strip_env(&mut cmd);
-        #[cfg(windows)]
-        {
-            use std::os::windows::process::CommandExt;
-            cmd.creation_flags(0x08000000);
-        }
+        let mut cmd = crate::ops::system_curl()?;
         cmd.args([
             "--disable",
             "--proto",
@@ -123,7 +98,7 @@ impl Api for Paper {
         }
         let out = p.wait_with_output().map_err(err)?;
         if !out.status.success() {
-            return Err(format!("Alpaca request failed ({}). Check paper keys, entitlements, connectivity and order status.",String::from_utf8_lossy(&out.stderr).chars().take(150).collect::<String>()));
+            return Err(format!("Alpaca request failed ({}). Check credentials, feed permissions, connectivity and order status.",out.status));
         }
         serde_json::from_slice(&out.stdout).map_err(|_| "Unexpected broker response".into())
     }
@@ -395,7 +370,7 @@ fn fill_quote(api: &impl Api, sym: &str, feed: &str) -> R<(i64, i64, i64, i64)> 
 /// Automation needs both process settings plus explicit local opt-in.
 /// It only operates on verified rows and positions we can link to a known intent.
 pub fn automation_enabled() -> bool {
-    writes() && std::env::var("DG_PAPER_AUTOMATION").as_deref() == Ok("1")
+    writes() && environment::get("DG_PAPER_AUTOMATION") == Some("1")
 }
 
 fn attempted_today(app: &App, t: i64, side: &str) -> R<bool> {

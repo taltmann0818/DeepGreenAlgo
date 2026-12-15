@@ -146,7 +146,11 @@ impl Batch {
     }
 }
 fn library() -> R<PathBuf> {
-    let path = if let Some(v) = std::env::var_os("DG_ORT_LIBRARY") {
+    #[cfg(test)]
+    let library_path = std::env::var_os("DG_ORT_LIBRARY");
+    #[cfg(not(test))]
+    let library_path = crate::environment::get("DG_ORT_LIBRARY");
+    let path = if let Some(v) = library_path {
         let p = PathBuf::from(v);
         if !p.is_absolute() {
             return Err("Use an absolute path for DG_ORT_LIBRARY".into());

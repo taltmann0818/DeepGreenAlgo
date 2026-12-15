@@ -643,10 +643,10 @@ function settings() {
     stack(
       card(
         "Alpaca Paper",
-        "Paper credentials must be set before launching.",
+        "Use a private .env file beside DeepGreen or set the keys in your shell. Restart after edits.",
         pad(
           kpi(
-            "Environment keys",
+            "Paper keys",
             tag(
               state.paper_keys ? "Available" : "Not set",
               state.paper_keys ? "" : "warn",
@@ -690,7 +690,9 @@ function settings() {
             "contact",
             "EDGAR user agent",
             c.contact,
-            "Include your name and an email address for SEC requests.",
+            state.sources.sec
+              ? "DG_SEC_USER_AGENT overrides this saved contact."
+              : "Include your name and an email address for SEC requests.",
           ) +
             field(
               "ciks",
@@ -701,6 +703,25 @@ function settings() {
             check("edgar", "Check EDGAR every 30 minutes"),
         ),
       ) +
+        card(
+          "Data credentials",
+          "Local configuration only. Access has not been tested.",
+          pad(
+            [
+              ["Alpaca quotes", state.sources.alpaca_data],
+              ["SEC contact", state.sources.sec || c.contact.includes("@")],
+              ["FRED", state.sources.fred],
+              ["CourtListener", state.sources.courtlistener],
+              ["Massive / Polygon", state.sources.massive],
+              ["Tradier", state.sources.tradier],
+            ]
+              .map(([label, set]) =>
+                kpi(label, tag(set ? "Set" : "Unset", set ? "" : "neutral")),
+              )
+              .join("") +
+              "<p>Run DeepGreen --init-env to create a template. Use --check-env to inspect settings and --fetch for one-time downloads. Local Ollama needs no key.</p>",
+          ),
+        ) +
         card(
           "Workspace",
           "",

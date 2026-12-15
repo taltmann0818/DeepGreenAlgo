@@ -1,9 +1,11 @@
 //! One local operator, one process, one writable paper ledger.
 mod alpaca;
 mod engine;
+mod environment;
 mod forecast;
 mod ops;
 mod pricing;
+mod sources;
 mod store;
 #[cfg(test)]
 mod tests;
@@ -182,6 +184,9 @@ fn dispatch(app: &Arc<App>, v: &Value) -> R<Value> {
         "state" => {
             let db = app.db()?;
             let mut view = db.snapshot(t)?;
+            if !app.demo {
+                view["sources"] = environment::status();
+            }
             view["paper_keys"] = json!(!app.demo && alpaca::enabled());
             view["automation_enabled"] = json!(!app.demo && alpaca::automation_enabled());
             view["writes"] = json!(!app.demo && alpaca::writes());
@@ -343,7 +348,7 @@ fn launch() {
             return;
         };
         let mut cmd = std::process::Command::new(PathBuf::from(windows).join("explorer.exe"));
-        alpaca::strip_env(&mut cmd);
+        environment::strip_env(&mut cmd);
         let _ = cmd.arg(HOME).spawn();
     }
     #[cfg(not(windows))]
@@ -352,7 +357,7 @@ fn launch() {
         let mut cmd = std::process::Command::new("/usr/bin/open");
         #[cfg(not(target_os = "macos"))]
         let mut cmd = std::process::Command::new("xdg-open");
-        alpaca::strip_env(&mut cmd);
+        environment::strip_env(&mut cmd);
         // Reap the short-lived browser launcher without blocking the HTTP server.
         thread::spawn(move || {
             if !cmd.arg(HOME).status().is_ok_and(|status| status.success()) {
@@ -381,7 +386,17 @@ fn default_root() -> R<PathBuf> {
     }
 }
 fn run() -> R<()> {
-    let args: Vec<_> = std::env::args().skip(1).collect();
+    let mut args: Vec<_> = std::env::args().skip(1).collect();
+    if args.first().is_some_and(|a| a == "--help") {
+        println!("DeepGreen [--env-file PATH | --no-env] [--init-env | --check-env | --headless | --self-test] [--data PATH]\nDeepGreen --price put|call SPOT STRIKE DAYS IV RATE\nDeepGreen --from-tft INPUT.json OUTPUT.json\nDeepGreen --tft-check MODEL_DIR\nDeepGreen --tft-example OUTPUT.json\nDeepGreen --tft-run MODEL_DIR INPUT.json OUTPUT.json\n{}", sources::USAGE);
+        return Ok(());
+    }
+    if environment::configure(&mut args)? {
+        return Ok(());
+    }
+    if args.first().is_some_and(|x| x == "--fetch") {
+        return sources::fetch(&args[1..]);
+    }
     if args.first().is_some_and(|x| x.starts_with("--tft-")) {
         return tft::run(&args);
     }
@@ -391,9 +406,23 @@ fn run() -> R<()> {
     if args.first().is_some_and(|x| x == "--price") {
         return pricing::print_scenario(&args);
     }
-    if args.iter().any(|a| a == "--help") {
-        println!("DeepGreen [--headless] [--data PATH] [--self-test]\nDeepGreen --price put|call SPOT STRIKE DAYS IV RATE\nDeepGreen --from-tft INPUT.json OUTPUT.json\nDeepGreen --tft-check MODEL_DIR\nDeepGreen --tft-example OUTPUT.json\nDeepGreen --tft-run MODEL_DIR INPUT.json OUTPUT.json");
-        return Ok(());
+    // A typo in a config or research command must not launch a scheduled session.
+    let mut rest = args.as_slice();
+    while let Some((flag, tail)) = rest.split_first() {
+        rest = match flag.as_str() {
+            "--headless" | "--self-test" => tail,
+            "--data"
+                if tail
+                    .first()
+                    .is_some_and(|v| !v.is_empty() && !v.starts_with("--")) =>
+            {
+                &tail[1..]
+            }
+            _ => return Err(
+                "Unknown or incomplete command. See --help. Put --env-file PATH or --no-env first."
+                    .into(),
+            ),
+        }
     }
     if args.iter().any(|a| a == "--self-test") {
         tft::config()?;
@@ -402,7 +431,7 @@ fn run() -> R<()> {
         if snap["rankings"].as_array().is_none_or(|r| r.len() != 10) {
             return Err("Sample failed".into());
         }
-        println!("DeepGreen 0.2 · TFT configuration, SQLite and ten-instrument sample passed. No broker access.");
+        println!("DeepGreen 0.2.1 · TFT configuration, SQLite and ten-instrument sample passed. No broker access.");
         return Ok(());
     }
     let root = if let Some(i) = args.iter().position(|v| v == "--data") {
@@ -431,7 +460,7 @@ fn run() -> R<()> {
         .query_row("SELECT lower(hex(randomblob(32)))", [], |r| r.get(0))
         .map_err(err)?;
     app.event("Startup", "Alpaca Paper · no live route");
-    println!("DeepGreen 0.2   |   Local paper workspace\n{HOME}\nData: {}\nLeave this console open. Press Ctrl+C to stop.",root.display());
+    println!("DeepGreen 0.2.1   |   Local paper workspace\n{HOME}\nData: {}\nLeave this console open. Press Ctrl+C to stop.",root.display());
     let runner = app.clone();
     thread::spawn(move || {
         let mut next = 0;
