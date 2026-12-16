@@ -628,6 +628,7 @@ pub enum Message {
     AutopilotStop,
     ConfirmAutopilotStart,
     ToggleAutoDetails,
+    ToggleAgentDetails,
     ConfirmOrder {
         action: String,
         key: String,
@@ -659,13 +660,6 @@ pub enum Message {
     ShowReports { archived: bool, offset: i64 },
     MoveReport { id: i64, archived: bool },
     ConfirmArchiveReports { through: i64, total: i64 },
-    PickProposal,
-    ProposalPicked {
-        for_demo: bool,
-        result: Option<R<(String, String)>>,
-    },
-    ClearProposal,
-    ExportPlan(Value),
     LoadMcpTools,
     InspectMcp(String),
     McpArgsAction(text_editor::Action),
@@ -717,6 +711,9 @@ pub struct DesktopApp {
     pub sig_query: String,
     pub sig_gate: SignalGateFilter,
     pub auto_details_open: bool,
+    pub agent_details_open: bool,
+    pub wall_unix: i64,
+    poll_in_flight: bool,
 
     pub bt_form: BtFormState,
     pub sc_form: ScFormState,
@@ -728,7 +725,6 @@ pub struct DesktopApp {
 
     pub note_content: text_editor::Content,
     pub brief_kind: &'static str,
-    pub proposal: Option<(String, String)>,
     pub mcp_tools: Option<Vec<Value>>,
     pub mcp_args_content: text_editor::Content,
 
@@ -798,6 +794,9 @@ impl DesktopApp {
             sig_query: String::new(),
             sig_gate: SignalGateFilter::All,
             auto_details_open: false,
+            agent_details_open: false,
+            wall_unix: now_unix,
+            poll_in_flight: true,
             bt_form: BtFormState::default(),
             sc_form: ScFormState::default(),
             bt_report: None,
@@ -807,7 +806,6 @@ impl DesktopApp {
             eq_hover: None,
             note_content: text_editor::Content::new(),
             brief_kind: "daily",
-            proposal: None,
             mcp_tools: None,
             mcp_args_content: text_editor::Content::with_text("{}"),
             settings_form,
@@ -935,13 +933,15 @@ impl DesktopApp {
     }
 
     fn update_clock(&mut self) {
+        let wall = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_secs() as i64)
+            .unwrap_or(0);
+        self.wall_unix = wall;
         let unix = if self.demo {
             self.snapshot["time"].as_i64().unwrap_or(DEMO_START)
         } else {
-            SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .map(|d| d.as_secs() as i64)
-                .unwrap_or(0)
+            wall
         };
         self.clock_text = views::fmt_et_clock(unix);
     }
@@ -1022,9 +1022,15 @@ impl DesktopApp {
                         }
                     }
                 }
+                if (self.snapshot["llm_busy"] == true || self.snapshot["signal_busy"] == true)
+                    && !self.poll_in_flight
+                {
+                    return self.update(Message::RefreshPoll);
+                }
                 Task::none()
             }
             Message::RefreshPoll => {
+                self.poll_in_flight = true;
                 let for_demo = self.demo;
                 let app = self.current_app();
                 let request = match &self.inspector {
@@ -1173,6 +1179,7 @@ impl DesktopApp {
                 if for_demo != self.demo {
                     return Task::none();
                 }
+                self.poll_in_flight = false;
                 match result {
                     Ok(mut snap) => {
                         if let Some(InspectorKind::Reports { archived, offset, page }) = &mut self.inspector {
@@ -1507,7 +1514,6 @@ impl DesktopApp {
                     return Task::none();
                 }
                 self.demo = demo;
-                self.proposal = None;
                 self.note_content = text_editor::Content::new();
                 self.inspector = None;
                 self.confirm = None;
@@ -1529,6 +1535,7 @@ impl DesktopApp {
                 );
                 let for_demo = self.demo;
                 let app = self.current_app();
+                self.poll_in_flight = true;
                 spawn_dispatch(app, json!({ "action": "state" }), move |result| {
                     Message::StateLoaded { for_demo, result }
                 })
@@ -1641,6 +1648,10 @@ impl DesktopApp {
             }
             Message::ToggleAutoDetails => {
                 self.auto_details_open = !self.auto_details_open;
+                Task::none()
+            }
+            Message::ToggleAgentDetails => {
+                self.agent_details_open = !self.agent_details_open;
                 Task::none()
             }
             Message::ConfirmOrder { action, key } => {
@@ -1927,10 +1938,6 @@ impl DesktopApp {
                 let for_demo = self.demo;
                 let app = self.current_app();
                 let note = match kind.as_str() {
-                    "experiment" => {
-                        let Some((_, text)) = &self.proposal else { return Task::none() };
-                        text.clone()
-                    }
                     "daily" | "research" | "backtest" => self.note_content.text(),
                     _ => String::new(),
                 };
@@ -2095,44 +2102,6 @@ impl DesktopApp {
                 });
                 Task::none()
             }
-            Message::PickProposal => {
-                let for_demo = self.demo;
-                Task::perform(pick_proposal(), move |result| Message::ProposalPicked {
-                    for_demo,
-                    result,
-                })
-            }
-            Message::ProposalPicked { for_demo, result } => {
-                if for_demo == self.demo {
-                    match result {
-                        Some(Ok(file)) => self.proposal = Some(file),
-                        Some(Err(e)) => {
-                            self.proposal = None;
-                            self.show_toast(e, true);
-                        }
-                        None => {}
-                    }
-                }
-                Task::none()
-            }
-            Message::ClearProposal => {
-                self.proposal = None;
-                Task::none()
-            }
-            Message::ExportPlan(plan) => Task::perform(
-                async move {
-                    use std::io::Write;
-                    let Some(path) = save_json_file("DeepGreen-plan.json".into()).await else {
-                        return Ok("Export cancelled".into());
-                    };
-                    let bytes = serde_json::to_vec_pretty(&plan).map_err(|e| e.to_string())?;
-                    std::fs::File::create_new(&path)
-                        .and_then(|mut f| f.write_all(&bytes))
-                        .map_err(|e| format!("Choose a new file for this plan ({})", e.kind()))?;
-                    Ok("Saved experiment plan".into())
-                },
-                Message::ExportWorkspaceDone,
-            ),
             Message::LoadMcpTools => {
                 let app = self.current_app();
                 spawn_dispatch(
@@ -2143,14 +2112,7 @@ impl DesktopApp {
             }
             Message::InspectMcp(name) => {
                 self.mcp_args_content = text_editor::Content::with_text(default_mcp_args(&name));
-                let output = if name == "read_wandb_skill" {
-                    crate::experiment::read_skill(&json!({}))
-                        .ok()
-                        .and_then(|v| serde_json::to_string_pretty(&v).ok())
-                } else {
-                    None
-                };
-                self.open_sheet(InspectorKind::McpTool { name, output });
+                self.open_sheet(InspectorKind::McpTool { name, output: None });
                 Task::none()
             }
             Message::McpArgsAction(action) => {
@@ -2530,23 +2492,6 @@ fn heartbeat_stream() -> impl iced::futures::Stream<Item = Message> {
     })
 }
 
-async fn pick_proposal() -> Option<R<(String, String)>> {
-    let mut dialog = rfd::AsyncFileDialog::new().add_filter("Research proposal", &["md"]);
-    if let Ok(exe) = std::env::current_exe() {
-        if let Some(dir) = exe
-            .ancestors()
-            .skip(1)
-            .take(4)
-            .map(|dir| dir.join("Research"))
-            .find(|dir| dir.is_dir())
-        {
-            dialog = dialog.set_directory(dir);
-        }
-    }
-    let handle = dialog.pick_file().await?;
-    Some(crate::experiment::load(handle.path()).map(|text| (handle.file_name(), text)))
-}
-
 async fn pick_json_file() -> Option<PathBuf> {
     let handle = rfd::AsyncFileDialog::new()
         .add_filter("JSON", &["json"])
@@ -2732,6 +2677,40 @@ mod agent_view_tests {
     use super::*;
 
     #[test]
+    fn history_and_export_include_only_supported_reports() {
+        let desk = Arc::new(crate::tests::desk(DEMO_START));
+        for kind in ["daily", "research", "backtest", "experiment", "retired"] {
+            desk.db().unwrap().conn.execute(
+                "INSERT INTO briefs(t,v) VALUES(?1,?2)",
+                rusqlite::params![DEMO_START, json!({"kind":kind}).to_string()],
+            ).unwrap();
+        }
+        desk.db().unwrap().conn.execute("INSERT INTO archived_briefs VALUES(5,?1)", [DEMO_START]).unwrap();
+        desk.db().unwrap().conn.execute_batch(
+            "INSERT INTO log(t,kind,detail) VALUES
+             (1,'experiment','Old report'), (2,'Error','experiment · Old error'),
+             (3,'Error','daily · Check connection');",
+        ).unwrap();
+        for action in ["state", "export"] {
+            let result = dispatch(&desk, &json!({"action":action})).unwrap();
+            let journal = if action == "state" { "log" } else { "journal" };
+            let rows = result[journal].as_array().unwrap();
+            assert!(rows.iter().any(|row| row["detail"] == "daily · Check connection"));
+            assert!(!rows.iter().any(|row| row["detail"].as_str().unwrap().contains("Old ")));
+            let kinds: Vec<_> = result["briefs"].as_array().unwrap().iter()
+                .map(|r| r["kind"].as_str().unwrap()).collect();
+            assert_eq!(kinds, ["backtest", "research", "daily"]);
+        }
+        let db = desk.db().unwrap();
+        assert_eq!(db.brief_page(false, 0).unwrap()["total"], 3);
+        assert_eq!(db.brief_page(true, 0).unwrap()["total"], 0);
+        assert!(db.set_brief_archived(4, true, DEMO_START).is_err());
+        assert!(db.set_brief_archived(5, false, DEMO_START).is_err());
+        assert_eq!(db.archive_briefs_through(5, DEMO_START).unwrap(), "Archived 3 reports");
+        assert_eq!(db.conn.query_row("SELECT count(*) FROM briefs", [], |r| r.get::<_, i64>(0)).unwrap(), 5);
+    }
+
+    #[test]
     fn report_history_paginates_archives_and_restores_without_rewriting_briefs() {
         let desk = Arc::new(crate::tests::desk(DEMO_START));
         let add = |i| {
@@ -2858,34 +2837,82 @@ mod agent_view_tests {
     }
 
     #[test]
-    fn agent_tab_accepts_both_plans_and_clears_on_desk_change() {
+    fn agent_progress_drawer_toggles_details_across_briefs_audits_and_research() {
         let desk = || Arc::new(App::new(PathBuf::new(), true).unwrap());
         let (mut ui, _) = DesktopApp::boot(desk(), desk());
-        let _ = ui.update(Message::SelectTab(6));
-        for file in [
-            "Research/tft_architecture_rl_experiment.md",
-            "Research/deepgreen_rl_posttraining_experiment_proposal.md",
-        ] {
-            let proposal = crate::experiment::load(std::path::Path::new(file)).unwrap();
-            let _ = ui.update(Message::ProposalPicked {
-                for_demo: false,
-                result: Some(Ok((file.to_string(), proposal))),
-            });
-            assert!(ui.proposal.is_some());
-            ui.snapshot["config"]["agent"] = json!(true);
-            ui.snapshot["config"]["autopilot"] = json!(true);
-            ui.snapshot["agent_activity"]["latest"] = json!({
-                "trigger":"After signals", "kind":"daily", "started":DEMO_START, "detail":"Reviewing filings"
-            });
-            ui.snapshot["llm_busy"] = json!(true);
-            let _ = ui.view();
-        }
-        let _ = ui.update(Message::SetDemoMode(true));
-        assert!(ui.proposal.is_none());
-        let _ = ui.update(Message::ProposalPicked {
-            for_demo: false,
-            result: Some(Ok(("late.md".into(), "old desk".into()))),
+        assert!(!ui.agent_details_open);
+        assert!(!ui.auto_details_open);
+
+        // Toggle local AI details independently of signal/automation details
+        let _ = ui.update(Message::ToggleAgentDetails);
+        assert!(ui.agent_details_open);
+        assert!(!ui.auto_details_open);
+
+        // Active daily brief on Local agent & Overview tabs
+        ui.snapshot["llm_busy"] = json!(true);
+        ui.snapshot["agent_activity"]["latest"] = json!({
+            "active": true,
+            "trigger": "Manual",
+            "kind": "daily",
+            "model": "qwen3:4b",
+            "model_digest": "abcdef012345",
+            "phase": "inference",
+            "step": 3,
+            "total": 5,
+            "detail": "Generating daily brief commentary",
+            "started": DEMO_START,
+            "updated_at": DEMO_START + 4,
+            "note_chars": 42,
+            "context_summary": "10 symbols · 2 filings · 4/4 credit feeds fresh",
+            "tools_used": [],
+            "inference": {
+                "calls": 1,
+                "prompt_chars": 1200,
+                "response_chars": 240,
+                "prompt_tokens": 310,
+                "output_tokens": 75,
+                "load_ms": 1100,
+                "eval_ms": 3400,
+                "wall_ms": 4500
+            },
+            "steps": [
+                {"at": DEMO_START, "phase": "starting", "detail": "Starting daily brief"},
+                {"at": DEMO_START + 1, "phase": "model", "detail": "Model qwen3:4b verified"},
+                {"at": DEMO_START + 2, "phase": "context", "detail": "Context ready"},
+                {"at": DEMO_START + 3, "phase": "inference", "detail": "Generating daily brief commentary"}
+            ]
         });
-        assert!(ui.proposal.is_none());
+        let _ = ui.update(Message::SelectTab(6));
+        let _ = ui.view();
+        let _ = ui.update(Message::SelectTab(0));
+        let _ = ui.view();
+
+        // Completed backtest audit with MCP replay tool & telemetry
+        ui.snapshot["llm_busy"] = json!(false);
+        ui.snapshot["agent_activity"]["latest"]["active"] = json!(false);
+        ui.snapshot["agent_activity"]["latest"]["kind"] = json!("backtest");
+        ui.snapshot["agent_activity"]["latest"]["phase"] = json!("done");
+        ui.snapshot["agent_activity"]["latest"]["ok"] = json!(true);
+        ui.snapshot["agent_activity"]["latest"]["step"] = json!(7);
+        ui.snapshot["agent_activity"]["latest"]["total"] = json!(7);
+        ui.snapshot["agent_activity"]["latest"]["finished"] = json!(DEMO_START + 12);
+        ui.snapshot["agent_activity"]["latest"]["tools_used"] = json!(["run_backtest"]);
+        let _ = ui.update(Message::SelectTab(6));
+        let _ = ui.view();
+
+        // Weekend research (failed run) rendered on both Research tab (4) and Local agent tab (6)
+        ui.snapshot["agent_activity"]["latest"]["kind"] = json!("research");
+        ui.snapshot["agent_activity"]["latest"]["phase"] = json!("error");
+        ui.snapshot["agent_activity"]["latest"]["ok"] = json!(false);
+        ui.snapshot["agent_activity"]["latest"]["error"] = json!("Local Ollama unavailable");
+        let _ = ui.update(Message::SelectTab(4));
+        let _ = ui.view();
+        let _ = ui.update(Message::SelectTab(6));
+        let _ = ui.view();
+
+        // Collapse details cleanly
+        let _ = ui.update(Message::ToggleAgentDetails);
+        assert!(!ui.agent_details_open);
+        let _ = ui.view();
     }
 }

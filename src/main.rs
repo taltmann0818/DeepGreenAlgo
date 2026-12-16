@@ -12,7 +12,7 @@ use collection::{archive, archive_schema, credit, ingest, market, sources, unive
 use execution::{alpaca, equity, evidence, health, notifications, risk, screen};
 use models::{chronos, forecast, kronos, safetensors, tft};
 use research::{alpha, backtest, baselines, calendar, engine, pricing, signals};
-use runtime::{azure, environment, experiment, mcp, ops, store};
+use runtime::{azure, environment, mcp, ops, store};
 use engine::*;
 use serde_json::{json, Value};
 use std::{
@@ -190,6 +190,242 @@ impl App {
             .map(|p| p.clone())
             .unwrap_or_else(|_| json!({"active": false, "phase": "idle", "steps": []}))
     }
+    fn push_agent_step_entry(latest: &mut Value, ts: i64, phase: &str, detail: &str) {
+        if !latest["steps"].is_array() {
+            latest["steps"] = json!([]);
+        }
+        if let Some(arr) = latest["steps"].as_array_mut() {
+            let duplicate = arr.last().is_some_and(|last| {
+                last["phase"].as_str() == Some(phase) && last["detail"].as_str() == Some(detail)
+            });
+            if !duplicate {
+                arr.push(json!({"at": ts, "phase": phase, "detail": detail}));
+                if arr.len() > 40 {
+                    let extra = arr.len() - 40;
+                    arr.drain(0..extra);
+                }
+            }
+        }
+    }
+    pub fn begin_agent(
+        &self,
+        job: &str,
+        trigger: &str,
+        model: &str,
+        detail: &str,
+        note_chars: usize,
+    ) {
+        let ts = now();
+        let total = match job {
+            "probe" => 2,
+            "daily" | "research" => 5,
+            "backtest" => 6,
+            _ => 4,
+        };
+        let clean = environment::redact_secrets(detail);
+        if let Ok(mut activity) = self.agent_activity.lock() {
+            activity["latest"] = json!({
+                "active": true,
+                "trigger": trigger,
+                "kind": job,
+                "model": model,
+                "model_digest": Value::Null,
+                "phase": "starting",
+                "step": 0,
+                "total": total,
+                "detail": clean,
+                "started": ts,
+                "updated_at": ts,
+                "finished": Value::Null,
+                "ok": Value::Null,
+                "error": Value::Null,
+                "note_chars": note_chars,
+                "context_summary": "",
+                "tools_used": [],
+                "inference": {
+                    "calls": 0,
+                    "prompt_chars": 0,
+                    "response_chars": 0,
+                    "prompt_tokens": 0,
+                    "output_tokens": 0,
+                    "load_ms": 0,
+                    "eval_ms": 0,
+                    "wall_ms": 0,
+                },
+                "steps": [{"at": ts, "phase": "starting", "detail": clean}],
+            });
+        }
+    }
+    pub fn ensure_agent_started(&self, job: &str, trigger: &str, model: &str, note_chars: usize) {
+        let already_active = self
+            .agent_activity
+            .lock()
+            .ok()
+            .is_some_and(|a| a["latest"]["active"].as_bool() == Some(true));
+        if !already_active {
+            self.begin_agent(job, trigger, model, &format!("Starting {job}"), note_chars);
+        } else if let Ok(mut activity) = self.agent_activity.lock() {
+            if activity["latest"]["model"].as_str().unwrap_or("").is_empty() {
+                activity["latest"]["model"] = json!(model);
+            }
+        }
+    }
+    pub fn agent_progress(&self, phase: &str, step: usize, total: usize, detail: &str) {
+        let ts = now();
+        let clean = environment::redact_secrets(detail);
+        if let Ok(mut activity) = self.agent_activity.lock() {
+            let latest = &mut activity["latest"];
+            latest["active"] = json!(true);
+            latest["phase"] = json!(phase);
+            latest["step"] = json!(step);
+            latest["total"] = json!(total);
+            latest["detail"] = json!(clean);
+            latest["updated_at"] = json!(ts);
+            Self::push_agent_step_entry(latest, ts, phase, &clean);
+        }
+    }
+    pub fn agent_substep(&self, phase: &str, detail: &str) {
+        let ts = now();
+        let clean = environment::redact_secrets(detail);
+        if let Ok(mut activity) = self.agent_activity.lock() {
+            let latest = &mut activity["latest"];
+            let step = latest["step"].as_u64().unwrap_or(0) as usize + 1;
+            let total = (latest["total"].as_u64().unwrap_or(0) as usize + 1).max(step);
+            latest["active"] = json!(true);
+            latest["phase"] = json!(phase);
+            latest["step"] = json!(step);
+            latest["total"] = json!(total);
+            latest["detail"] = json!(clean);
+            latest["updated_at"] = json!(ts);
+            Self::push_agent_step_entry(latest, ts, phase, &clean);
+        }
+    }
+    pub fn agent_step_next(&self, phase: &str, detail: &str) {
+        let ts = now();
+        let clean = environment::redact_secrets(detail);
+        if let Ok(mut activity) = self.agent_activity.lock() {
+            let latest = &mut activity["latest"];
+            let total = latest["total"].as_u64().unwrap_or(1) as usize;
+            let step = (latest["step"].as_u64().unwrap_or(0) as usize + 1).min(total.max(1));
+            latest["active"] = json!(true);
+            latest["phase"] = json!(phase);
+            latest["step"] = json!(step);
+            latest["total"] = json!(total.max(step));
+            latest["detail"] = json!(clean);
+            latest["updated_at"] = json!(ts);
+            Self::push_agent_step_entry(latest, ts, phase, &clean);
+        }
+    }
+    pub fn agent_log_step(&self, phase: &str, detail: &str) {
+        let ts = now();
+        let clean = environment::redact_secrets(detail);
+        if let Ok(mut activity) = self.agent_activity.lock() {
+            let latest = &mut activity["latest"];
+            latest["phase"] = json!(phase);
+            latest["detail"] = json!(clean);
+            latest["updated_at"] = json!(ts);
+            Self::push_agent_step_entry(latest, ts, phase, &clean);
+        }
+    }
+    pub fn agent_set_context(&self, digest: Option<&str>, context_summary: Option<&str>) {
+        if let Ok(mut activity) = self.agent_activity.lock() {
+            let latest = &mut activity["latest"];
+            if let Some(d) = digest {
+                latest["model_digest"] = json!(d);
+            }
+            if let Some(ctx) = context_summary {
+                latest["context_summary"] = json!(environment::redact_secrets(ctx));
+            }
+        }
+    }
+    pub fn agent_record_tool(&self, tool: &str) {
+        if tool.is_empty() {
+            return;
+        }
+        if let Ok(mut activity) = self.agent_activity.lock() {
+            let latest = &mut activity["latest"];
+            if !latest["tools_used"].is_array() {
+                latest["tools_used"] = json!([]);
+            }
+            if let Some(arr) = latest["tools_used"].as_array_mut() {
+                if !arr.iter().any(|x| x.as_str() == Some(tool)) {
+                    arr.push(json!(tool));
+                }
+            }
+        }
+    }
+    pub fn agent_record_inference(
+        &self,
+        prompt_chars: usize,
+        response_chars: usize,
+        prompt_tokens: Option<u64>,
+        output_tokens: Option<u64>,
+        load_ms: Option<u64>,
+        eval_ms: Option<u64>,
+        wall_ms: u64,
+    ) {
+        if let Ok(mut activity) = self.agent_activity.lock() {
+            let inf = &mut activity["latest"]["inference"];
+            if !inf.is_object() {
+                *inf = json!({
+                    "calls": 0,
+                    "prompt_chars": 0,
+                    "response_chars": 0,
+                    "prompt_tokens": 0,
+                    "output_tokens": 0,
+                    "load_ms": 0,
+                    "eval_ms": 0,
+                    "wall_ms": 0,
+                });
+            }
+            let add_u64 = |obj: &mut Value, key: &str, delta: u64| {
+                let prev = obj[key].as_u64().unwrap_or(0);
+                obj[key] = json!(prev.saturating_add(delta));
+            };
+            add_u64(inf, "calls", 1);
+            add_u64(inf, "prompt_chars", prompt_chars as u64);
+            add_u64(inf, "response_chars", response_chars as u64);
+            if let Some(pt) = prompt_tokens {
+                add_u64(inf, "prompt_tokens", pt);
+            }
+            if let Some(ot) = output_tokens {
+                add_u64(inf, "output_tokens", ot);
+            }
+            if let Some(lm) = load_ms {
+                add_u64(inf, "load_ms", lm);
+            }
+            if let Some(em) = eval_ms {
+                add_u64(inf, "eval_ms", em);
+            }
+            add_u64(inf, "wall_ms", wall_ms);
+        }
+    }
+    pub fn finish_agent(&self, trigger: &str, ok: bool, detail: &str) {
+        let ts = now();
+        let clean = environment::redact_secrets(detail);
+        if let Ok(mut activity) = self.agent_activity.lock() {
+            let phase = if ok { "done" } else { "error" };
+            {
+                let latest = &mut activity["latest"];
+                latest["active"] = json!(false);
+                latest["ok"] = json!(ok);
+                latest["finished"] = json!(ts);
+                latest["updated_at"] = json!(ts);
+                latest["phase"] = json!(phase);
+                latest["detail"] = json!(clean);
+                latest["error"] = if ok { Value::Null } else { json!(clean) };
+                if ok {
+                    let total = latest["total"].as_u64().unwrap_or(1).max(1);
+                    latest["step"] = json!(total);
+                    latest["total"] = json!(total);
+                }
+                Self::push_agent_step_entry(latest, ts, phase, &clean);
+            }
+            if trigger != "Manual" {
+                activity["automatic"] = activity["latest"].clone();
+            }
+        }
+    }
     fn db(&self) -> R<MutexGuard<'_, Store>> {
         self.db.lock().map_err(|_| {
             "Workspace locked after an internal failure. Restart and review journal.".into()
@@ -275,26 +511,19 @@ impl App {
         });
         Ok(())
     }
-    fn agent_step(&self, detail: &str) {
-        if let Ok(mut activity) = self.agent_activity.lock() {
-            activity["latest"]["detail"] = json!(detail);
-        }
-    }
     fn start(self: &Arc<Self>, job: &str, note: String) -> R<()> {
         self.start_from(job, note, "Manual")
     }
     fn start_from(self: &Arc<Self>, job: &str, note: String, trigger: &'static str) -> R<()> {
         if !matches!(
             job,
-            "research" | "daily" | "backtest" | "experiment" | "sec" | "probe" | "signals"
+            "research" | "daily" | "backtest" | "sec" | "probe" | "signals"
         ) {
             return Err("Unknown job".into());
         }
         let sec = job == "sec";
         let sig = job == "signals";
-        if job == "experiment" {
-            experiment::validate(&note)?;
-        } else if !sec
+        if !sec
             && !sig
             && (note.chars().count() > 3500 || environment::contains_secret(&note))
         {
@@ -311,10 +540,19 @@ impl App {
             return Err("Job already running".into());
         }
         if !sec && !sig {
-            if let Ok(mut activity) = self.agent_activity.lock() {
-                activity["latest"] = json!({"trigger": trigger, "kind": job, "started": now(),
-                    "detail": "Checking the configured Ollama model"});
-            }
+            let model = self
+                .db()
+                .ok()
+                .and_then(|d| d.config().ok())
+                .map(|c| c.model)
+                .unwrap_or_else(|| "Ollama".into());
+            let initial_detail = match job {
+                "probe" => format!("Checking local Ollama model ({model})"),
+                "research" => "Starting weekend research review".into(),
+                "backtest" => "Starting backtest audit".into(),
+                _ => "Starting daily brief".into(),
+            };
+            self.begin_agent(job, trigger, &model, &initial_detail, note.chars().count());
         }
         let job = job.to_string();
         let app = Arc::clone(self);
@@ -364,7 +602,16 @@ impl App {
             } else if job == "probe" {
                 (|| -> R<String> {
                     let model = app_clone_config(&app)?.model;
-                    ops::model_ready(&model)?;
+                    app.agent_progress(
+                        "model",
+                        1,
+                        2,
+                        &format!("Querying local Ollama tags for {model}"),
+                    );
+                    let digest = ops::model_ready(&model)?;
+                    let short: String = digest.chars().take(12).collect();
+                    app.agent_set_context(Some(&short), Some("Local Ollama /api/tags verified"));
+                    app.agent_log_step("model", &format!("Model {model} verified (digest {short})"));
                     Ok(format!("{model} available locally"))
                 })()
             } else {
@@ -377,15 +624,8 @@ impl App {
                 r
             };
             if !sec && !sig {
-                if let Ok(mut activity) = app.agent_activity.lock() {
-                    let detail = result.as_ref().unwrap_or_else(|e| e);
-                    activity["latest"]["detail"] = json!(environment::redact_secrets(detail));
-                    activity["latest"]["ok"] = json!(result.is_ok());
-                    activity["latest"]["finished"] = json!(now());
-                    if trigger != "Manual" {
-                        activity["automatic"] = activity["latest"].clone();
-                    }
-                }
+                let detail = result.as_ref().map_or_else(String::as_str, String::as_str);
+                app.finish_agent(trigger, result.is_ok(), detail);
             }
             match result {
                 Ok(s) => app.event(&job, &s),
@@ -574,7 +814,7 @@ pub(crate) fn dispatch(app: &Arc<App>, v: &Value) -> R<Value> {
                 "current": stats,
                 "weekend": get(&db.conn,"weekend",Value::Null)?,
                 "filings": db.filings()?,
-                "briefs": load::<Value>(&db.conn,"SELECT v FROM briefs ORDER BY id DESC LIMIT 14")?,
+                "briefs": load::<Value>(&db.conn,"SELECT v FROM agent_reports ORDER BY id DESC LIMIT 14")?,
                 "backtest_runs": db.list_backtest_runs(15)?
             }));
         }
@@ -796,7 +1036,7 @@ pub(crate) fn dispatch(app: &Arc<App>, v: &Value) -> R<Value> {
             azure::trigger_if_active(app);
             "Saved local preferences".into()
         }
-        "research" | "daily" | "backtest" | "experiment" | "probe" | "sec" => {
+        "research" | "daily" | "backtest" | "probe" | "sec" => {
             if action == "sec" {
                 let last = get(&app.db()?.conn, "last_attempt", 0i64)?;
                 if t - last < 60 {
@@ -960,7 +1200,6 @@ fn run() -> R<()> {
     }
     if args.iter().any(|a| a == "--self-test") {
         tft::config()?;
-        experiment::check_bundle()?;
         let a = App::new(PathBuf::new(), true)?;
         let snap = a.db()?.snapshot(DEMO_START)?;
         if snap["rankings"].as_array().is_none_or(|r| r.len() != 10) {
@@ -1003,7 +1242,7 @@ fn run() -> R<()> {
         {
             return Err("Footnote baseline check failed".into());
         }
-        println!("DeepGreen 0.3.0 · TFT configuration, SQLite, ten-instrument sample, February baselines, and historical backtest engine passed. No broker access.");
+        println!("DeepGreen 0.3.0 · TFT configuration, SQLite, ten-instrument sample, February baselines and historical backtest engine passed. No broker access.");
         return Ok(());
     }
     let root = if let Some(i) = args.iter().position(|v| v == "--data") {

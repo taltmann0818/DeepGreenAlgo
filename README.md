@@ -87,7 +87,7 @@ The app uses system curl. Data lives in `~/Library/Application Support/DeepGreen
 
 ## Work with the local agent
 
-**On demand** lets you choose a daily brief, weekend review or backtest audit. Add a public question if needed. **Automatic reviews** shows the next scheduled window, what triggered the latest automatic review and what the agent is doing. Scheduled reviews use neither your notes nor an open proposal.
+**On demand** lets you choose a daily brief, weekend review or backtest audit. Add a public question if needed. **Automatic reviews** shows the next scheduled window, what triggered the latest automatic review and what the agent is doing. Scheduled reviews ignore your notes.
 
 On the Paper desk, **Model & schedule** controls scheduled briefs. While DeepGreen is open, it attempts one daily brief per weekday from 13:00 UTC, and one Saturday review from 15:00 UTC on signal coverage and missing outcomes. With Autopilot and scheduled briefs enabled, a successful signal run also triggers a brief if the agent is free. Stopping Autopilot leaves scheduled briefs enabled. The sample desk runs on demand only.
 
@@ -98,22 +98,6 @@ On the Paper desk, **Model & schedule** controls scheduled briefs. While DeepGre
 **Recent reports** shows the five newest active reports. Choose **View all** for the complete history, ten reports per page. Use **Archive** on a report or **Archive all…** in the popup to clear the active list. Under **Archived**, use **Restore** to return a report to its original place. Archiving changes local visibility only. Original reports, plan exports and telemetry records are preserved.
 
 To save one daily brief using the latest archived evidence and your configured Ollama model, run `./Start-Collection.command --daily-brief` on macOS or `DeepGreen.exe --env-file .env --daily-brief` on Windows. This command exits without starting the scheduler. Open **Local agent** to read the result.
-
-### Start a research experiment
-
-1. Open **Local agent → Open Markdown…** and select the [TFT credit markets study](Research/tft_credit_markets_experiment.md), [TFT architecture and RL study](Research/tft_architecture_rl_experiment.md) or [Kronos and Chronos study](Research/deepgreen_rl_posttraining_experiment_proposal.md). Use a public UTF-8 Markdown file up to 64 KiB.
-2. Choose **Start experiment plan**. DeepGreen checks historical replay on the active desk. Ollama uses guidance from the embedded W&B skills to prepare a local plan. **Browse skill catalog** lists all five guides and their references. These work without a source checkout or API key.
-3. In **Recent reports**, review the replay source and chronology, then **Export plan…** to a new JSON file. The sample replay uses fictional data. A preflight cannot establish candidate performance.
-4. In a separate authorized training environment, use [run_trial](Research/wandb_backtest.py) with the matching proposal, a reviewed training or scoring callback and a frozen evaluation dataset. It checks the proposal hash and logs each model's Rust replay alongside the training metrics. The proposals specify the trainer interfaces and evaluation gates. The desktop never runs Python or uploads results.
-
-For online tracking, set `WANDB_API_KEY` privately in the worker environment or a local `.env` supplied explicitly to the helper. The defaults are `WANDB_ENTITY=taltmann0818-wake-forest-university` and `WANDB_PROJECT=DeepGreen`. Use `./DeepGreen --env-file .env --check-env` to check local key presence without testing authentication. Keep secrets out of Markdown, configs and reports.
-
-For a local integration check, install `wandb` and `python-dotenv` in an isolated worker environment. From the checkout after a Mac build, run
-
-```bash
-DEEPGREEN_TEST_BINARY="$PWD/target/aarch64-apple-darwin/release/DeepGreen" \
-  WANDB_MODE=offline python -m unittest discover -v -s tests
-```
 
 ## Run the original TFT
 
@@ -152,7 +136,7 @@ DeepGreen includes a point-in-time historical replay engine implementing the res
 ./DeepGreen --backtest-verify examples/backtest.json --max-open-positions 3
 ```
 
-- **Read-only MCP, causal baselines and prospective capture**. Launch `./DeepGreen --mcp [--data PATH]` for a stdio JSON-RPC 2.0 MCP server exposing `run_backtest`, `verify_backtest_chronology`, `list_backtest_runs`, `get_backtest_run`, `price_option_scenario`, `get_research_summary`, `run_baseline_audit`, `get_quote_capture_summary` and `read_wandb_skill` (plus `deepgreen://capture/summary`). In **Local agent**, **Backtest audit** can use these tools through local Ollama. Pass `{}` to `read_wandb_skill` to list embedded documents, then request a page with `{"document":"wandb-autoresearch/SKILL.md","offset":0}`. Follow `next_offset` until null. In **Filings**, **Run baselines** evaluates Section 4A/4B/4C baselines into isolated `features` without auto-verifying rows, and **Backtest** compares 3-session vs 10-session continuation alongside Zero, Gap-only, and Sector momentum baselines. `--screen-report` includes `prospective_capture` quantifying `$10` budget (`ask <= $0.09`) contracts strictly by feed (`opra` vs `indicative`). Simulated historical fills live in isolated SQLite tables (`backtest_runs`, `backtest_trades`) and never enter Alpaca order or fill tables.
+- **Read-only MCP, causal baselines and prospective capture**. Launch `./DeepGreen --mcp [--data PATH]` for a stdio JSON-RPC 2.0 MCP server exposing `run_backtest`, `verify_backtest_chronology`, `list_backtest_runs`, `get_backtest_run`, `price_option_scenario`, `get_research_summary`, `run_baseline_audit`, `get_quote_capture_summary` and `get_credit_summary` (plus `deepgreen://capture/summary`). In **Local agent**, **Backtest audit** can use these tools through local Ollama. In **Filings**, **Run baselines** evaluates Section 4A/4B/4C baselines into isolated `features` without auto-verifying rows, and **Backtest** compares 3-session vs 10-session continuation alongside Zero, Gap-only, and Sector momentum baselines. `--screen-report` includes `prospective_capture` quantifying `$10` budget (`ask <= $0.09`) contracts strictly by feed (`opra` vs `indicative`). Simulated historical fills live in isolated SQLite tables (`backtest_runs`, `backtest_trades`) and never enter Alpaca order or fill tables.
 
 ## Research boundaries
 
@@ -168,7 +152,7 @@ The cross-sectional **Research** tab evaluates supplied outcomes, while the **Ba
 | [src/research/](src/research/) | Signals, pure alpha, portfolio optimization, trading calendar, pricing and historical studies |
 | [src/execution/](src/execution/) | Paper broker, stock sizing, contract selection, risk limits, reconciliation, health and desktop alerts |
 | [src/desktop/](src/desktop/), [ui/](ui/) | Native `iced` desktop, views, visual controls and assets |
-| [src/runtime/](src/runtime/) | SQLite, local jobs, environment loading, MCP, experiment planning and optional Azure telemetry |
+| [src/runtime/](src/runtime/) | SQLite, local jobs, environment loading, MCP and optional Azure telemetry |
 | [src/tests/](src/tests/), [tests/](tests/) | Offline broker, research, process and configuration tests |
 | `Package-macOS.sh`, `Build-macOS.sh`, `Package-Windows.ps1`, `Build.ps1` | Native macOS Apple Silicon & Windows x64 build, verification, and `.zip` release packagers |
 | `Components/`, `Models/` and Azure function directories | Original graph and inference config, plus legacy code retained for comparison |

@@ -94,7 +94,6 @@ try {
     $dirs = @(
         $stage,
         (Join-Path $stage 'examples'),
-        (Join-Path $stage 'Research'),
         (Join-Path $stage 'Models\Tempus_tft\onnx_bundle'),
         (Join-Path $stage 'Models\Kronos-Tokenizer-base'),
         (Join-Path $stage 'notices\onnxruntime'),
@@ -112,16 +111,6 @@ try {
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'COLLECTION.md') -Destination (Join-Path $stage 'COLLECTION.md') -Force
     Copy-Item -Path (Join-Path $PSScriptRoot 'examples\*.json') -Destination (Join-Path $stage 'examples') -Force
 
-    $research = @(
-        'Research\tft_credit_markets_experiment.md',
-        'Research\tft_architecture_rl_experiment.md',
-        'Research\deepgreen_rl_posttraining_experiment_proposal.md',
-        'Research\wandb_backtest.py',
-        'Research\WANDB_SKILLS_LICENSE.txt'
-    )
-    foreach ($item in $research) {
-        Copy-Item -LiteralPath (Join-Path $PSScriptRoot $item) -Destination (Join-Path $stage $item) -Force
-    }
     $reqAssets = @(
         'Models\Tempus_tft\tft_20250628_122613_6d872b_fp8.onnx',
         'Models\Tempus_tft\onnx_bundle\config.yaml',
@@ -180,11 +169,6 @@ Or launch from PowerShell:
     .\DeepGreen.exe --models-check
     .\DeepGreen.exe --data "%USERPROFILE%\DeepGreenStudy"
 
-Local agent and research
-Open a Markdown proposal from Research and choose Start experiment plan.
-W&B skill guides are embedded. Ollama runs locally and cannot launch jobs or upload data.
-The optional wandb_backtest.py helper runs separately in a training environment.
-
 Historical backtesting & read-only MCP server
     .\DeepGreen.exe --backtest examples\backtest.json backtest-report.json
     .\DeepGreen.exe --backtest-verify examples\backtest.json
@@ -235,7 +219,6 @@ Built on Windows x64 ($rustcVer, commit $commit). See notices\.
     if (Test-Path -LiteralPath (Join-Path $stage 'onnxruntime_providers_shared.dll') -PathType Leaf) {
         $hashFiles += 'onnxruntime_providers_shared.dll'
     }
-    $hashFiles += $research
     $sumLines = foreach ($rel in $hashFiles) {
         $h = (Get-FileHash -Path (Join-Path $stage $rel) -Algorithm SHA256).Hash.ToLowerInvariant()
         "$h  $rel"

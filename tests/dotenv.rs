@@ -73,7 +73,6 @@ fn init_and_check_are_offline_private_and_portable() {
         status.contains("Alpaca Paper  set")
             && status.contains("Alpaca market data  set")
             && status.contains("FRED  set")
-            && status.contains("Weights & Biases API key  set")
             && status.contains("Azure SQL telemetry  set")
             && status.contains("Azure SQL switch  1")
     );

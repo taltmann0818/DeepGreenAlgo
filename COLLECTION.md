@@ -47,7 +47,7 @@ On 16 December 2026, a separate `openbb-cftc` 2.0.0 provider check matched the n
 
 SQLite `credit_snapshots` stores normalized observations and attempts by source and local Unix receipt time. Read the archive with MCP `get_credit_summary` and optional integer `as_of`. The tool has no download capability. A change compares the latest two available dates within the age limit. A failed or unconfigured refresh leaves the last valid value available until its observation is over five UTC calendar days old for spreads and breadth or fourteen for futures. Stale values are withheld. Check `last_attempt` as well as `fresh_feeds`. Partial collection can succeed when one source is down.
 
-Daily, after-signal and weekend briefs use the credit family as market context. It cannot verify a filing, qualify a trade or add a common score to the six issuer columns. The [TFT study](Research/tft_credit_markets_experiment.md) proposes a separate refit.
+Daily, after-signal and weekend briefs use the credit family as market context. It cannot verify a filing, qualify a trade or add a common score to the six issuer columns.
 
 ## Configure the cohort
 

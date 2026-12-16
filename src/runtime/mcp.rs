@@ -103,18 +103,6 @@ pub fn tool_definitions() -> Value {
             }
         },
         {
-            "name": "read_wandb_skill",
-            "description": "Read bundled W&B guidance only. Omit document to list IDs. Pass an exact returned ID and optional character offset to read a page. No filesystem, code execution or API access.",
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "document": {"type":"string"},
-                    "offset": {"type":"integer", "minimum":0}
-                },
-                "additionalProperties": false
-            }
-        },
-        {
             "name": "get_research_summary",
             "description": "Read current cross-sectional Spearman IC, top-minus-bottom spreads, and observation counts from the research ledger.",
             "inputSchema": {
@@ -263,7 +251,6 @@ pub fn compact_report(report: &BacktestReport) -> Value {
 
 pub fn call_tool(app: &App, name: &str, args: &Value) -> R<Value> {
     match name {
-        "read_wandb_skill" => crate::experiment::read_skill(args),
         "run_backtest" => {
             let ds = resolve_dataset(app, args)?;
             let mut cfg = parse_config(args)?;
@@ -499,15 +486,13 @@ mod tests {
             .iter()
             .map(|t| t["name"].as_str().unwrap())
             .collect();
-        assert!(names.contains(&"run_backtest"));
-        assert!(names.contains(&"read_wandb_skill"));
-        assert!(names.contains(&"verify_backtest_chronology"));
-        assert!(names.contains(&"price_option_scenario"));
-        assert!(names.contains(&"get_credit_summary"));
+        assert_eq!(names, [
+            "run_backtest", "verify_backtest_chronology", "list_backtest_runs",
+            "get_backtest_run", "price_option_scenario", "get_research_summary",
+            "get_credit_summary", "get_quote_capture_summary", "run_baseline_audit",
+        ]);
         assert!(call_tool(&app, "get_credit_summary", &json!({"as_of":"bad"})).is_err());
         assert_eq!(call_tool(&app, "get_credit_summary", &json!({})).unwrap()["fresh_feeds"], 0);
-        assert!(names.contains(&"get_quote_capture_summary"));
-        assert!(names.contains(&"run_baseline_audit"));
         assert!(!names.iter().any(|n| n.contains("order") || n.contains("buy") || n.contains("sell")));
 
         let cap_res = handle_jsonrpc(

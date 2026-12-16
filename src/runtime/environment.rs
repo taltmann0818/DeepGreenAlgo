@@ -21,7 +21,8 @@ pub const FRED: &str = "DG_FRED_API_KEY";
 pub const COURT: &str = "DG_COURTLISTENER_TOKEN";
 pub const MASSIVE: &str = "DG_MASSIVE_API_KEY";
 pub const TRADIER: &str = "DG_TRADIER_TOKEN";
-pub const WANDB: &str = "WANDB_API_KEY";
+// Recognize legacy credentials only for child-process scrubbing and redaction.
+const LEGACY_SECRET: &str = "WANDB_API_KEY";
 pub const AZURE_SERVER: &str = "DG_AZURE_SQL_SERVER";
 pub const AZURE_DATABASE: &str = "DG_AZURE_SQL_DATABASE";
 pub const AZURE_USER: &str = "DG_AZURE_SQL_USER";
@@ -51,9 +52,7 @@ const KEYS: &[&[&str]] = &[
         "POLYGON_API_KEY",
     ],
     &[TRADIER, "TRADIER_ACCESS_TOKEN"],
-    &[WANDB],
-    &["WANDB_PROJECT"],
-    &["WANDB_ENTITY"],
+    &[LEGACY_SECRET],
     &[AZURE_SERVER],
     &[AZURE_DATABASE],
     &[AZURE_USER],
@@ -76,6 +75,7 @@ pub fn pair(data: bool) -> Option<(&'static str, &'static str)> {
     Some((get(id)?, get(secret)?))
 }
 pub fn strip_env(cmd: &mut Command) {
+    cmd.env_remove("WANDB_PROJECT").env_remove("WANDB_ENTITY");
     for &name in KEYS.iter().flat_map(|names| names.iter()) {
         cmd.env_remove(name);
     }
@@ -94,7 +94,6 @@ pub fn status() -> serde_json::Value {
         "courtlistener": get(COURT).is_some(),
         "massive": get(MASSIVE).is_some(),
         "tradier": get(TRADIER).is_some(),
-        "wandb": get(WANDB).is_some(),
         "azure_sql": azure_ready(),
         "azure_enabled": get(AZURE_ENABLED) == Some("1")
     })
@@ -354,7 +353,6 @@ pub fn configure(args: &mut Vec<String>) -> R<bool> {
             ("CourtListener", get(COURT).is_some()),
             ("Massive / Polygon", get(MASSIVE).is_some()),
             ("Tradier", get(TRADIER).is_some()),
-            ("Weights & Biases API key", get(WANDB).is_some()),
             ("Azure SQL telemetry", azure_ready()),
             ("ONNX library override", get("DG_ORT_LIBRARY").is_some()),
         ] {
@@ -384,7 +382,7 @@ pub fn contains_secret(text: &str) -> bool {
         COURT,
         MASSIVE,
         TRADIER,
-        WANDB,
+        LEGACY_SECRET,
         AZURE_PASSWORD,
     ]
     .into_iter()
@@ -405,7 +403,7 @@ pub fn redact_secrets(text: &str) -> String {
         COURT,
         MASSIVE,
         TRADIER,
-        WANDB,
+        LEGACY_SECRET,
         AZURE_PASSWORD,
     ] {
         if let Some(secret) = get(key).filter(|s| !s.is_empty()) {
@@ -423,11 +421,9 @@ mod tests {
     #[test]
     fn template_is_complete_and_defaults_to_read_only() {
         let vars = parse(TEMPLATE).unwrap();
-        assert_eq!(vars.len(), KEYS.len());
-        let mut defaults = resolve(vars, Values::new()).unwrap();
-        assert!(!defaults.contains_key(WANDB));
-        assert_eq!(defaults.remove("WANDB_PROJECT").unwrap(), "DeepGreen");
-        assert_eq!(defaults.remove("WANDB_ENTITY").unwrap(), "taltmann0818-wake-forest-university");
+        assert!(!vars.contains_key(LEGACY_SECRET));
+        assert_eq!(vars.len(), KEYS.len() - 1);
+        let defaults = resolve(vars, Values::new()).unwrap();
         assert_eq!(defaults.len(), 4);
         assert!(defaults.values().all(|v| v == "0"));
     }

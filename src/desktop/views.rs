@@ -521,6 +521,19 @@ pub fn global_banners<'a>(app: &'a DesktopApp, p: GlassPalette) -> Element<'a, M
             format!("Running end-to-end inference ({detail})…"),
         ));
     }
+    if s["llm_busy"].as_bool() == Some(true) {
+        let latest = &s["agent_activity"]["latest"];
+        let job_label = agent_job(&latest["kind"]);
+        let detail = latest["detail"]
+            .as_str()
+            .filter(|x| !x.is_empty())
+            .unwrap_or("Local Ollama review");
+        col = col.push(alert_box(
+            p,
+            AlertTone::Info,
+            format!("Running local AI · {job_label} ({detail})…"),
+        ));
+    }
     if !app.demo
         && s["automation_enabled"].as_bool() == Some(true)
         && s["config"]["scheduled_long_orders"].as_bool() == Some(true)
@@ -861,15 +874,136 @@ fn autopilot_focus_card<'a>(app: &'a DesktopApp, p: GlassPalette) -> Element<'a,
     .align_y(Alignment::Start)
     .spacing(16);
 
-    container(
-        column![top, automation_drawer(app, p, true)]
-            .spacing(14)
-            .width(Length::Fill),
-    )
-    .width(Length::Fill)
-    .padding([20, 22])
-    .style(focus_card_style(p))
-    .into()
+    let mut focus_col = column![top, automation_drawer(app, p, true)]
+        .spacing(12)
+        .width(Length::Fill);
+    if s["llm_busy"].as_bool() == Some(true) || !s["agent_activity"]["latest"].is_null() {
+        focus_col = focus_col.push(agent_progress_drawer(app, p, true));
+    }
+
+    container(focus_col)
+        .width(Length::Fill)
+        .padding([20, 22])
+        .style(focus_card_style(p))
+        .into()
+}
+
+fn fmt_elapsed(secs: i64) -> String {
+    let s = secs.max(0);
+    if s < 60 {
+        format!("{s}s")
+    } else if s < 3600 {
+        format!("{}m {:02}s", s / 60, s % 60)
+    } else {
+        format!("{}h {:02}m", s / 3600, (s % 3600) / 60)
+    }
+}
+
+fn live_dot<'a>() -> Element<'a, Message> {
+    container(space().width(8).height(8))
+        .style(|_| container::Style {
+            background: Some(Background::Color(Color::from_rgb8(0x3b, 0xe2, 0x9e))),
+            border: Border {
+                color: Color::from_rgba8(59, 226, 158, 0.35),
+                width: 2.0,
+                radius: Radius::new(999.0),
+            },
+            ..container::Style::default()
+        })
+        .into()
+}
+
+fn progress_steps_list<'a>(
+    p: GlassPalette,
+    steps: Option<&'a Vec<Value>>,
+    empty_msg: &'a str,
+    on_focus_card: bool,
+    fg: Color,
+    sub_fg: Color,
+    max_items: usize,
+) -> Element<'a, Message> {
+    let Some(steps) = steps.filter(|a| !a.is_empty()) else {
+        return text(empty_msg).size(12).color(sub_fg).into();
+    };
+    let mut list_col = column![].spacing(4).width(Length::Fill);
+    for st in steps.iter().rev().take(max_items) {
+        let st_row = container(
+            row![
+                text(fmt_dt(st["at"].as_i64().unwrap_or(0)))
+                    .size(11.5)
+                    .font(FONT_MONO)
+                    .color(sub_fg),
+                text(val_str(&st["phase"]))
+                    .size(11.5)
+                    .font(FONT_MONO_BOLD)
+                    .color(if on_focus_card { p.mint } else { p.accent })
+                    .width(110),
+                text(val_str(&st["detail"]))
+                    .size(11.5)
+                    .font(FONT_MONO)
+                    .color(fg)
+                    .width(Length::Fill),
+            ]
+            .spacing(10)
+            .align_y(Alignment::Center),
+        )
+        .width(Length::Fill)
+        .padding([5, 8])
+        .style(move |_| container::Style {
+            background: Some(Background::Color(if on_focus_card {
+                Color::from_rgba8(255, 255, 255, 0.08)
+            } else {
+                p.input_bg
+            })),
+            border: Border {
+                color: if on_focus_card {
+                    Color::from_rgba8(255, 255, 255, 0.10)
+                } else {
+                    p.hairline
+                },
+                width: 1.0,
+                radius: Radius::new(8.0),
+            },
+            ..container::Style::default()
+        });
+        list_col = list_col.push(st_row);
+    }
+    scrollable(list_col)
+        .height(175)
+        .style(glass_scrollable_style(p))
+        .into()
+}
+
+fn progress_drawer_shell<'a>(
+    p: GlassPalette,
+    header: Element<'a, Message>,
+    body: Option<Element<'a, Message>>,
+    on_focus_card: bool,
+) -> Element<'a, Message> {
+    let mut outer = column![header].width(Length::Fill);
+    if let Some(b) = body {
+        outer = outer.push(container(b).padding([12, 14]));
+    }
+    container(outer)
+        .width(Length::Fill)
+        .style(move |_| container::Style {
+            background: Some(Background::Color(if on_focus_card {
+                Color::from_rgba8(255, 255, 255, 0.08)
+            } else {
+                p.well
+            })),
+            border: Border {
+                color: if on_focus_card {
+                    Color::from_rgba8(190, 238, 212, 0.24)
+                } else {
+                    p.hairline
+                },
+                width: 1.0,
+                radius: Radius::new(16.0),
+            },
+            ..container::Style::default()
+        })
+        .into()
 }
 
 fn automation_drawer<'a>(
@@ -883,7 +1017,6 @@ fn automation_drawer<'a>(
     let c = &s["config"];
     let busy = s["signal_busy"].as_bool() == Some(true)
         || s["paper_busy"].as_bool() == Some(true)
-        || s["llm_busy"].as_bool() == Some(true)
         || prog["active"].as_bool() == Some(true);
 
     let phase = prog["phase"].as_str().unwrap_or(if busy { "running" } else { "idle" });
@@ -949,17 +1082,7 @@ fn automation_drawer<'a>(
     let summary_btn = button(
         row![
             if busy {
-                Element::from(container(space().width(8).height(8)).style(move |_| {
-                    container::Style {
-                        background: Some(Background::Color(Color::from_rgb8(0x3b, 0xe2, 0x9e))),
-                        border: Border {
-                            color: Color::from_rgba8(59, 226, 158, 0.35),
-                            width: 2.0,
-                            radius: Radius::new(999.0),
-                        },
-                        ..container::Style::default()
-                    }
-                }))
+                live_dot()
             } else {
                 space().width(0).into()
             },
@@ -1009,9 +1132,7 @@ fn automation_drawer<'a>(
         snap: true,
     });
 
-    let mut outer = column![summary_btn].width(Length::Fill);
-
-    if app.auto_details_open {
+    let body = if app.auto_details_open {
         let wl = c["watchlist"].as_array();
         let wl_label = if wl.is_none_or(|a| {
             a.is_empty()
@@ -1064,86 +1185,304 @@ fn automation_drawer<'a>(
             );
         }
 
-        if let Some(steps) = prog["steps"].as_array().filter(|a| !a.is_empty()) {
-            let mut list_col = column![].spacing(4).width(Length::Fill);
-            for st in steps.iter().rev().take(16) {
-                let st_row = container(
-                    row![
-                        text(fmt_dt(st["at"].as_i64().unwrap_or(0)))
-                            .size(11.5)
-                            .font(FONT_MONO)
-                            .color(sub_fg),
-                        text(val_str(&st["phase"]))
-                            .size(11.5)
-                            .font(FONT_MONO_BOLD)
-                            .color(if on_focus_card { p.mint } else { p.accent })
-                            .width(110),
-                        text(val_str(&st["detail"]))
-                            .size(11.5)
-                            .font(FONT_MONO)
-                            .color(fg)
-                            .width(Length::Fill),
-                    ]
-                    .spacing(10)
-                    .align_y(Alignment::Center),
-                )
-                .width(Length::Fill)
-                .padding([5, 8])
+        body = body.push(progress_steps_list(
+            p,
+            prog["steps"].as_array(),
+            "No steps recorded in this session yet. Click \"Run signals now\" or \"Start full automation\" to stream live model execution.",
+            on_focus_card,
+            fg,
+            sub_fg,
+            16,
+        ));
+        Some(body.into())
+    } else {
+        None
+    };
+
+    progress_drawer_shell(p, summary_btn.into(), body, on_focus_card)
+}
+
+fn agent_progress_drawer<'a>(
+    app: &'a DesktopApp,
+    p: GlassPalette,
+    on_focus_card: bool,
+) -> Element<'a, Message> {
+    let s = &app.snapshot;
+    let latest = &s["agent_activity"]["latest"];
+    let busy = s["llm_busy"].as_bool() == Some(true) || latest["active"].as_bool() == Some(true);
+
+    let (status_label, status_tone) = if busy {
+        (
+            "Running",
+            if on_focus_card { TagTone::FocusMint } else { TagTone::Accent },
+        )
+    } else if latest["ok"] == false {
+        ("Failed", TagTone::Bad)
+    } else if latest["ok"] == true {
+        (
+            "Complete",
+            if on_focus_card { TagTone::FocusMint } else { TagTone::Pos },
+        )
+    } else {
+        (
+            "Idle",
+            if on_focus_card { TagTone::FocusNeutral } else { TagTone::Neutral },
+        )
+    };
+
+    let model_name = latest["model"]
+        .as_str()
+        .filter(|m| !m.is_empty())
+        .or_else(|| s["config"]["model"].as_str().filter(|m| !m.is_empty()))
+        .unwrap_or("Ollama");
+    let phase = latest["phase"].as_str().unwrap_or(if busy {
+        "running"
+    } else if latest["ok"] == true {
+        "done"
+    } else if latest["ok"] == false {
+        "error"
+    } else {
+        "idle"
+    });
+    let step = latest["step"].as_u64().unwrap_or(0);
+    let total = latest["total"].as_u64().unwrap_or(0);
+    let frac = if total > 0 {
+        (step as f32 / total as f32).clamp(0.04, 1.0)
+    } else if busy {
+        0.22
+    } else if phase == "done" || latest["ok"] == true {
+        1.0
+    } else {
+        0.0
+    };
+
+    let phase_label = match phase {
+        "starting" => "Starting",
+        "model" => "Verifying local model",
+        "context" => "Loading workspace context",
+        "mcp" => "Calling read-only MCP tools",
+        "inference" => "Generating local AI response",
+        "validate" => "Validating structured output",
+        "saving" => "Saving report",
+        "done" => "Completed",
+        "error" => "Run failed",
+        _ if busy => "Working",
+        _ => "Idle",
+    };
+
+    let count_txt = if total > 0 {
+        format!(" ({step}/{total})")
+    } else {
+        String::new()
+    };
+    let detail = latest["detail"].as_str().unwrap_or("");
+    let job_label = agent_job(&latest["kind"]);
+    let summary_text = if latest.is_null() {
+        "Local AI progress: Idle · Choose a daily brief, backtest audit, or weekend review.".to_string()
+    } else if detail.is_empty() {
+        format!("Local AI progress: {job_label} · {phase_label}{count_txt}")
+    } else {
+        format!("Local AI progress: {job_label} · {phase_label}{count_txt} · {detail}")
+    };
+
+    let fg = if on_focus_card { Color::WHITE } else { p.ink };
+    let sub_fg = if on_focus_card {
+        Color::from_rgba8(220, 245, 234, 0.85)
+    } else {
+        p.muted
+    };
+
+    let header_btn = button(
+        row![
+            if busy {
+                live_dot()
+            } else {
+                space().width(0).into()
+            },
+            tag_pill(p, status_label, status_tone),
+            text(summary_text)
+                .size(13)
+                .font(FONT_SEMIBOLD)
+                .color(fg)
+                .width(Length::Fill),
+            container(text(model_name).size(11).font(FONT_SEMIBOLD).color(fg))
+                .padding([3, 9])
                 .style(move |_| container::Style {
                     background: Some(Background::Color(if on_focus_card {
-                        Color::from_rgba8(255, 255, 255, 0.08)
+                        Color::from_rgba8(255, 255, 255, 0.14)
                     } else {
-                        p.input_bg
+                        p.well_hover
                     })),
                     border: Border {
-                        color: if on_focus_card {
-                            Color::from_rgba8(255, 255, 255, 0.10)
-                        } else {
-                            p.hairline
-                        },
-                        width: 1.0,
-                        radius: Radius::new(8.0),
+                        radius: Radius::new(999.0),
+                        ..Border::default()
                     },
                     ..container::Style::default()
-                });
-                list_col = list_col.push(st_row);
-            }
-            body = body.push(
-                scrollable(list_col)
-                    .height(175)
-                    .style(glass_scrollable_style(p)),
-            );
-        } else {
-            body = body.push(
-                text("No steps recorded in this session yet. Click \"Run signals now\" or \"Start full automation\" to stream live model execution.")
-                    .size(12)
-                    .color(sub_fg),
-            );
-        }
-
-        outer = outer.push(container(body).padding([12, 14]));
-    }
-
-    container(outer)
-        .width(Length::Fill)
-        .style(move |_| container::Style {
-            background: Some(Background::Color(if on_focus_card {
+                }),
+            text(if app.agent_details_open {
+                "Hide ⌄"
+            } else {
+                "Details ›"
+            })
+            .size(12)
+            .font(FONT_SEMIBOLD)
+            .color(sub_fg),
+        ]
+        .align_y(Alignment::Center)
+        .spacing(8),
+    )
+    .width(Length::Fill)
+    .padding([10, 14])
+    .on_press(Message::ToggleAgentDetails)
+    .style(move |_, status| button::Style {
+        background: if matches!(status, button::Status::Hovered | button::Status::Pressed) {
+            Some(Background::Color(if on_focus_card {
                 Color::from_rgba8(255, 255, 255, 0.08)
             } else {
-                p.well
-            })),
-            border: Border {
-                color: if on_focus_card {
-                    Color::from_rgba8(190, 238, 212, 0.24)
-                } else {
-                    p.hairline
-                },
-                width: 1.0,
-                radius: Radius::new(16.0),
-            },
-            ..container::Style::default()
-        })
-        .into()
+                p.well_hover
+            }))
+        } else {
+            None
+        },
+        text_color: fg,
+        border: Border::default(),
+        shadow: Shadow::default(),
+        snap: true,
+    });
+
+    let body = if app.agent_details_open {
+        let mut body = column![].spacing(10).width(Length::Fill);
+        if frac > 0.0 {
+            body = body.push(progress_track(frac, p, Length::Fill, 7.0, on_focus_card));
+        }
+        if latest.is_null() {
+            body = body.push(
+                text(format!(
+                    "Configured model: {model_name} · Ready for daily briefs, backtest audits, and weekend research."
+                ))
+                .size(12)
+                .color(sub_fg),
+            );
+        } else {
+            let trigger = val_str(&latest["trigger"]);
+            let started = latest["started"].as_i64().unwrap_or(0);
+            let finished = latest["finished"].as_i64().unwrap_or(0);
+            let updated = latest["updated_at"]
+                .as_i64()
+                .filter(|&x| x > 0)
+                .or_else(|| (finished > 0).then_some(finished))
+                .or_else(|| (started > 0).then_some(started))
+                .unwrap_or(0);
+            let elapsed = if busy && started > 0 {
+                format!("{} (running)", fmt_elapsed(app.wall_unix.saturating_sub(started)))
+            } else if finished >= started && started > 0 {
+                fmt_elapsed(finished - started)
+            } else {
+                "—".into()
+            };
+            let digest_part = latest["model_digest"]
+                .as_str()
+                .filter(|d| !d.is_empty())
+                .map(|d| format!(" ({d})"))
+                .unwrap_or_default();
+
+            body = body.push(
+                text(format!(
+                    "Task: {job_label}  ·  Trigger: {trigger}  ·  Phase: {phase_label}{count_txt}  ·  Updated: {}",
+                    if updated > 0 { fmt_dt(updated) } else { "—".into() }
+                ))
+                .size(12)
+                .color(sub_fg),
+            );
+            body = body.push(
+                text(format!(
+                    "Model: {model_name}{digest_part}  ·  Started: {}  ·  Elapsed: {elapsed}",
+                    if started > 0 { fmt_dt(started) } else { "—".into() }
+                ))
+                .size(12)
+                .color(sub_fg),
+            );
+
+            let ctx_sum = latest["context_summary"].as_str().unwrap_or("");
+            let note_chars = latest["note_chars"].as_u64().unwrap_or(0);
+            if !ctx_sum.is_empty() || note_chars > 0 {
+                let mut parts = Vec::new();
+                if !ctx_sum.is_empty() {
+                    parts.push(format!("Context: {ctx_sum}"));
+                }
+                if note_chars > 0 {
+                    parts.push(format!("Input: {note_chars} chars"));
+                }
+                body = body.push(text(parts.join("  ·  ")).size(12).color(sub_fg));
+            }
+
+            if let Some(tools) = latest["tools_used"].as_array().filter(|a| !a.is_empty()) {
+                let list = tools
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                if !list.is_empty() {
+                    body = body.push(text(format!("MCP tools: {list}")).size(12).color(sub_fg));
+                }
+            }
+
+            let inf = &latest["inference"];
+            let calls = inf["calls"].as_u64().unwrap_or(0);
+            if calls > 0 {
+                let mut inf_parts = vec![
+                    format!("{calls} Ollama call{}", if calls == 1 { "" } else { "s" }),
+                    format!("{} prompt chars", inf["prompt_chars"].as_u64().unwrap_or(0)),
+                    format!("{} output chars", inf["response_chars"].as_u64().unwrap_or(0)),
+                ];
+                let p_tok = inf["prompt_tokens"].as_u64().unwrap_or(0);
+                let o_tok = inf["output_tokens"].as_u64().unwrap_or(0);
+                if p_tok > 0 || o_tok > 0 {
+                    inf_parts.push(format!("{p_tok} in / {o_tok} out tokens"));
+                }
+                let load_ms = inf["load_ms"].as_u64().unwrap_or(0);
+                let eval_ms = inf["eval_ms"].as_u64().unwrap_or(0);
+                let wall_ms = inf["wall_ms"].as_u64().unwrap_or(0);
+                if load_ms > 0 || eval_ms > 0 {
+                    inf_parts.push(format!(
+                        "load {:.1}s · gen {:.1}s",
+                        load_ms as f64 / 1000.0,
+                        eval_ms as f64 / 1000.0
+                    ));
+                } else if wall_ms > 0 {
+                    inf_parts.push(format!("call time {:.1}s", wall_ms as f64 / 1000.0));
+                }
+                body = body.push(text(format!("Inference: {}", inf_parts.join("  ·  "))).size(12).color(sub_fg));
+            }
+        }
+
+        if let Some(err) = latest["error"]
+            .as_str()
+            .filter(|x| !x.is_empty())
+            .or_else(|| {
+                (latest["ok"] == false)
+                    .then_some(detail)
+                    .filter(|x| !x.is_empty())
+            })
+        {
+            body = body.push(alert_box(p, AlertTone::Error, err));
+        }
+
+        body = body.push(progress_steps_list(
+            p,
+            latest["steps"].as_array(),
+            "No step-by-step trace recorded yet. Run a daily brief, weekend review, or backtest audit to view live local AI progress.",
+            on_focus_card,
+            fg,
+            sub_fg,
+            24,
+        ));
+        Some(body.into())
+    } else {
+        None
+    };
+
+    progress_drawer_shell(p, header_btn.into(), body, on_focus_card)
 }
 
 fn checks_card<'a>(app: &'a DesktopApp, p: GlassPalette) -> Element<'a, Message> {
@@ -2683,10 +3022,14 @@ fn archive_card<'a>(app: &'a DesktopApp, p: GlassPalette) -> Element<'a, Message
 /* ---------- Tab 4: Research ---------- */
 
 fn research_tab<'a>(app: &'a DesktopApp, p: GlassPalette) -> Element<'a, Message> {
-    let res = &app.snapshot["research"];
+    let s = &app.snapshot;
+    let res = &s["research"];
     let tests = res["tests"].as_array().map(|v| v.as_slice()).unwrap_or(&[]);
     let comp_elig = tests.get(6).and_then(|x| x["eligible"].as_i64()).unwrap_or(0);
     let comp_n = tests.get(6).and_then(|x| x["n"].as_i64()).unwrap_or(0);
+    let busy = s["llm_busy"] == true;
+    let latest = &s["agent_activity"]["latest"];
+    let research_running = busy && latest["kind"].as_str() == Some("research");
 
     let head = page_head(
         p,
@@ -2694,6 +3037,14 @@ fn research_tab<'a>(app: &'a DesktopApp, p: GlassPalette) -> Element<'a, Message
         "First verified observation per symbol and UTC date. Three-session outcomes are supplied separately.".into(),
         vec![
             capsule_btn(p, "Open backtest", BtnKind::Default, Some(Message::SelectTab(5)), true).into(),
+            capsule_btn(
+                p,
+                if research_running { "Reviewing…" } else { "Run weekend review" },
+                BtnKind::Default,
+                (!busy).then(|| Message::RunJob("research".into())),
+                false,
+            )
+            .into(),
             capsule_btn(p, "Agent review", BtnKind::Default, Some(Message::SelectTab(6)), true).into(),
             capsule_btn(p, "Export results", BtnKind::Primary, Some(Message::PickExportWorkspace), false).into(),
         ],
@@ -2795,19 +3146,26 @@ fn research_tab<'a>(app: &'a DesktopApp, p: GlassPalette) -> Element<'a, Message
         .into(),
     );
 
-    column![
-        head,
-        evidence_card,
-        row![
-            container(quality_card).width(Length::FillPortion(1)),
-            container(review_card).width(Length::FillPortion(1)),
-        ]
-        .spacing(16)
-        .width(Length::Fill),
-    ]
-    .spacing(16)
-    .width(Length::Fill)
-    .into()
+    let mut page = column![head].spacing(16).width(Length::Fill);
+    if latest["kind"].as_str() == Some("research") {
+        page = page.push(
+            container(agent_progress_drawer(app, p, false))
+                .padding([12, 16])
+                .width(Length::Fill)
+                .style(card_style(p)),
+        );
+    }
+    page
+        .push(evidence_card)
+        .push(
+            row![
+                container(quality_card).width(Length::FillPortion(1)),
+                container(review_card).width(Length::FillPortion(1)),
+            ]
+            .spacing(16)
+            .width(Length::Fill),
+        )
+        .into()
 }
 
 /* ---------- Tab 5: Backtest ---------- */
@@ -3893,7 +4251,6 @@ fn agent_job(kind: &Value) -> &'static str {
         Some("daily") => "Daily brief",
         Some("research") => "Weekend review",
         Some("backtest") => "Backtest audit",
-        Some("experiment") => "Experiment plan",
         Some("probe") => "Model check",
         _ => "Review",
     }
@@ -3938,7 +4295,7 @@ fn monitoring_card<'a>(app: &'a DesktopApp, p: GlassPalette) -> Element<'a, Mess
         text(cadence).size(13).color(p.ink_2),
         rule_divider(p),
         text(follow).size(13).color(p.ink_2),
-        text("Automated reviews never use your notes or proposals. The agent cannot place orders.")
+        text("Automated reviews never use your notes. The agent cannot place orders.")
             .size(12)
             .color(p.muted),
     ]
@@ -4014,40 +4371,6 @@ fn report_card<'a>(p: GlassPalette, b: &'a Value, archived: bool) -> Element<'a,
     }
     let rep = &b["report"];
     let mut details = column![].spacing(6);
-    if let Some(check) = b.get("preflight") {
-        let hash = b["proposal_sha256"]
-            .as_str()
-            .unwrap_or("")
-            .chars()
-            .take(12)
-            .collect::<String>();
-        let mut result = format!(
-            "{} · {} · SHA-256 {hash}",
-            val_str(&check["source"]),
-            val_str(&check["status"])
-        );
-        if let Some(n) = check["decisions"].as_u64() {
-            result.push_str(&format!(
-                "\n{n} decisions · {} quarantined · {} capped / {} uncapped fills",
-                check["quarantined"], check["capped_fills"], check["uncapped_fills"]
-            ));
-        }
-        details = details
-            .push(text(result).size(12).font(FONT_SEMIBOLD).color(p.ink_2))
-            .push(
-                text("Existing data only · no candidate trained or uploaded")
-                    .size(12)
-                    .color(p.muted),
-            )
-            .push(capsule_btn(
-                p,
-                "Export plan…",
-                BtnKind::Default,
-                Some(Message::ExportPlan(b.clone())),
-                true,
-            ))
-            .push(rule_divider(p));
-    }
     for (label, key) in [
         ("Summary", "summary"),
         ("Risk", "risk"),
@@ -4121,7 +4444,6 @@ fn report_history<'a>(
 fn agent_tab<'a>(app: &'a DesktopApp, p: GlassPalette) -> Element<'a, Message> {
     let s = &app.snapshot;
     let busy = s["llm_busy"] == true;
-    let latest = &s["agent_activity"]["latest"];
     let head = page_head(
         p,
         "Local agent",
@@ -4145,40 +4467,10 @@ fn agent_tab<'a>(app: &'a DesktopApp, p: GlassPalette) -> Element<'a, Message> {
             .into(),
         ],
     );
-    let (label, tone) = if busy {
-        ("Running", TagTone::Accent)
-    } else if latest["ok"] == false {
-        ("Failed", TagTone::Bad)
-    } else if latest["ok"] == true {
-        ("Complete", TagTone::Pos)
-    } else {
-        ("Idle", TagTone::Neutral)
-    };
-    let state = if latest.is_null() {
-        "Choose a review or open a research proposal to start.".to_string()
-    } else {
-        let stamp = latest[if busy { "started" } else { "finished" }]
-            .as_i64()
-            .unwrap_or_default();
-        format!(
-            "{} · {} · {}    {}",
-            val_str(&latest["trigger"]),
-            agent_job(&latest["kind"]),
-            fmt_dt(stamp),
-            val_str(&latest["detail"])
-        )
-    };
-    let status = container(
-        row![
-            tag_pill(p, label, tone),
-            text(state).size(13).color(p.ink).width(Length::Fill)
-        ]
-        .spacing(10)
-        .align_y(Alignment::Center),
-    )
-    .padding([10, 14])
-    .width(Length::Fill)
-    .style(well_style(p, 14.0));
+    let status = container(agent_progress_drawer(app, p, false))
+        .padding([12, 16])
+        .width(Length::Fill)
+        .style(card_style(p));
 
     let kind = app.brief_kind;
     let (run, hint) = match kind {
@@ -4256,87 +4548,8 @@ fn agent_tab<'a>(app: &'a DesktopApp, p: GlassPalette) -> Element<'a, Message> {
         .into(),
     );
 
-    let mut setup = column![
-        text(if app.demo {
-            "Check the fictional replay and prepare a plan with W&B guidance. Use the Paper desk for workspace data."
-        } else {
-            "Check workspace replay chronology and prepare a plan with W&B guidance. Training and uploads run separately."
-        }).size(13).color(p.ink_2),
-    ].spacing(10);
-    if let Some((name, contents)) = &app.proposal {
-        let title = contents
-            .lines()
-            .find(|s| s.starts_with("# "))
-            .unwrap_or(name);
-        setup = setup
-            .push(
-                container(
-                    column![
-                        text(
-                            title
-                                .trim_start_matches("# ")
-                                .chars()
-                                .take(110)
-                                .collect::<String>()
-                        )
-                        .size(13)
-                        .font(FONT_SEMIBOLD)
-                        .color(p.ink),
-                        text(format!("{name} · {} bytes", contents.len()))
-                            .size(12)
-                            .color(p.muted)
-                    ]
-                    .spacing(4),
-                )
-                .padding(10)
-                .width(Length::Fill)
-                .style(well_style(p, 10.0)),
-            )
-            .push(
-                row![
-                    capsule_btn(
-                        p,
-                        "Start experiment plan",
-                        BtnKind::Primary,
-                        (!busy).then(|| Message::RunJob("experiment".into())),
-                        false
-                    ),
-                    capsule_btn(
-                        p,
-                        "Remove",
-                        BtnKind::Default,
-                        Some(Message::ClearProposal),
-                        true
-                    )
-                ]
-                .spacing(8)
-                .align_y(Alignment::Center),
-            );
-    }
-    let proposal = padded_card(
-        p,
-        "Research proposal",
-        "Public Markdown · up to 64 KiB",
-        Some(
-            capsule_btn(
-                p,
-                if app.proposal.is_some() {
-                    "Replace…"
-                } else {
-                    "Open Markdown…"
-                },
-                BtnKind::Default,
-                Some(Message::PickProposal),
-                true,
-            )
-            .into(),
-        ),
-        container(setup).padding([16, 20]).into(),
-    );
-
     let mut left_col = column![
         prompt_card,
-        proposal,
         row![
             text("Recent reports").size(18).font(FONT_SEMIBOLD).color(p.ink),
             space::horizontal(),
@@ -4358,14 +4571,6 @@ fn agent_tab<'a>(app: &'a DesktopApp, p: GlassPalette) -> Element<'a, Message> {
             left_col = left_col.push(report_card(p, b, false));
         }
     }
-    let skills = padded_card(p, "W&B skills", "Embedded in DeepGreen", None,
-        container(column![
-            text("Plans use Autoresearch for trial limits, Primary for run comparisons and Eval Tables for review.").size(13).color(p.ink_2),
-            text(if app.demo { "Sample desk · offline guidance" }
-                else if s["sources"]["wandb"] == true { "API key set · access untested" }
-                else { "API key unset · local plans still work" }).size(12).color(p.muted),
-            capsule_btn(p, "Browse skill catalog", BtnKind::Default, app.mcp_tools.as_ref().map(|_| Message::InspectMcp("read_wandb_skill".into())), true)
-        ].spacing(10)).padding([16, 20]).into());
     let dir = val_str(&s["directory"]);
     let mcp_cmd = if app.demo {
         "DeepGreen --mcp".to_string()
@@ -4377,7 +4582,7 @@ fn agent_tab<'a>(app: &'a DesktopApp, p: GlassPalette) -> Element<'a, Message> {
             .width(Length::Fill)
             .padding([10, 12])
             .style(well_style(p, 11.0)),
-        text("Inspect local studies, test scenarios or read a bundled guide. No broker access.")
+        text("Inspect local studies and test scenarios. No broker access.")
             .size(12.5)
             .color(p.muted),
         capsule_btn(
@@ -4427,7 +4632,7 @@ fn agent_tab<'a>(app: &'a DesktopApp, p: GlassPalette) -> Element<'a, Message> {
         container(mcp_col).padding([16, 20]).into(),
     );
 
-    let right_col = column![monitoring_card(app, p), skills, mcp_card]
+    let right_col = column![monitoring_card(app, p), mcp_card]
         .spacing(16)
         .width(Length::FillPortion(2));
 

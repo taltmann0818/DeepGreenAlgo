@@ -247,6 +247,7 @@ impl Store {
         let conn = Connection::open(file).map_err(err)?;
         conn.busy_timeout(std::time::Duration::from_secs(6))
             .map_err(err)?;
+        // Connection-local views leave retired reports and journal entries intact on disk.
         conn.execute_batch("PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL;
  CREATE TABLE IF NOT EXISTS kv(k TEXT PRIMARY KEY,v TEXT NOT NULL);
  CREATE TABLE IF NOT EXISTS equity_history(t INTEGER PRIMARY KEY,cash INTEGER NOT NULL,equity INTEGER NOT NULL);
@@ -258,6 +259,10 @@ impl Store {
  CREATE TABLE IF NOT EXISTS log(id INTEGER PRIMARY KEY,t INTEGER NOT NULL,kind TEXT NOT NULL,detail TEXT NOT NULL);
  CREATE TABLE IF NOT EXISTS filings(k TEXT PRIMARY KEY,t INTEGER NOT NULL,v TEXT NOT NULL);
  CREATE TABLE IF NOT EXISTS briefs(id INTEGER PRIMARY KEY,t INTEGER NOT NULL,v TEXT NOT NULL);
+ CREATE TEMP VIEW activity_log AS SELECT id,t,kind,detail FROM log
+     WHERE kind <> 'experiment' AND NOT (kind='Error' AND detail GLOB 'experiment · *');
+ CREATE TEMP VIEW agent_reports AS SELECT id,t,v FROM briefs
+     WHERE json_extract(v,'$.kind') IN ('daily','research','backtest');
  CREATE TABLE IF NOT EXISTS archived_briefs(
      brief_id INTEGER PRIMARY KEY REFERENCES briefs(id), archived_at INTEGER NOT NULL
  );
@@ -272,11 +277,10 @@ impl Store {
         crate::archive_schema::init(&conn)?;
         Ok(Self { conn, demo })
     }
-    // Keep visibility separate from the original report, including exported plans
-    // and the incremental telemetry watermark. Old reports start active.
+    // Archive changes leave report content and telemetry watermarks intact.
     fn brief_rows(&self, archived: bool, limit: i64, offset: i64) -> R<Vec<Value>> {
         let mut stmt = self.conn.prepare(
-            "SELECT b.id,b.v FROM briefs b LEFT JOIN archived_briefs a ON a.brief_id=b.id
+            "SELECT b.id,b.v FROM agent_reports b LEFT JOIN archived_briefs a ON a.brief_id=b.id
              WHERE (a.brief_id IS NOT NULL)=?1 ORDER BY b.id DESC LIMIT ?2 OFFSET ?3"
         ).map_err(err)?;
         let rows = stmt.query_map(params![archived,limit,offset], |row| {
@@ -293,7 +297,7 @@ impl Store {
     pub fn brief_page(&self, archived: bool, requested: i64) -> R<Value> {
         const PAGE: i64 = 10;
         let (total, newest): (i64, i64) = self.conn.query_row(
-            "SELECT count(*),coalesce(max(b.id),0) FROM briefs b
+            "SELECT count(*),coalesce(max(b.id),0) FROM agent_reports b
              LEFT JOIN archived_briefs a ON a.brief_id=b.id WHERE (a.brief_id IS NOT NULL)=?1",
             [archived], |r| Ok((r.get(0)?,r.get(1)?))
         ).map_err(err)?;
@@ -305,10 +309,12 @@ impl Store {
     pub fn set_brief_archived(&self, id: i64, archived: bool, t: i64) -> R<String> {
         let changed = if archived {
             self.conn.execute(
-                "INSERT OR IGNORE INTO archived_briefs SELECT id,?2 FROM briefs WHERE id=?1",
+                "INSERT OR IGNORE INTO archived_briefs SELECT id,?2 FROM agent_reports WHERE id=?1",
                 params![id,t])
         } else {
-            self.conn.execute("DELETE FROM archived_briefs WHERE brief_id=?1", [id])
+            self.conn.execute(
+                "DELETE FROM archived_briefs WHERE brief_id=?1 AND EXISTS
+                 (SELECT 1 FROM agent_reports WHERE id=?1)", [id])
         }.map_err(err)?;
         if changed == 0 {
             return Err("Report missing or already moved".into());
@@ -319,7 +325,7 @@ impl Store {
     pub fn archive_briefs_through(&self, newest: i64, t: i64) -> R<String> {
         // A review completed while the confirmation was visible stays active.
         let n = self.conn.execute(
-            "INSERT OR IGNORE INTO archived_briefs SELECT id,?2 FROM briefs WHERE id<=?1",
+            "INSERT OR IGNORE INTO archived_briefs SELECT id,?2 FROM agent_reports WHERE id<=?1",
             params![newest,t]
         ).map_err(err)?;
         Ok(format!("Archived {n} reports"))
@@ -490,7 +496,7 @@ impl Store {
     pub fn logs(&self) -> R<Vec<Value>> {
         let mut q = self
             .conn
-            .prepare("SELECT t,kind,detail FROM log ORDER BY id DESC LIMIT 60")
+            .prepare("SELECT t,kind,detail FROM activity_log ORDER BY id DESC LIMIT 60")
             .map_err(err)?;
         let it=q.query_map([],|r|Ok(json!({"at":r.get::<_,i64>(0)?,"kind":r.get::<_,String>(1)?,"detail":r.get::<_,String>(2)?}))).map_err(err)?;
         it.collect::<rusqlite::Result<Vec<_>>>().map_err(err)
