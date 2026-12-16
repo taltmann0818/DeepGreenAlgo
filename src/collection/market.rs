@@ -78,7 +78,7 @@ fn chain(api: &impl Api, sym: &str, t: i64, indicative: bool, min_days: i64) -> 
             contracts.insert(c["symbol"].as_str().ok_or("Missing contract symbol")?.to_owned(),c.clone());
         }
         Ok(())
-    })?;
+    }).map_err(|e| format!("Contract metadata · {e}"))?;
     let mut snapshots = BTreeMap::new();
     if !contracts.is_empty() {
         pages(
@@ -93,7 +93,7 @@ fn chain(api: &impl Api, sym: &str, t: i64, indicative: bool, min_days: i64) -> 
                 }
                 Ok(())
             },
-        )?;
+        ).map_err(|e| format!("{} snapshots · {e}", feed(indicative)))?;
     }
     Ok(Chain {
         contracts,
@@ -174,48 +174,97 @@ fn stock(sym: &str, q: &Value, received: i64) -> Option<HistoricalStockQuote> {
         total_return_factor: None,
     })
 }
+pub fn iex(q: &Value, received: i64) -> R<crate::equity::Iex> {
+    let bid = cents(&q["bp"]).ok_or("Missing IEX bid")?;
+    let ask = cents(&q["ap"]).ok_or("Missing IEX ask")?;
+    let size = number(&q["bs"]).unwrap_or(0.).min(number(&q["as"]).unwrap_or(0.)) as i64;
+    let quote_at = stamp(&q["t"], received).ok_or("Invalid IEX time")?;
+    if bid <= 0 || ask <= bid || ask > 1_000_000 || size <= 0 {
+        return Err("IEX quote locked, crossed or empty".into());
+    }
+    Ok(crate::equity::Iex { bid, ask, size, quote_at })
+}
 pub fn oi_current(q: &HistoricalOptionQuote, t: i64) -> bool {
     q.oi_date
         .as_deref()
         .and_then(|s| parse_date(s).ok())
         .is_some_and(|d| (0..=7).contains(&(et_date(t) - d).num_days()))
 }
-pub fn live_candidates(sym: &str, t: i64, indicative: bool) -> R<Vec<OptionCandidateInput>> {
-    let data = chain(&Paper, sym, t, indicative, 30)?;
-    let spot = Paper.send(
+pub fn live_candidates(
+    api: &impl Api,
+    scan: &mut crate::screen::Screen,
+    indicative: bool,
+) -> R<Vec<OptionCandidateInput>> {
+    let sym = scan.ticker.clone();
+    // Equity coverage remains independent of options entitlements.
+    let result = chain(api, &sym, scan.at, indicative, 30);
+    if let Ok(chain) = &result {
+        scan.listed = chain.contracts.len();
+        scan.snapshots = chain.snapshots.len();
+    }
+    let spot = api.send(
         &format!("/v2/stocks/quotes/latest?symbols={sym}&feed=iex"),
         None,
-    )?;
-    let underlying = stock(sym, &spot["quotes"][sym], now()).ok_or("Missing IEX quote")?;
-    let received = now();
-    Ok(data
-        .contracts
-        .iter()
-        .filter_map(|(k, m)| {
-            let q = normalize(sym, k, m, data.snapshots.get(k)?, data.received, indicative)?;
-            if !oi_current(&q, received) {
-                return None;
-            }
-            Some(OptionCandidateInput {
-                expiry: q.expiry,
-                strike: q.strike,
-                right: q.right,
-                bid: q.bid,
-                ask: q.ask,
-                delta: q.delta?,
-                size: q.ask_size.min(q.bid_size),
-                oi: q.oi,
-                standard: q.standard,
-                feed: q.feed,
-                quote_at: q.at,
-                spot_at: underlying.at,
-                spot_mid: Some((underlying.ask + underlying.bid) / 2.),
-                iv: q.iv,
-            })
-        })
-        .collect())
+    ).map_err(|e| format!("IEX quote · {e}"))?;
+    // Freeze the symbol at receipt. A closed market may leave a one-sided
+    // book. Retain contract coverage rather than counting this as an API failure.
+    scan.at = now();
+    let raw = &spot["quotes"][&sym];
+    scan.spot_age_secs = stamp(&raw["t"], scan.at).map(|at| scan.at - at);
+    scan.iex = iex(raw, scan.at).ok();
+    let data = result?;
+    let Some(underlying) = stock(&sym, raw, scan.at).filter(|q| q.bid < q.ask) else {
+        let reason = if raw.is_null() {
+            "Missing IEX quote"
+        } else if scan.spot_age_secs.is_none() {
+            "Invalid IEX time"
+        } else {
+            "One-sided, locked or crossed IEX"
+        };
+        if scan.listed > 0 {
+            scan.rejected.insert(reason.into(), scan.listed);
+        }
+        scan.outcome = reason.into();
+        return Ok(Vec::new());
+    };
+    let mut candidates = Vec::new();
+    for (k, m) in &data.contracts {
+        let Some(snap) = data.snapshots.get(k) else {
+            scan.reject("Missing snapshot");
+            continue;
+        };
+        let Some(q) = normalize(&sym, k, m, snap, data.received, indicative) else {
+            scan.reject("Missing or invalid quote");
+            continue;
+        };
+        let Some(delta) = q.delta else {
+            scan.reject("Missing delta");
+            continue;
+        };
+        scan.with_delta += 1;
+        if !oi_current(&q, scan.at) {
+            scan.reject("Stale or missing OI date");
+            continue;
+        }
+        candidates.push(OptionCandidateInput {
+            expiry: q.expiry,
+            strike: q.strike,
+            right: q.right,
+            bid: q.bid,
+            ask: q.ask,
+            delta,
+            size: q.ask_size.min(q.bid_size),
+            oi: q.oi,
+            standard: q.standard,
+            feed: q.feed,
+            quote_at: q.at,
+            spot_at: underlying.at,
+            spot_mid: Some((underlying.ask + underlying.bid) / 2.),
+            iv: q.iv,
+        });
+    }
+    Ok(candidates)
 }
-
 pub fn check(sym: &str) -> R<()> {
     let t = now();
     let data = Paper.send(
@@ -335,13 +384,16 @@ fn freeze(c: &mut Connection, book: &[Member], t: i64) -> R<()> {
             verified: false,
             signals: [None; 6],
             option: None,
+            stock: None,
+            review: None,
         };
         let mut refs = vec![];
         for e in events.iter().filter(|e| e.issuer_id == m.id()) {
             let i = backtest::family_index(&e.family).ok_or("Unknown event family")?;
             if row.signals[i].is_none() {
                 if !row.verified {
-                    row.event_at = e.event_at
+                    row.event_at = e.event_at;
+                    row.review = Some((e.event_id.clone(), e.revision))
                 }
                 row.signals[i] = e.signal;
                 row.verified = true;

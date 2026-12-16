@@ -69,7 +69,7 @@ pub fn convert(panel: Panel, t: i64) -> R<Batch> {
                 ticker:p.ticker.clone(),at:panel.as_of,event_at:panel.as_of,
                 verified:false,
                 evidence:format!("TFT {} | h=3 | Close {} | quantiles {} / {} / {} | forecast return {:.6} | verify input timestamps",panel.model,p.close,p.q_low,p.median,p.q_high,ret),
-                signals:[None,None,None,None,None,Some(rank)],option:None
+                signals:[None,None,None,None,None,Some(rank)],option:None,stock:None,review:None
             };
             row.validate(t)?;
             data.rows.push(row);

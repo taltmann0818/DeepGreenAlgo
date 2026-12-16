@@ -134,18 +134,37 @@ pub fn parse_sec(src: &Value, cik: &str) -> R<Vec<Value>> {
     Ok(out)
 }
 pub fn model_ready(model: &str) -> R<String> {
-    let list = http("http://127.0.0.1:11434/api/tags", None, "DeepGreen/0.3")
-        .map_err(|e| format!("Local Ollama unavailable. {e}"))?;
+    local_model(model)?.ok_or(
+        "Local Ollama unavailable or model missing. Check ollama list and the exact model tag."
+            .into(),
+    )
+}
+/// Only a failed connection or an absent local tag establishes unavailability.
+/// Invalid responses and server errors are never permission to skip review.
+pub(crate) fn local_model(model: &str) -> R<Option<String>> {
+    let list = match http("http://127.0.0.1:11434/api/tags", None, "DeepGreen/0.3") {
+        Err(e) if e.starts_with("curl: (7)") => return Ok(None),
+        result => result?,
+    };
     let models = list["models"]
         .as_array()
         .ok_or("Cannot read local model list")?;
-    let v = models
-        .iter()
-        .find(|v| v["name"] == model && v["remote_model"].is_null() && v["remote_host"].is_null())
-        .ok_or("Local model missing. Check ollama list and the exact model tag.")?;
-    Ok(v["digest"].as_str().unwrap_or("unknown").to_string())
+    if models.iter().any(|v| !v["name"].is_string()) {
+        return Err("Invalid Ollama model list".into());
+    }
+    let Some(v) = models.iter().find(|v| v["name"] == model) else {
+        return Ok(None);
+    };
+    if !v["remote_model"].is_null() || !v["remote_host"].is_null() {
+        return Err("Remote model rejected".into());
+    }
+    v["digest"]
+        .as_str()
+        .filter(|s| !s.is_empty())
+        .map(|s| Some(s.to_string()))
+        .ok_or("Missing local model digest".into())
 }
-fn chat(body: Value) -> R<String> {
+pub(crate) fn chat(body: Value) -> R<String> {
     let res = http(
         "http://127.0.0.1:11434/api/chat",
         Some(body),
@@ -433,15 +452,82 @@ pub fn save_report(app: &App, t: i64) -> R<()> {
     put(&db.conn, "weekend", &report)?;
     audit(&db.conn, t, "Weekend", "Archived weekly research snapshot")
 }
-pub fn run_signals(app: &App, study_opt: Option<crate::signals::SignalStudyInput>) -> R<String> {
+pub(crate) fn reviewed_row(db: &Store, key: &str, t: i64) -> R<Row> {
+    let data = db.data()?;
+    let rows = current(&data.rows, t);
+    let source = rows.values().find(|r| r.key() == key).ok_or("Review the latest observation first")?;
+    if !source.verified || source.signals[..5].iter().all(Option::is_none)
+        || t - source.event_at > 172800 || !crate::archive::still_active(&db.conn, source, t)? {
+        return Err("Refresh needs current, verified public event evidence".into());
+    }
+    Ok((**source).clone())
+}
+
+/// Carry only an operator's event features forward. A later unverified row,
+/// a changed score, or expiry ends the approval. Never carry prices, scenarios
+/// or forecast features into the next decision.
+pub(crate) fn manual_reviews(db:&Store,t:i64) -> R<std::collections::BTreeMap<String,Row>> {
+    let mut approved=std::collections::BTreeMap::new();
+    let mut q=db.conn.prepare(
+        "SELECT o.v FROM row_approvals a JOIN obs o USING(k)
+        WHERE a.verified_at BETWEEN ?1-172800 AND ?1 ORDER BY a.verified_at").map_err(err)?;
+    for row in q.query_map([t],|r|r.get::<_,String>(0)).map_err(err)? {
+        let r:Row=serde_json::from_str(&row.map_err(err)?).map_err(err)?;
+        approved.insert(r.ticker.clone(),r);
+    }
+    if !approved.is_empty() {
+        let data=db.data()?;
+        let rows=current(&data.rows,t);
+        approved.retain(|ticker, original| {
+            let Some(&r)=rows.get(ticker) else {return false};
+            if !r.verified || r.review.is_some() || r.signals[..5].iter().all(Option::is_none)
+                || r.event_at!=original.event_at || r.signals[..5]!=original.signals[..5]
+                || t-r.event_at>172800 {return false;}
+            original.at=r.at;
+            original.option=None;
+            original.stock=None;
+            original.signals[5]=None;
+            original.verified=true;
+            true
+        });
+    }
+    Ok(approved)
+}
+
+fn review_input(row:&Row)->crate::signals::EventEvidenceInput {
+    let [legal, earnings, footnotes, insiders, bdc, _] = row.signals;
+    crate::signals::EventEvidenceInput {
+        legal, earnings, footnotes, insiders, bdc, sentiment: None,
+        verified: true, event_at: row.event_at, evidence: row.evidence.clone(),
+    }
+}
+
+pub fn run_signals(app: &App, study_opt: Option<crate::signals::SignalStudyInput>, refresh_key: &str) -> R<String> {
+    let initial = app.db()?.config()?;
+    let evidence = if !app.demo && study_opt.is_none() {
+        put(&app.db()?.conn, "paper_basis", &Value::Null)?;
+        app.update_progress("evidence", 0, 1, "Checking local SEC review availability");
+        crate::evidence::Session::start(app, &initial).unwrap_or_else(|_| {
+            app.event(
+                "Paper evidence",
+                "Local verification failed. No automated evidence granted.",
+            );
+            crate::evidence::Session::blocked()
+        })
+    } else {
+        Default::default()
+    };
     let t = app.time()?;
-    let (cfg, book, events) = {
+    let (cfg, book, events, focus, manual) = {
         let db = app.db()?;
-        (
-            db.config()?,
-            db.book()?,
-            crate::archive::active(&db.conn, t)?,
-        )
+        let focus = if refresh_key.is_empty() {
+            None
+        } else {
+            if app.demo || study_opt.is_some() { return Err("Refresh requires the paper workspace".into()); }
+            Some(reviewed_row(&db, refresh_key, t)?)
+        };
+        let manual=if !app.demo && study_opt.is_none() { manual_reviews(&db,t)? } else {Default::default()};
+        (db.config()?, db.book()?, crate::archive::active(&db.conn, t)?, focus,manual)
     };
 
     app.begin_progress(
@@ -455,37 +541,64 @@ pub fn run_signals(app: &App, study_opt: Option<crate::signals::SignalStudyInput
         },
     );
     let outcome: R<String> = (|| {
-        let study = match &study_opt {
+        if !crate::evidence::same_policy(&initial, &cfg) {
+            return Err("Evidence settings changed. Run signals again.".into());
+        }
+        let mut requested=Vec::new();
+        let mut study = match &study_opt {
             Some(s) => s.clone(),
             None if app.demo => crate::signals::SignalStudyInput::sample(t),
             None => {
                 let mut progress = |phase: &str, step, total, detail: &str| {
                     app.update_progress(phase, step, total, detail);
                 };
-                let selected = crate::signals::select_watchlist(&cfg.watchlist, &mut progress);
+                let mut selected = crate::signals::select_watchlist(&cfg.watchlist, &mut progress);
                 if cfg.follow_watchlist {
                     put(&app.db()?.conn, "forecast_selection", &selected)?;
                 }
+                if let Some(row) = &focus {
+                    if !selected.syms.contains(&row.ticker) {
+                        selected.syms.push(row.ticker.clone());
+                    }
+                }
+                requested=selected.syms.clone();
                 crate::signals::fetch_live_study_input_with_progress(
-                    selected, t, cfg.indicative, &events, true, &mut progress,
+                    selected, t, &events, &mut progress,
                 )?
             }
         };
-        let mut sig_cfg = crate::signals::SignalGenConfig::default();
-        sig_cfg.allow_indicative = cfg.indicative || app.demo;
+        if let Some(row)=&focus {
+            if !study.tickers.iter().any(|item|item.ticker==row.ticker) {
+                return Err("Reviewed ticker lacks sufficient price history".into());
+            }
+        }
+        let mut reused=std::collections::BTreeMap::new();
+        for item in &mut study.tickers {
+            let selected=focus.as_ref().filter(|r|r.ticker==item.ticker)
+                .or_else(||manual.get(&item.ticker).filter(|_| !item.event.as_ref().is_some_and(|e|e.verified)));
+            if let Some(row)=selected {
+                item.event=Some(review_input(row));
+                reused.insert(item.ticker.clone(),row);
+            }
+            evidence.apply(&item.ticker, &mut item.event);
+        }
+        requested.retain(|ticker|!study.tickers.iter().any(|i|i.ticker==*ticker));
+        let mut sig_cfg = crate::signals::SignalGenConfig {
+            local_reviews: evidence.tickers(),
+            allow_indicative: cfg.indicative || app.demo,
+            ..Default::default()
+        };
 
         sig_cfg.alpha.risk_aversion = cfg.risk_aversion;
         sig_cfg.alpha.max_positions = cfg.max_positions;
-        let pv_cents = book.high.max(book.cash);
-        if pv_cents > 0 {
-            sig_cfg.alpha.portfolio_value = (pv_cents as f64) / 100.0;
-        }
+        sig_cfg.alpha.portfolio_value = cfg.risk.capital(&book) as f64 / 100.;
+        sig_cfg.budget_cents = cfg.risk.spendable(&book);
         let live_opts = if study_opt.is_none() && !app.demo {
-            Some((t, cfg.indicative))
+            Some((cfg.indicative, focus.as_ref().map(|row| row.ticker.as_str())))
         } else {
             None
         };
-        let out = crate::signals::generate_signals_with_progress(
+        let mut out = crate::signals::generate_signals_with_progress(
             &study,
             None,
             &sig_cfg,
@@ -503,7 +616,82 @@ pub fn run_signals(app: &App, study_opt: Option<crate::signals::SignalStudyInput
         );
         let t = app.time()?;
         let mut db = app.db()?;
-        let saved = db.save_batch(out.batch.clone(), t)?;
+        if live_opts.is_some() {
+            let latest = db.config()?;
+            if latest.indicative != cfg.indicative
+                || !crate::evidence::same_policy(&latest, &cfg)
+                || latest.risk != cfg.risk
+                || latest.risk_aversion != cfg.risk_aversion
+                || latest.max_positions != cfg.max_positions
+            {
+                return Err("Settings changed during generation. Run signals again.".into());
+            }
+            for source in reused.values() {
+                reviewed_row(&db,&source.key(),t)?;
+            }
+            for row in &mut out.batch.rows {
+                if row.verified {
+                    row.review = if let Some(source) = reused.get(&row.ticker) {
+                        source.review.clone()
+                    } else {
+                        let event = events.iter().find(|e| e.ticker == row.ticker && e.usable_at == Some(row.event_at))
+                            .ok_or("Missing filing reference")?;
+                        Some((event.event_id.clone(), event.revision))
+                    };
+                    if !crate::archive::still_active(&db.conn, row, t)? {
+                        row.verified = false;
+                    }
+                }
+            }
+        }
+        let bases = evidence.decisions(&cfg, &out);
+        for (row, scan) in out.batch.rows.iter().zip(&mut out.screens) {
+            let automatic = bases.contains_key(&row.key());
+            scan.reviewed &= row.verified;
+            if row.stock.is_some() {
+                scan.stock_outcome =
+                    crate::equity::stock_gate(row, &book, row.at, cfg.risk, automatic)
+                        .map_or_else(
+                            |e| e,
+                            |_| {
+                                if automatic {
+                                    "Scheduled candidate"
+                                } else {
+                                    "Paper eligible"
+                                }
+                            },
+                        )
+                        .into();
+            }
+            if row.option.is_some() && scan.outcome == "Priced" {
+                let result = option_gate(
+                    row,
+                    &book,
+                    row.at,
+                    app.demo,
+                    cfg.indicative,
+                    cfg.risk,
+                    automatic,
+                );
+                scan.outcome = if automatic && result == "Paper eligible" {
+                    "Scheduled candidate"
+                } else {
+                    result
+                }
+                .into();
+            }
+        }
+        let summary = crate::screen::summarize(&out.screens);
+        let report = json!({
+            "paper_basis":bases,"evidence_mode":evidence.mode,
+            "at":out.as_of, "source":if live_opts.is_some() {"live"} else {"prepared"},
+            "panel":n_rows,"excluded_before_inference":requested,"summary":summary,"symbols":out.screens,"risk":cfg.risk,
+            "spendable_cents":sig_cfg.budget_cents
+        });
+        let saved = db.save_screened_batch(out.batch, t, Some(&report))?;
+        if live_opts.is_some() {
+            put(&db.conn, "paper_feed_error", &(summary.failed>0))?;
+        }
         let alpha_view = json!({
             "as_of": out.as_of,
             "models_used": out.models_used,
@@ -523,14 +711,15 @@ pub fn run_signals(app: &App, study_opt: Option<crate::signals::SignalStudyInput
         put(&db.conn, "latest_alpha", &alpha_view)?;
         put(&db.conn, "last_signals", &t)?;
         let msg = format!(
-            "Signals [{}] · {n_rows} tickers ({saved} saved) · net_beta={:.3} · Sharpe={:.2}",
-            out.models_used.join("+"),
-            out.alpha.portfolio.net_beta,
-            out.alpha.portfolio.expected_sharpe
+            "Signals [{}] · {n_rows} tickers ({saved} saved) · {} chains · {} errors · {} selected · {} within budget",
+            out.models_used.join("+"), summary.symbols, summary.failed, summary.selected, summary.selected_fits_budget
         );
         audit(&db.conn, t, "Signals", &msg)?;
         Ok(msg)
     })();
+    if !app.demo && study_opt.is_none() {
+        put(&app.db()?.conn,"paper_signal_error",&outcome.is_err())?;
+    }
     match &outcome {
         Ok(msg) => app.finish_progress("signals", true, msg),
         Err(e) => app.finish_progress("signals", false, e),

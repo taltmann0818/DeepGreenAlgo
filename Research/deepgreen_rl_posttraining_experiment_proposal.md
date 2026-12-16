@@ -17,12 +17,12 @@ Inspection of the `2027-rebuild` branch establishes strict architectural boundar
 | Component | Repository Path | Current Implementation & Constraints |
 | :--- | :--- | :--- |
 | **Runtime & Packaging** | `Cargo.toml`, `src/main.rs` | Single-binary Rust 1.88+ (`deepgreen` v0.3.0), `iced` 0.14 UI, bundled SQLite WAL (`rusqlite`), CPU ONNX Runtime (`ort`). Zero Python, PyTorch, Candle, or Burn dependencies in the binary. |
-| **Kronos-small Inference** | `src/kronos.rs`, `src/safetensors.rs`, `Models/Kronos-small.config.json`, `Models/Kronos-Tokenizer-base/` | Pure-Rust `.safetensors` loader (`DG_MODELS_DIR`). 24.7M-parameter autoregressive decoder-only K-line (OHLCV) model using a proposed window of 128 completed daily bars to emit 3-session forecast returns/ranks and forecast dispersion. |
-| **Chronos-Bolt-small Inference** | `src/chronos.rs`, `src/safetensors.rs`, `Models/chronos-bolt-small.config.json` | Pure-Rust `.safetensors` loader (`DG_MODELS_DIR`). 48M-parameter T5-based patch encoder-decoder operating on a single log-price series indexed by trading session to output direct multi-step quantile forecasts (median and 10th–90th percentile width). |
-| **Tempus TFT Control** | `src/tft.rs`, `src/forecast.rs`, `Models/Tempus_tft/` | ONNX Runtime 1.22.1 (30-day encoder, 3-session horizon, 7 quantiles, 83 continuous features + `sic_sector`). Locked by SHA-256 checksum; kept frozen as a benchmark control. |
-| **Signal & Alpha Pipeline** | `src/signals.rs`, `src/alpha.rs`, `src/engine.rs` | Six signed standardized inputs in `[-1, 1]` (`[legal, earnings, footnotes, insiders, BDC, forecast]`). `src/alpha.rs` runs causal factor residualization (market beta, sector, SMB), EWMA idiosyncratic vol scaling, Black-Litterman posterior updates, and constrained MVO. |
-| **Point-in-Time Backtester** | `src/backtest.rs`, `src/pricing.rs`, `src/calendar.rs` | Enforces `usable_at <= decision_at`, `IssuerMapping`, `CorporateAction` exclusions, and `verify_chronology()` prefix invariance. Simulates dual `$500`-capped vs. uncapped ledgers with CRR American binomial pricing (`base_net`, `stress_net`, zero-bid). |
-| **Local Agent & MCP** | `src/mcp.rs`, `src/ops.rs`, `.agents/skills/`, `skills-lock.json` | Read-only stdio JSON-RPC 2.0 MCP server (`run_backtest`, `verify_backtest_chronology`, `list_backtest_runs`, `get_backtest_run`, `price_option_scenario`, `get_research_summary`, `read_wandb_skill`). Installed W&B skills from `wandb/skills@4ad6eb2`: `wandb-primary`, `wandb-autoresearch`, `wandb-eval-tables`, `weave-instrument`, `agentlens-tracing-instrument`. |
+| **Kronos-small Inference** | `src/models/kronos.rs`, `src/models/safetensors.rs`, `Models/Kronos-small.config.json`, `Models/Kronos-Tokenizer-base/` | Pure-Rust `.safetensors` loader (`DG_MODELS_DIR`). 24.7M-parameter autoregressive decoder-only K-line (OHLCV) model using a proposed window of 128 completed daily bars to emit 3-session forecast returns/ranks and forecast dispersion. |
+| **Chronos-Bolt-small Inference** | `src/models/chronos.rs`, `src/models/safetensors.rs`, `Models/chronos-bolt-small.config.json` | Pure-Rust `.safetensors` loader (`DG_MODELS_DIR`). 48M-parameter T5-based patch encoder-decoder operating on a single log-price series indexed by trading session to output direct multi-step quantile forecasts (median and 10th–90th percentile width). |
+| **Tempus TFT Control** | `src/models/tft.rs`, `src/models/forecast.rs`, `Models/Tempus_tft/` | ONNX Runtime 1.22.1 (30-day encoder, 3-session horizon, 7 quantiles, 83 continuous features + `sic_sector`). Locked by SHA-256 checksum; kept frozen as a benchmark control. |
+| **Signal & Alpha Pipeline** | `src/research/signals.rs`, `src/research/alpha.rs`, `src/research/engine.rs` | Six signed standardized inputs in `[-1, 1]` (`[legal, earnings, footnotes, insiders, BDC, forecast]`). `src/research/alpha.rs` runs causal factor residualization (market beta, sector, SMB), EWMA idiosyncratic vol scaling, Black-Litterman posterior updates, and constrained MVO. |
+| **Point-in-Time Backtester** | `src/research/backtest.rs`, `src/research/pricing.rs`, `src/research/calendar.rs` | Enforces `usable_at <= decision_at`, `IssuerMapping`, `CorporateAction` exclusions, and `verify_chronology()` prefix invariance. Simulates dual `$500`-capped vs. uncapped ledgers with CRR American binomial pricing (`base_net`, `stress_net`, zero-bid). |
+| **Local Agent & MCP** | `src/runtime/mcp.rs`, `src/runtime/ops.rs`, `.agents/skills/`, `skills-lock.json` | Read-only stdio JSON-RPC 2.0 MCP server (`run_backtest`, `verify_backtest_chronology`, `list_backtest_runs`, `get_backtest_run`, `price_option_scenario`, `get_research_summary`, `read_wandb_skill`). Installed W&B skills from `wandb/skills@4ad6eb2`: `wandb-primary`, `wandb-autoresearch`, `wandb-eval-tables`, `weave-instrument`, `agentlens-tracing-instrument`. |
 
 Use an isolated training environment and run-scoped model directories. The Rust app reads the merged tensors and never executes the worker or the skills’ Python scripts.
 
@@ -30,7 +30,7 @@ Use an isolated training environment and run-scoped model directories. The Rust 
 
 Pre-trained time-series foundation models optimize next-token cross-entropy (`Kronos-small`) or univariate pinball/quantile loss (`chronos-bolt-small`). Neither pre-training objective aligns with DeepGreen's downstream economic tasks:
 
-1. **Cross-Sectional Ranking Misalignment:** Minimizing per-asset point error does not maximize daily cross-sectional Spearman RankIC or top-minus-bottom quintile spreads after factor neutralization (`src/alpha.rs`).
+1. **Cross-Sectional Ranking Misalignment:** Minimizing per-asset point error does not maximize daily cross-sectional Spearman RankIC or top-minus-bottom quintile spreads after factor neutralization (`src/research/alpha.rs`).
 2. **Uncertainty Miscalibration for Option Entry Gates:** Both `Kronos-small` (cross-seed disagreement) and `chronos-bolt-small` (10th–90th percentile width) supply dispersion signals that interact with DeepGreen's live/backtest option entry gate (`$10` max opening debit on a `$500`-capped ledger, 30–60 DTE, `|delta|` 0.30–0.60, spread `<= $0.05` and `<= 15%` of midpoint, OI `>= 100`, positive `base_net` and `stress_net`). Overconfident or collapsed forecast intervals degrade risk-adjusted contract selection.
 3. **Asymmetric Tail Payoffs:** Option strategies exhibit convex payoffs under correct directional moves and severe IV-crush/spread decay (`Stress`: doubled spread + 10-vol-point IV crush) on false positives.
 
@@ -45,13 +45,13 @@ Pre-trained time-series foundation models optimize next-token cross-entropy (`Kr
 
 ### Decoupled Architecture & Drop-In `.safetensors` Compatibility
 
-To keep `src/kronos.rs` and `src/chronos.rs` completely unchanged:
+To keep `src/models/kronos.rs` and `src/models/chronos.rs` completely unchanged:
 
-- **Parameter-Efficient Adaptation (LoRA -> Merge):** Attach rank-$r$ LoRA adapters ($r \in \{8, 16\}$, $\alpha = 2r$) to attention projections (`q_proj`, `k_proj`, `v_proj`, `o_proj`) and FFN layers during RL post-training. Before exporting to `.safetensors`, call `merge_and_unload()` so the saved file contains the **exact original tensor names, dtypes, and shapes** expected by `src/safetensors.rs`.
+- **Parameter-Efficient Adaptation (LoRA -> Merge):** Attach rank-$r$ LoRA adapters ($r \in \{8, 16\}$, $\alpha = 2r$) to attention projections (`q_proj`, `k_proj`, `v_proj`, `o_proj`) and FFN layers during RL post-training. Before exporting to `.safetensors`, call `merge_and_unload()` so the saved file contains the **exact original tensor names, dtypes, and shapes** expected by `src/models/safetensors.rs`.
 - **Frozen Tokenizer:** Keep `Models/Kronos-Tokenizer-base/` strictly frozen throughout RL post-training so hierarchical coarse/fine K-line token IDs remain identical to the Rust runtime.
 - **Candidate Directory Isolation:** Write exported checkpoints to a run-scoped directory (e.g., `artifacts/candidates/<wandb_run_id>/`) and invoke DeepGreen with `DG_MODELS_DIR=artifacts/candidates/<wandb_run_id>` so base weights in `Models/` are never overwritten.
 
-*Pre-flight Verification Note:* Before the first export, run a local schema-assertion test comparing `safetensors.safe_open(...).keys()` and tensor shapes of the exported checkpoint against `Models/Kronos-small.safetensors` and `Models/chronos-bolt-small.safetensors` (exact Rust tensor-key expectations in `src/kronos.rs` and `src/chronos.rs` should be verified locally on the workstation).
+*Pre-flight Verification Note:* Before the first export, run a local schema-assertion test comparing `safetensors.safe_open(...).keys()` and tensor shapes of the exported checkpoint against `Models/Kronos-small.safetensors` and `Models/chronos-bolt-small.safetensors` (exact Rust tensor-key expectations in `src/models/kronos.rs` and `src/models/chronos.rs` should be verified locally on the workstation).
 
 ### Track A: `NeoQuasar/Kronos-small` via Step-Wise GRPO
 
@@ -73,11 +73,11 @@ Unlike `Kronos-small`, `chronos-bolt-small` is a direct multi-step patch encoder
    $$\tilde{Q}_{i,t}^{(g)} \sim \mathcal{N}\!\left(\hat{Q}_{i,t}(\theta),\; \text{diag}(\sigma_{\text{exp}}^2)\right), \quad g = 1, \dots, G$$
    enforcing monotonicity across quantiles by sorting the sampled values for reward evaluation, matching the Rust quantile ordering.
 2. **GRPO / PPO Policy Update:** Sample $G = 8$ perturbed quantile forecasts per cross-sectional date batch, evaluate the verifiable financial + calibration reward on each sample, compute group-normalized advantages $\hat{A}_{i,t}^{(g)}$, and update the LoRA weights on the T5 encoder-decoder using the clipped Gaussian log-probability ratio plus a KL penalty against the frozen `chronos-bolt-small` outputs.
-3. **Deterministic Export:** At checkpoint export, discard the training-only exploration noise $\sigma_{\text{exp}}$ and merge the LoRA weights into the base `chronos-bolt-small` layers, yielding deterministic quantile forecasts (`median` and `q90 - q10` width) natively consumable by `src/chronos.rs`.
+3. **Deterministic Export:** At checkpoint export, discard the training-only exploration noise $\sigma_{\text{exp}}$ and merge the LoRA weights into the base `chronos-bolt-small` layers, yielding deterministic quantile forecasts (`median` and `q90 - q10` width) natively consumable by `src/models/chronos.rs`.
 
 ## Verifiable Financial Reward Design
 
-Every rollout is evaluated strictly on **cross-sectional date batches** (all eligible issuers on date $t$) so the reward directly mirrors DeepGreen's factor-neutralized alpha pipeline (`src/alpha.rs`) and underlying research ledger (`src/engine.rs`).
+Every rollout is evaluated strictly on **cross-sectional date batches** (all eligible issuers on date $t$) so the reward directly mirrors DeepGreen's factor-neutralized alpha pipeline (`src/research/alpha.rs`) and underlying research ledger (`src/research/engine.rs`).
 
 For rollout index g, evaluate all issuers jointly and assign the resulting date-level reward to each issuer trajectory. Use the same eight date-level rewards for group normalization, skipping zero-variance groups. Apply the token ratios to the sampled paths. For Kronos use a leave-one-rollout-out CRPS contribution so that the calibration term varies across the group. For Chronos score the sampled quantiles and retain pre-projection samples for the Gaussian log probabilities.
 
@@ -87,17 +87,17 @@ $$R_t^{(g)} = w_{\text{ic}}\, \text{RankIC}_t^{(g)} + w_{\text{q}}\, \text{QSpre
 
 | Reward Term | Definition | Target Alignment | Default Weight |
 | :--- | :--- | :--- | :--- |
-| **$\text{RankIC}_t^{(g)}$** | Cross-sectional Spearman rank correlation between $\hat{s}_{i,t}^{(g)}$ and $r_{i,t \to t+3}^{\perp}$ across `>= 3` matched names. | `src/engine.rs` Underlying Research Spearman IC | $w_{\text{ic}} = 1.00$ |
-| **$\text{QSpread}_t^{(g)}$** | Volatility-scaled top-minus-bottom quintile return spread ($\lfloor n/5 \rfloor$ names per tail, `>= 5` names), winsorized at $\pm 3\sigma$. | `src/engine.rs` Top-minus-bottom quintile spread (bps) & `src/alpha.rs` MVO alpha | $w_{\text{q}} = 0.50$ |
+| **$\text{RankIC}_t^{(g)}$** | Cross-sectional Spearman rank correlation between $\hat{s}_{i,t}^{(g)}$ and $r_{i,t \to t+3}^{\perp}$ across `>= 3` matched names. | `src/research/engine.rs` Underlying Research Spearman IC | $w_{\text{ic}} = 1.00$ |
+| **$\text{QSpread}_t^{(g)}$** | Volatility-scaled top-minus-bottom quintile return spread ($\lfloor n/5 \rfloor$ names per tail, `>= 5` names), winsorized at $\pm 3\sigma$. | `src/research/engine.rs` Top-minus-bottom quintile spread (bps) & `src/research/alpha.rs` MVO alpha | $w_{\text{q}} = 0.50$ |
 | **$\mathcal{L}_{\text{pinball},t}^{(g)}$** | Multi-quantile pinball loss (Chronos-Bolt) or empirical CRPS across rollouts (Kronos-small) on realized 3-session log-return. | Prevents interval collapse; preserves meaningful `q90 - q10` width and cross-seed disagreement | $w_{\text{cal}} = 0.35$ |
-| **$\text{TurnPen}_t^{(g)}$** | L1 rank turnover penalty $\frac{1}{n}\sum_i |\text{rank}(\hat{s}_{i,t}^{(g)}) - \text{rank}(\hat{s}_{i,t-1})|$ proxy for option spread/execution drag. | Mitigates `Spread 1.5x/2.0x` and `Cost limit` attrition in `src/backtest.rs` | $w_{\text{turn}} = 0.15$ |
+| **$\text{TurnPen}_t^{(g)}$** | L1 rank turnover penalty $\frac{1}{n}\sum_i |\text{rank}(\hat{s}_{i,t}^{(g)}) - \text{rank}(\hat{s}_{i,t-1})|$ proxy for option spread/execution drag. | Mitigates `Spread 1.5x/2.0x` and `Cost limit` attrition in `src/research/backtest.rs` | $w_{\text{turn}} = 0.15$ |
 
 **Why Not Put Option Backtest P&L Directly Inside the Inner RL Loop?**
-Running CRR American binomial pricing (`src/pricing.rs`) and full `$500`-capped ledger simulation on every gradient step is both computationally expensive and statistically sparse (the `$500` ledger holds at most one contract at a time, creating high-variance reward hacking). Instead, the inner RL loop optimizes the dense, factor-neutralized cross-sectional proxy $R_t^{(g)}$, while the **outer evaluation loop** runs DeepGreen's exact Rust backtester on every checkpoint and logs full option ledger metrics to W&B.
+Running CRR American binomial pricing (`src/research/pricing.rs`) and full `$500`-capped ledger simulation on every gradient step is both computationally expensive and statistically sparse (the `$500` ledger holds at most one contract at a time, creating high-variance reward hacking). Instead, the inner RL loop optimizes the dense, factor-neutralized cross-sectional proxy $R_t^{(g)}$, while the **outer evaluation loop** runs DeepGreen's exact Rust backtester on every checkpoint and logs full option ledger metrics to W&B.
 
 ## Point-in-Time Data Pipeline & Leakage Prevention
 
-To preserve DeepGreen's point-in-time guarantees (`src/backtest.rs`):
+To preserve DeepGreen's point-in-time guarantees (`src/research/backtest.rs`):
 
 1. **Archive Export:** Extract training/validation OHLCV and factor-residualization series from independently collected public history. Join archived events, chains and causal bars by permanent issuer and session. Check source-specific publication, receipt and usability timestamps at or before the decision. Apply `IssuerMapping` ticker renames and `CorporateAction` exclusions identically to Rust.
 2. **Purged & Embargoed Walk-Forward Splits:** Partition history into rolling walk-forward folds with a **5-session purge** (exceeding the 3-session forecast horizon) and a **10-session embargo** between train, validation, and locked OOS test windows.
@@ -197,7 +197,7 @@ Select E1 on validation only. Freeze E1 and the B3 control before opening the lo
 
 ## Risks, Mitigations & Open Implementation Checks
 
-- **Exact `.safetensors` Tensor Schema:** Before running `K1` or `C1`, add a worker test against the tensor loaders in [Kronos](../src/kronos.rs) and [Chronos](../src/chronos.rs) that verifies exported keys, shapes, and dtypes match `Models/Kronos-small.safetensors` and `Models/chronos-bolt-small.safetensors` byte-for-schema, and runs a small cross-section through the positional CLI described above.
+- **Exact `.safetensors` Tensor Schema:** Before running `K1` or `C1`, add a worker test against the tensor loaders in [Kronos](../src/models/kronos.rs) and [Chronos](../src/models/chronos.rs) that verifies exported keys, shapes, and dtypes match `Models/Kronos-small.safetensors` and `Models/chronos-bolt-small.safetensors` byte-for-schema, and runs a small cross-section through the positional CLI described above.
 - **Reward Hacking & Dispersion Collapse:** Optimizing RankIC alone can collapse `Kronos-small` cross-seed disagreement or `chronos-bolt-small` `q90 - q10` width, breaking downstream risk scaling. Keeping $\mathcal{L}_{\text{pinball/CRPS}}$ active ($w_{\text{cal}}=0.35$) and monitoring `val/dispersion_mean` in W&B helps detect this.
 - **Small-Sample Overfitting on `$500` Ledger:** Because the `$500`-capped ledger holds at most one contract at a time, trade counts can be low. Requiring simultaneous lift on the **Underlying Research** ledger (dense cross-sectional RankIC/quintile spread) and the **Uncapped** ledger alongside `variants_tried <= 12` guards against multiple-testing bias.
 - **Tempus TFT Scaler Caveat:** `DeepGreen_Implementation_Notes.md` notes that the exported Tempus TFT ONNX bundle omits fitted `StandardScaler` statistics and carries decoder look-ahead risk unless masked upstream. Keeping Tempus TFT frozen in `B0`/`B3`/`E1`/`E2` ensures any measured delta isolates the RL post-training effect on `Kronos-small` and `chronos-bolt-small`.

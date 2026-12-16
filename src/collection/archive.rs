@@ -218,7 +218,7 @@ pub fn active(c: &Connection, t: i64) -> R<Vec<EventVersion>> {
     let mut q = c
         .prepare(
             "SELECT e.body_json FROM event_archive e JOIN reviews USING(event_id,revision)
-        WHERE e.usable_at<=?1 AND e.usable_at>=?1-172800 AND e.status!='quarantined'
+        WHERE e.usable_at<=?1 AND e.usable_at>=?1-172800
         ORDER BY e.usable_at DESC,e.revision DESC,e.event_id",
         )
         .map_err(err)?;
@@ -226,6 +226,8 @@ pub fn active(c: &Connection, t: i64) -> R<Vec<EventVersion>> {
     let mut events = vec![];
     for row in q.query_map([t], |r| r.get::<_, String>(0)).map_err(err)? {
         let mut e: EventVersion = serde_json::from_str(&row.map_err(err)?).map_err(err)?;
+        // Select the newest known revision before checking status. A newer
+        // ambiguous review must not revive the previous trade permission.
         if seen.insert(e.event_id.clone()) && e.status == "verified" {
             if let Some(m) = book.iter().find(|m| m.id() == e.issuer_id) {
                 e.ticker = m.ticker.clone();
@@ -235,6 +237,17 @@ pub fn active(c: &Connection, t: i64) -> R<Vec<EventVersion>> {
     }
     Ok(events)
 }
+/// Reject a decision if the underlying filing was revised, withdrawn, aged
+/// out, or mapped to a different security after model inference started.
+pub fn still_active(c: &Connection, row: &crate::engine::Row, t: i64) -> R<bool> {
+    let Some((id, revision)) = &row.review else { return Ok(true) };
+    Ok(active(c, t)?.iter().any(|e| {
+        e.event_id == *id && e.revision == *revision && e.ticker == row.ticker
+            && e.usable_at == Some(row.event_at) && row.event_at <= row.at
+            && backtest::family_index(&e.family).is_some_and(|i| i < 5 && row.signals[i] == e.signal)
+    }))
+}
+
 pub fn extend_replay(c: &Connection, ds: &mut BacktestDataset, t: i64) -> R<()> {
     ds.decisions.retain(|d| d.at <= t);
     ds.event_versions.retain(|e| {

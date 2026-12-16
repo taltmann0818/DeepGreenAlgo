@@ -6,16 +6,16 @@ This guide documents how local agents, MCP clients, and human contributors run e
 
 ## 1. Project Background & Architecture
 
-**DeepGreen** (`deepgreen` `0.3.0` in [Cargo.toml](Cargo.toml)) is a local-first Rust workstation for public-company event research, prospective collection & evidence archiving, point-in-time historical backtesting, and Alpaca Paper-only option execution.
+**DeepGreen** (`deepgreen` `0.3.0` in [Cargo.toml](Cargo.toml)) is a local-first Rust workstation for public-company event research, prospective collection & evidence archiving, point-in-time historical backtesting, and Alpaca Paper-only long stock and option execution.
 
 ### Core Principles & Boundaries
-1. **No External Runtime Dependencies**: SQLite (`rusqlite` bundled), the native `iced` (`0.14`) Apple Liquid Glass workstation GUI (`src/desktop.rs`, `src/glass.rs`, `src/views.rs`, vector/icon assets in [ui/](ui/)), and CRR option pricing are compiled into a single executable (`DeepGreen` on macOS Apple Silicon, `DeepGreen.exe` on Windows x64). Only ONNX Runtime (`1.22.1`) and local Ollama (`127.0.0.1:11434`) are loaded externally when used.
+1. **No External Runtime Dependencies**: SQLite (`rusqlite` bundled), the native `iced` (`0.14`) Apple Liquid Glass workstation GUI (`src/desktop/mod.rs`, `src/desktop/glass.rs`, `src/desktop/views.rs`, vector/icon assets in [ui/](ui/)), and CRR option pricing are compiled into a single executable (`DeepGreen` on macOS Apple Silicon, `DeepGreen.exe` on Windows x64). Only ONNX Runtime (`1.22.1`) and local Ollama (`127.0.0.1:11434`) are loaded externally when used.
 2. **Legacy Python Modules Are Isolated**: Directories such as [Components/](Components/), [Models/](Models/), [invocationAML-TFT/](invocationAML-TFT/), and [ml_prediction_processor/](ml_prediction_processor/) are historical references. The Rust binary never imports or executes Python code; it only embeds [Models/Tempus_tft/onnx_bundle/config.yaml](Models/Tempus_tft/onnx_bundle/config.yaml) and loads [Models/Tempus_tft/tft_20250803_152503_b5ce4d.onnx](Models/Tempus_tft/tft_20250803_152503_b5ce4d.onnx) (verified by byte length `89,819,352` and SHA-256).
 3. **Three Strictly Separate Result Ledgers**:
-   - **Underlying Research**: Cross-sectional Spearman IC and top-minus-bottom quintile spreads in stock basis points ([src/engine.rs](src/engine.rs), [src/backtest.rs](src/backtest.rs)).
+   - **Underlying Research**: Cross-sectional Spearman IC and top-minus-bottom quintile spreads in stock basis points ([src/research/engine.rs](src/research/engine.rs), [src/research/backtest.rs](src/research/backtest.rs)).
    - **Contract Study & Historical Backtest**: Side-by-side `$500`-capped vs. uncapped historical contract simulation stored in isolated SQLite tables (`backtest_runs`, `backtest_trades`, `event_archive`, `quote_archive`).
-   - **Alpaca Paper**: Real-time broker-reconciled `orders`, `fills`, `intents`, and `equity_history` ([src/alpaca.rs](src/alpaca.rs)). **Historical simulated fills must never enter Alpaca Paper tables.**
-4. **No Live Trading & Read-Only Agent Surface**: There is no live broker endpoint. Paper writes require `DG_ALPACA_PAPER_KEY`, `DG_ALPACA_PAPER_SECRET`, `DG_PAPER_ORDERS=1`, and (for scheduled orders) `DG_PAPER_AUTOMATION=1` plus UI confirmation. Neither the local Ollama agent nor the MCP server has broker, order, preference-mutation, network-fetch, or evidence-approval tools.
+   - **Alpaca Paper**: Real-time broker-reconciled `orders`, `fills`, `intents`, and `equity_history` ([src/execution/alpaca.rs](src/execution/alpaca.rs)). **Historical simulated fills must never enter Alpaca Paper tables.**
+4. **No Live Trading & Read-Only Agent Surface**: There is no live broker endpoint. Paper writes require `DG_ALPACA_PAPER_KEY`, `DG_ALPACA_PAPER_SECRET`, `DG_PAPER_ORDERS=1`, and (for scheduled orders) `DG_PAPER_AUTOMATION=1` plus explicit permission in Settings. Neither the local Ollama agent nor the MCP server has broker, order, preference-mutation, network-fetch, or evidence-approval tools.
 5. **MNPI / Public-Data Discipline**: Only use independently collected public data. Never include non-public, employer, or restricted materials in prompts, datasets, or logs.
 
 ### Module Map
@@ -23,22 +23,24 @@ This guide documents how local agents, MCP clients, and human contributors run e
 | File | Responsibility |
 |---|---|
 | [src/main.rs](src/main.rs) | CLI dispatch (`--self-test`, `--models-check`, `--generate-signals*`, `--enrich-backtest`, `--backtest*`, `--mcp`, `--azure-*`, `--tft-*`, `--from-tft`, `--price`, `--fetch`, `--*-env`), autopilot scheduler, `--headless` loop, isolated in-memory sample workspace, and native desktop UI launch |
-| [src/azure.rs](src/azure.rs), [sql/azure_ops_schema.sql](sql/azure_ops_schema.sql) | Optional Azure SQL Database (`ops.*`) remote operations telemetry publisher over TLS-encrypted TDS (`tiberius`), incremental watermarks, and schema/views; strictly excludes raw collected filings, documents, quote samples, and raw bars |
-| [src/signals.rs](src/signals.rs), [src/alpha.rs](src/alpha.rs) | End-to-end multi-model signal generator (Tempus TFT + Kronos-small + Chronos-Bolt-small), causal 83-feature preparation, live connectors (Alpaca, Massive, FRED, CourtListener, SEC, Tradier), beta/sector/SMB neutralization, EWMA idiosyncratic volatility, Black-Litterman + constrained MVO, and Section 6 option pricing |
-| [src/kronos.rs](src/kronos.rs), [src/chronos.rs](src/chronos.rs), [src/safetensors.rs](src/safetensors.rs) | Native Rust inference engines for `NeoQuasar/Kronos-small` (+ `Kronos-Tokenizer-base`) and `amazon/chronos-bolt-small` loaded from `.safetensors` |
-| [src/engine.rs](src/engine.rs) | `Row`, `Quote`, `Outcome`, `Batch`, `Book`, deterministic entry `gate()`, `budget()`, Spearman IC & quintile spread `research()`, 10-symbol `fixtures()` |
-| [src/calendar.rs](src/calendar.rs) | `America/New_York` DST offset math (`et_offset_secs`), NYSE holiday schedule (`is_nyse_holiday`), early-close sessions, `SessionCalendar::target_exit` |
-| [src/pricing.rs](src/pricing.rs) | CRR binomial `american()` tree, arbitrage-checked bisection `implied_vol()`, and Section 6 `evaluate_scenario()` repricer |
-| [src/backtest.rs](src/backtest.rs) | Point-in-time `EventVersion` resolution, `IssuerMapping` renames, `CorporateAction` exclusions, contract selection before affordability, dual capped/uncapped `simulate_ledger()`, purged/embargoed walk-forward CV, matched random controls, date-block bootstrap CIs, concentration, sensitivity grid, `verify_chronology()`, `residualize_cross_section()`, and CLI runner |
-| [src/mcp.rs](src/mcp.rs) | Read-only MCP JSON-RPC 2.0 stdio server (`--mcp`), shared tool registry (`call_tool`, `tool_definitions_for_ollama`), and read-only MCP resources |
-| [src/store.rs](src/store.rs) | SQLite WAL store, transactional `save_batch`, isolated backtest/archive tables, `variants_tried` trial counter |
-| [src/ops.rs](src/ops.rs) | SEC EDGAR / Massive submissions orchestration, JSON file `inbox` scanner, local Ollama `brief()` (`daily`, `research`, and MCP-enabled `backtest` audit) |
-| [src/universe.rs](src/universe.rs), [src/ingest.rs](src/ingest.rs), [src/archive.rs](src/archive.rs), [src/archive_schema.rs](src/archive_schema.rs), [src/market.rs](src/market.rs) | Watchlist CIK resolution, complete SEC submission archiving, manual passage review queue, session quote/option sampling, and daily backups |
-| [src/alpaca.rs](src/alpaca.rs) | Paper-only REST client via piped headers to system `curl`, reconciliation, and `plan()` / `run_order()` |
-| [src/tft.rs](src/tft.rs), [src/forecast.rs](src/forecast.rs) | Native ONNX TFT graph runner (`ort` dynamic load) and legacy panel converter (`--from-tft`) |
-| [src/environment.rs](src/environment.rs), [src/sources.rs](src/sources.rs) | Explicit `.env` allowlist loader, `strip_env()` child scrubber, and read-only `--fetch` connector |
-| [src/desktop.rs](src/desktop.rs), [src/glass.rs](src/glass.rs), [src/views.rs](src/views.rs), [ui/](ui/) | Native cross-platform `iced` (`0.14`) Apple Liquid Glass desktop UI, spring/drag physics, native `rfd` open/save file dialogs, all 9 tabs (including **Backtest** and **Local agent**), and vector/icon assets (`logo.svg`, `icon_64.rgba`, `deepgreen.ico`) |
-| [src/tests.rs](src/tests.rs), [tests/dotenv.rs](tests/dotenv.rs) | Offline unit/integration test suite with simulated broker transport and `.env` isolation checks |
+| [src/runtime/azure.rs](src/runtime/azure.rs), [sql/azure_ops_schema.sql](sql/azure_ops_schema.sql) | Optional Azure SQL Database (`ops.*`) remote operations telemetry publisher over TLS-encrypted TDS (`tiberius`), incremental watermarks, and schema/views; strictly excludes raw collected filings, documents, quote samples, and raw bars |
+| [src/research/signals.rs](src/research/signals.rs), [src/research/alpha.rs](src/research/alpha.rs) | End-to-end multi-model signal generator (Tempus TFT + Kronos-small + Chronos-Bolt-small), causal 83-feature preparation, live connectors (Alpaca, Massive, FRED, CourtListener, SEC, Tradier), beta/sector/SMB neutralization, EWMA idiosyncratic volatility, Black-Litterman + constrained MVO, and Section 6 option pricing |
+| [src/models/kronos.rs](src/models/kronos.rs), [src/models/chronos.rs](src/models/chronos.rs), [src/models/safetensors.rs](src/models/safetensors.rs) | Native Rust inference engines for `NeoQuasar/Kronos-small` (+ `Kronos-Tokenizer-base`) and `amazon/chronos-bolt-small` loaded from `.safetensors` |
+| [src/research/engine.rs](src/research/engine.rs) | `Row`, `Quote`, `Outcome`, `Batch`, `Book`, deterministic option entry `gate()`, Spearman IC & quintile spread `research()`, 10-symbol `fixtures()` |
+| [src/research/calendar.rs](src/research/calendar.rs) | `America/New_York` DST offset math (`et_offset_secs`), NYSE holiday schedule (`is_nyse_holiday`), early-close sessions, `SessionCalendar::target_exit` |
+| [src/research/pricing.rs](src/research/pricing.rs) | CRR binomial `american()` tree, arbitrage-checked bisection `implied_vol()`, and Section 6 `evaluate_scenario()` repricer |
+| [src/research/backtest.rs](src/research/backtest.rs) | Point-in-time `EventVersion` resolution, `IssuerMapping` renames, `CorporateAction` exclusions, contract selection before affordability, dual capped/uncapped `simulate_ledger()`, purged/embargoed walk-forward CV, matched random controls, date-block bootstrap CIs, concentration, sensitivity grid, `verify_chronology()`, `residualize_cross_section()`, and CLI runner |
+| [src/runtime/mcp.rs](src/runtime/mcp.rs) | Read-only MCP JSON-RPC 2.0 stdio server (`--mcp`), shared tool registry (`call_tool`, `tool_definitions_for_ollama`), and read-only MCP resources |
+| [src/runtime/store.rs](src/runtime/store.rs) | SQLite WAL store, transactional `save_batch`, isolated backtest/archive tables, `variants_tried` trial counter |
+| [src/runtime/ops.rs](src/runtime/ops.rs) | SEC EDGAR / Massive submissions orchestration, JSON file `inbox` scanner, local Ollama `brief()` (`daily`, `research`, and MCP-enabled `backtest` audit) |
+| [src/collection/universe.rs](src/collection/universe.rs), [src/collection/ingest.rs](src/collection/ingest.rs), [src/collection/archive.rs](src/collection/archive.rs), [src/collection/archive_schema.rs](src/collection/archive_schema.rs), [src/collection/market.rs](src/collection/market.rs) | Watchlist CIK resolution, complete SEC submission archiving, manual passage review queue, session quote/option sampling, and daily backups |
+| [src/execution/alpaca.rs](src/execution/alpaca.rs) | Paper-only REST client via piped headers to system `curl`, reconciliation, and `plan()` / `run_order()` |
+| [src/execution/equity.rs](src/execution/equity.rs), [src/execution/risk.rs](src/execution/risk.rs), [src/execution/screen.rs](src/execution/screen.rs) | Long-only stock sizing, shared paper risk parameters, per-feed selection and rejection reports |
+| [src/execution/health.rs](src/execution/health.rs), [src/execution/notifications.rs](src/execution/notifications.rs) | Read-only scheduler health checks, local alert journal and desktop delivery |
+| [src/models/tft.rs](src/models/tft.rs), [src/models/forecast.rs](src/models/forecast.rs) | Native ONNX TFT graph runner (`ort` dynamic load) and legacy panel converter (`--from-tft`) |
+| [src/runtime/environment.rs](src/runtime/environment.rs), [src/collection/sources.rs](src/collection/sources.rs) | Explicit `.env` allowlist loader, `strip_env()` child scrubber, and read-only `--fetch` connector |
+| [src/desktop/mod.rs](src/desktop/mod.rs), [src/desktop/glass.rs](src/desktop/glass.rs), [src/desktop/views.rs](src/desktop/views.rs), [ui/](ui/) | Native cross-platform `iced` (`0.14`) Apple Liquid Glass desktop UI, spring/drag physics, native `rfd` open/save file dialogs, all 9 tabs (including **Backtest** and **Local agent**), and vector/icon assets (`logo.svg`, `icon_64.rgba`, `deepgreen.ico`) |
+| [src/tests/](src/tests/), [tests/dotenv.rs](tests/dotenv.rs), [tests/paper_health.rs](tests/paper_health.rs) | Offline unit/integration test suite with simulated broker transport and `.env` isolation checks |
 
 ---
 
@@ -127,14 +129,14 @@ Before treating any experimental variant as promising, verify:
    - Any feature, issuer mapping, corporate action, or quote lookup at decision `t` must filter strictly on `known_at <= t` / `usable_at <= t` / `quote.at <= t`.
    - Always test modifications against `backtest::verify_chronology` and `backtest::tests::event_version_selection_respects_usable_at_withdrawals_and_quarantine`.
 3. **Never Mix Simulated and Paper Tables**: Simulated orders/fills belong only in `backtest_runs` / `backtest_trades` (or exported JSON reports). Never write simulated records into `orders`, `fills`, `intents`, or `equity_history`.
-4. **Keep MCP & Ollama Strictly Read-Only**: Never register broker submission, order cancellation, settings mutation, or evidence-verification tools in [src/mcp.rs](src/mcp.rs) or [src/ops.rs](src/ops.rs).
+4. **Keep MCP & Ollama Strictly Read-Only**: Never register broker submission, order cancellation, settings mutation, or evidence-verification tools in [src/runtime/mcp.rs](src/runtime/mcp.rs) or [src/runtime/ops.rs](src/runtime/ops.rs).
 5. **Preserve Security & Environment Controls**:
    - Never hardcode, log, echo, or commit API keys (keep `.env` untracked).
    - Child commands spawned by `DeepGreen` must continue calling `environment::strip_env(&mut cmd)`.
 6. **Platform-Specific Guardrails**:
-   - On macOS, keep `#[cfg(not(target_os = "macos"))]` around `PROCESS_ENV` in [src/tft.rs](src/tft.rs) so `ort`'s `__cxa_atexit` releases the ONNX Runtime environment cleanly before `libonnxruntime.dylib` C++ destructors run.
+   - On macOS, keep `#[cfg(not(target_os = "macos"))]` around `PROCESS_ENV` in [src/models/tft.rs](src/models/tft.rs) so `ort`'s `__cxa_atexit` releases the ONNX Runtime environment cleanly before `libonnxruntime.dylib` C++ destructors run.
    - Preserve executable permissions (`chmod +x`) on [Build-macOS.sh](Build-macOS.sh), [Package-macOS.sh](Package-macOS.sh), and [Start-Paper.command](Start-Paper.command) after edits.
-   - In [src/views.rs](src/views.rs), keep `TAB_TITLES` indices and tab switch checks synchronized (`Backtest` is index `5`, `Local agent` is `6`, `Activity` is `7`, `Settings` is `8`).
+   - In [src/desktop/views.rs](src/desktop/views.rs), keep `TAB_TITLES` indices and tab switch checks synchronized (`Backtest` is index `5`, `Local agent` is `6`, `Activity` is `7`, `Settings` is `8`).
 
 ### Verification Commands After Any Edit
 

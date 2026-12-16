@@ -14,7 +14,7 @@ pub fn err(e: impl std::fmt::Display) -> String {
 fn history_days() -> i64 {
     365
 }
-fn follow_watchlist() -> bool {
+fn default_on() -> bool {
     true
 }
 fn default_watchlist() -> Vec<String> {
@@ -37,15 +37,26 @@ pub struct Settings {
     pub contact: String,
     #[serde(default)]
     pub ciks: Vec<String>,
-    #[serde(default = "follow_watchlist")]
+    #[serde(default = "default_on")]
     pub follow_watchlist: bool,
     pub edgar: bool,
     pub agent: bool,
     pub inbox: bool,
     pub alpaca: bool,
-    pub indicative: bool,
+    #[serde(default = "default_on")]
+    pub desktop_alerts: bool,
     #[serde(default)]
-    pub automation: bool,
+    pub risk: crate::risk::Risk,
+    pub indicative: bool,
+    // Old builds allowed only options. Never extend that consent to stocks.
+    #[serde(default, rename = "automation", skip_serializing)]
+    pub _legacy_automation: bool,
+    #[serde(default)]
+    pub scheduled_long_orders: bool,
+    #[serde(default)]
+    pub local_filing_review: bool,
+    #[serde(default)]
+    pub alpha_fallback: bool,
     #[serde(default = "default_watchlist")]
     pub watchlist: Vec<String>,
     #[serde(default)]
@@ -69,7 +80,7 @@ pub struct Settings {
     pub risk_aversion: f64,
     #[serde(default = "default_max_positions")]
     pub max_positions: usize,
-    #[serde(default = "follow_watchlist")]
+    #[serde(default = "default_on")]
     pub azure_telemetry: bool,
 }
 impl Default for Settings {
@@ -83,8 +94,13 @@ impl Default for Settings {
             agent: false,
             inbox: false,
             alpaca: false,
+            desktop_alerts: true,
+            risk: Default::default(),
             indicative: false,
-            automation: false,
+            _legacy_automation: false,
+            scheduled_long_orders: false,
+            local_filing_review: false,
+            alpha_fallback: false,
             watchlist: default_watchlist(),
             autopilot: false,
             auto_verify_events: false,
@@ -109,7 +125,8 @@ impl Settings {
     }
     pub fn validate(&self) -> R<()> {
         crate::archive_schema::validate_settings(self)?;
-        if self.automation && !self.alpaca {
+        self.risk.validate()?;
+        if self.scheduled_long_orders && !self.alpaca {
             return Err("Turn on Alpaca sync to allow scheduled paper orders".into());
         }
         if self.model.is_empty()
@@ -245,6 +262,9 @@ impl Store {
  CREATE TABLE IF NOT EXISTS backtest_trades(run_id TEXT NOT NULL,ledger TEXT NOT NULL,seq INTEGER NOT NULL,detail_json TEXT NOT NULL,PRIMARY KEY(run_id,ledger,seq));
  CREATE TABLE IF NOT EXISTS event_archive(event_id TEXT NOT NULL,revision INTEGER NOT NULL,issuer_id TEXT NOT NULL,usable_at INTEGER NOT NULL,status TEXT NOT NULL,body_json TEXT NOT NULL,PRIMARY KEY(event_id,revision));
  CREATE TABLE IF NOT EXISTS quote_archive(symbol TEXT NOT NULL,kind TEXT NOT NULL,at INTEGER NOT NULL,body_json TEXT NOT NULL,PRIMARY KEY(symbol,kind,at));
+ CREATE TABLE IF NOT EXISTS paper_alerts(id INTEGER PRIMARY KEY,at INTEGER NOT NULL,kind TEXT NOT NULL,message TEXT NOT NULL,identity TEXT UNIQUE,delivery TEXT NOT NULL DEFAULT 'queued',attempted INTEGER NOT NULL DEFAULT 0);
+ CREATE INDEX IF NOT EXISTS queued_alerts ON paper_alerts(delivery,attempted);
+ CREATE TABLE IF NOT EXISTS option_screens(id INTEGER PRIMARY KEY, at INTEGER NOT NULL, body TEXT NOT NULL);
  CREATE TABLE IF NOT EXISTS row_approvals(k TEXT PRIMARY KEY,verified_at INTEGER NOT NULL);").map_err(err)?;
         crate::archive_schema::init(&conn)?;
         Ok(Self { conn, demo })
@@ -254,6 +274,35 @@ impl Store {
         c.auto_verify_events = false;
         c.validate()?;
         Ok(c)
+    }
+    // Update scheduling under the same write lock as risk preferences. A
+    // simultaneous settings change must never be overwritten by a stale copy.
+    pub fn set_autopilot(&mut self, active: bool, t: i64) -> R<Settings> {
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(err)?;
+        let mut cfg = get(&tx, "config", Settings::initial())?;
+        cfg.autopilot = active;
+        put(&tx, "paper_basis", &Value::Null)?;
+        cfg.auto_verify_events = false;
+        if active {
+            cfg.agent=true;
+            cfg.alpaca |= crate::alpaca::enabled();
+            if (cfg.follow_watchlist || !cfg.ciks.is_empty() || !cfg.issuer_book.trim().is_empty())
+                && (cfg.contact.contains('@') || crate::environment::get(crate::environment::SEC).is_some())
+            {
+                cfg.edgar=true;
+            }
+            put(&tx,"last_signals_attempt",&t)?;
+        } else {
+            cfg.scheduled_long_orders=false;
+        }
+        cfg.validate()?;
+        put(&tx,"config",&cfg)?;
+        audit(&tx,t,"Autopilot",&format!("Signals enabled {active} · paper sync {} · scheduled orders allowed {}",cfg.alpaca,cfg.scheduled_long_orders))?;
+        tx.commit().map_err(err)?;
+        Ok(cfg)
     }
     pub fn data(&self) -> R<Batch> {
         let rows = load(&self.conn, "SELECT v FROM obs ORDER BY k")?;
@@ -282,6 +331,9 @@ impl Store {
         if row.at >= t || row.verified {
             return Err("Review needs an unverified observation and a later decision time".into());
         }
+        // Approval cannot rejuvenate a quote, its Greeks or its scenarios.
+        row.option = None;
+        row.stock = None;
         row.at = t;
         row.verified = true;
         row.validate(t)?;
@@ -307,6 +359,9 @@ impl Store {
         )
     }
     pub fn save_batch(&mut self, data: Batch, t: i64) -> R<usize> {
+        self.save_screened_batch(data, t, None)
+    }
+    pub fn save_screened_batch(&mut self, data: Batch, t: i64, report: Option<&Value>) -> R<usize> {
         if data.rows.len() + data.outcomes.len() > 15_000
             || data.rows.is_empty() && data.outcomes.is_empty()
         {
@@ -340,6 +395,11 @@ impl Store {
                 return Err(format!("Unmatched or invalid realized outcome {key}"));
             }
             n += insert(&tx, "labels", &key, &y)?;
+        }
+        if let Some(report) = report {
+            tx.execute("INSERT INTO option_screens(at,body) VALUES(?1,?2)", params![t,report.to_string()]).map_err(err)?;
+            put(&tx, "last_screen", report)?;
+            put(&tx, "paper_basis", &report["paper_basis"])?;
         }
         if n > 0 {
             audit(&tx, t, "Import", &format!("Added {n} records"))?;
@@ -552,8 +612,28 @@ impl Store {
         let book = self.book()?;
         let config = self.config()?;
         let mut rankings = vec![];
+        let changed=get(&self.conn,"optimizer_changed",0i64)?;
         for row in current(&data.rows, t).values() {
-            rankings.push(json!({"row":row,"key":row.key(),"score":row.score(),"gate":gate(row,&book,t,self.demo,config.indicative)}));
+            let active = crate::archive::still_active(&self.conn, row, t)?;
+            let basis=crate::evidence::basis(&self.conn,&config,row,t)?;
+            let scheduled=basis.is_some() && config.risk.block(&book,t).is_none()
+                && (option_gate(row,&book,row.at,false,config.indicative,config.risk,true)=="Paper eligible"
+                   || crate::equity::stock_gate(row,&book,row.at,config.risk,true).is_ok());
+            let eligible=crate::alpaca::eligibility(row,&book,&config,t,self.demo,active,changed);
+            let requestable=eligible.option=="Paper eligible";
+            let stock_requestable=eligible.stock.is_ok();
+            let current_gate=|requestable:bool, status:&str, oldest:i64| -> String {
+                if requestable && t-oldest>5 { "Check quote".into() } else {status.into()}
+            };
+            rankings.push(json!({
+                "row":row,"key":row.key(),"score":row.score(),
+                "scheduled_candidate":scheduled,"scheduled_basis":basis.as_ref().map(|b|b.label()),
+                "gate":current_gate(requestable,eligible.option,row.option.as_ref().map_or(t,|q|q.quote_at.min(q.spot_at))),
+                "stock_gate":current_gate(stock_requestable,eligible.stock.map_or_else(|e|e, |_|"Paper eligible"),row.stock.as_ref().map_or(t,|s|s.iex.quote_at)),
+                "option_requestable":requestable,"stock_requestable":stock_requestable,
+                "stock_ticket":row.stock.as_ref().and_then(|s| s.ticket(&book, config.risk).ok()),
+                "review_active":active
+            }));
         }
         rankings.sort_by(|a, b| {
             b["score"]
@@ -567,8 +647,10 @@ impl Store {
             "at":t,
             "demo":self.demo,
             "book":book,
-            "budget":budget(&book),
+            "budget":config.risk.budget(&book),
             "paper":get(&self.conn,"paper",Value::Null)?,
+            "paper_alerts":crate::health::history(&self.conn,true)?,
+            "paper_issues":crate::health::active(&self.conn)?,
             "paper_error":get(&self.conn,"paper_error",String::new())?,
             "rankings":rankings,
             "research":research(&data,t),
@@ -584,6 +666,7 @@ impl Store {
             "azure_sync_error":get(&self.conn,"azure_sync_error",String::new())?,
             "azure_sync_info":get(&self.conn,"azure_sync_info",Value::Null)?,
             "latest_alpha":get(&self.conn,"latest_alpha",Value::Null)?,
+            "last_screen":get(&self.conn,"last_screen",Value::Null)?,
             "backtest_runs":self.list_backtest_runs(15)?,
             "variants_tried":self.variants_tried()?
         }))

@@ -82,7 +82,12 @@ try {
     $outdir = Join-Path $PSScriptRoot "dist\$version"
     $stage = Join-Path $outdir $pkgName
     $zipOut = Join-Path $outdir "${pkgName}.zip"
-    if (Test-Path -LiteralPath $stage) { Remove-Item -LiteralPath $stage -Recurse -Force }
+    if (Test-Path -LiteralPath $stage) {
+        if (Get-ChildItem -LiteralPath $stage -Force -Recurse | Where-Object { $_.Name -eq '.env' -or $_.Name -like 'deepgreen.sqlite3*' } | Select-Object -First 1) {
+            throw 'Private configuration or paper data found in the previous package. Move it to a private location first.'
+        }
+        Remove-Item -LiteralPath $stage -Recurse -Force
+    }
     if (Test-Path -LiteralPath $zipOut) { Remove-Item -LiteralPath $zipOut -Force }
     New-Item -ItemType Directory -Path $outdir -Force | Out-Null
 
@@ -191,8 +196,22 @@ All weights and ONNX Runtime 1.22.1 win_amd64 sit beside DeepGreen.exe:
 
 Alpaca Paper trading & Full Automation
 Stop any running instance, then run .\Start-Paper.ps1 -Mode Monitor (or Confirm / Automatic).
-Click "Start full automation" on Overview to run continuous signal generation across the
-expanded equity universe, beta-neutralized MVO, local Ollama reviews, and paper monitoring.
+Choose your option feed in Settings and start with Sync paper account.
+Run these read-only checks with paper credentials configured for the executable.
+    .\DeepGreen.exe --paper-check
+    .\DeepGreen.exe --check-options indicative AAPL,F
+    .\DeepGreen.exe --screen-report
+    .\DeepGreen.exe --paper-health
+For independent desktop alerts if the scheduler stops, use a second terminal.
+    .\DeepGreen.exe --watch-paper
+For scheduled orders, Settings > Alpaca Paper offers local SEC passage review
+and a separate pure alpha and MVO fallback when the local model is unavailable.
+For manual orders, verify evidence and refresh prices. Inspect the order
+quantity and limit before confirming any paper order. Only one long stock or option
+position is allowed. Increases under Settings > Paper risk need confirmation.
+Start full automation runs model signals, portfolio optimization and local briefs.
+Scheduled orders also require Automatic mode and separate permission in Settings.
+Verify working orders, partial fills and missed exits directly in Alpaca.
 
 Build provenance
 Built on Windows x64 ($rustcVer, commit $commit). See notices\.

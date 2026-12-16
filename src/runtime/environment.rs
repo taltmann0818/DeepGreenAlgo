@@ -10,7 +10,7 @@ use std::{
     sync::OnceLock,
 };
 
-const TEMPLATE: &str = include_str!("../.env.example");
+const TEMPLATE: &str = include_str!("../../.env.example");
 const LIMIT: u64 = 64 * 1024;
 pub const PAPER: [&str; 2] = ["DG_ALPACA_PAPER_KEY", "DG_ALPACA_PAPER_SECRET"];
 pub const DATA: [&str; 2] = ["DG_ALPACA_DATA_KEY", "DG_ALPACA_DATA_SECRET"];

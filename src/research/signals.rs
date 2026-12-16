@@ -16,6 +16,7 @@ use crate::{
     environment as env,
     kronos::{KronosModel, OhlcvBar},
     now, pricing, sources,
+    screen::Screen,
     store::err,
     tft,
 };
@@ -106,6 +107,7 @@ pub struct SignalStudyInput {
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct SignalGenConfig {
+    pub local_reviews: BTreeSet<String>,
     pub horizon: usize,
     pub kronos_samples: usize,
     pub kronos_seed: u64,
@@ -123,6 +125,7 @@ pub struct SignalGenConfig {
 impl Default for SignalGenConfig {
     fn default() -> Self {
         Self {
+            local_reviews: BTreeSet::new(),
             horizon: 3,
             kronos_samples: 2,
             kronos_seed: 42,
@@ -130,7 +133,7 @@ impl Default for SignalGenConfig {
             weight_kronos: 0.30,
             weight_chronos: 0.30,
             allow_indicative: true,
-            budget_cents: 50_000,
+            budget_cents: crate::engine::MAX_BUDGET - crate::engine::RESERVE,
             iv_shock: 0.10,
             spread_multiplier: 2.0,
             fee_cents_per_contract: 65,
@@ -211,6 +214,8 @@ pub struct SignalGenerationOutput {
     pub details: Vec<ModelDetailRow>,
     pub alpha: AlphaRunOutput,
     pub batch: Batch,
+    #[serde(default)]
+    pub screens: Vec<Screen>,
 }
 
 #[derive(Clone, Deserialize, Default)]
@@ -694,101 +699,66 @@ fn build_causal_tft_row(
     })
 }
 
+fn remaining_days(at:i64, dte:i64, sessions:usize) -> Option<u32> {
+    let target=crate::calendar::SessionCalendar::default().target_exit(at,sessions)?;
+    let remaining=dte-(target.exit_date-crate::engine::day(at)).num_days();
+    (remaining>=14).then_some(remaining as u32)
+}
+
+fn live_screen_count(total:usize, reviewed:usize) -> usize {
+    if total<=20 { total } else { reviewed.max(10).min(total) }
+}
+
 fn select_best_option(
-    item: &TickerHistoryInput,
+    options: &[OptionCandidateInput],
+    scan: &mut Screen,
     alpha_daily: f64,
     option_signal: f64,
-    horizon: usize,
-    as_of: i64,
     spot: f64,
     rate: f64,
     cfg: &SignalGenConfig,
 ) -> Option<Quote> {
-    if option_signal.abs() < 1e-6 || item.options.is_empty() || spot <= 0.0 {
+    if scan.error.is_some() || !scan.outcome.is_empty() {
+        return None;
+    }
+    if scan.listed == 0 {
+        scan.outcome = "No contracts in window".into();
+        return None;
+    }
+    if option_signal.abs() < 1e-6 || !alpha_daily.is_finite() || alpha_daily * option_signal <= 0.0 {
+        if !options.is_empty() {
+            scan.rejected.insert("No aligned forecast".into(),options.len());
+        }
+        scan.outcome = "No aligned forecast".into();
         return None;
     }
     let target_right = if option_signal > 0.0 { "call" } else { "put" };
-    let as_of_date = Utc.timestamp_opt(as_of, 0).single()?.date_naive();
-    // Conservative spot projection driven solely by beta-neutralized pure alpha move over horizon sessions
+    let horizon = cfg.horizon;
     let expected_log_move = (alpha_daily * horizon as f64).clamp(-0.35, 0.35);
-    let exit_spot = spot * expected_log_move.exp();
-    // Ensure exit_spot aligns with option direction when pure alpha predicts that move cleanly
-    if target_right == "call" && exit_spot <= spot {
-        return None;
-    }
-    if target_right == "put" && exit_spot >= spot {
-        return None;
-    }
-
-    let mut best: Option<(&OptionCandidateInput, i64)> = None;
-    for opt in &item.options {
-        if opt.right != target_right
-            || !opt.standard
-            || opt.quote_at > as_of
-            || opt.spot_at > as_of
-            || (as_of - opt.quote_at) > 5
-            || (as_of - opt.spot_at) > 5
-            || opt.spot_at.abs_diff(opt.quote_at) > 2
-            || (opt.right == "put") != (opt.delta < 0.)
-            || opt.bid <= 0
-            || opt.ask <= opt.bid
-            || opt.size < 1
-            || opt.oi < 100
-            || !(0.30..=0.60).contains(&opt.delta.abs())
-        {
-            continue;
-        }
-        if opt.feed == "indicative" && !cfg.allow_indicative {
-            continue;
-        }
-        if opt.feed != "confirmed" && opt.feed != "indicative" {
-            continue;
-        }
-        let exp_date = match NaiveDate::parse_from_str(&opt.expiry, "%Y-%m-%d") {
-            Ok(d) => d,
-            Err(_) => continue,
-        };
-        let dte = (exp_date - as_of_date).num_days();
-        if !(30..=60).contains(&dte) {
-            continue;
-        }
-        let mid_cents = 0.5 * (opt.bid + opt.ask) as f64;
-        if mid_cents <= 0.0
-            || ((opt.ask - opt.bid) as f64 / mid_cents) > 0.15
-            || opt.ask - opt.bid > 5
-        {
-            continue;
-        }
-
-        let rank = |q: &OptionCandidateInput, days: i64| {
-            (
-                q.ask - q.bid,
-                (q.delta.abs() - 0.45).abs(),
-                (days - 45).abs(),
-                q.strike,
-            )
-        };
-        if best.is_none_or(|(prev, days)| rank(opt, dte) < rank(prev, days)) {
-            best = Some((opt, dte))
-        }
-    }
-    let (opt, dte) = best?;
+    scan.outcome = "No qualifying contract".into();
+    let (opt, dte) = scan.qualify(options, Some(target_right), cfg.allow_indicative)?;
+    scan.selected_ask_cents = Some(opt.ask);
+    scan.outcome = "Invalid spot".into();
     let spot = opt.spot_mid.unwrap_or(spot);
     if !spot.is_finite() || spot <= 0. {
         return None;
     }
     let exit_spot = spot * expected_log_move.exp();
+    scan.outcome = "Insufficient time to expiry at planned exit".into();
+    let remaining = remaining_days(scan.at, dte, horizon)?;
     let scenario = pricing::ScenarioInput {
         right: opt.right.clone(),
         entry_spot: spot,
         exit_spot: exit_spot.max(0.01),
         strike: (opt.strike as f64) / 100.0,
         entry_days: dte as u32,
-        exit_days: (dte - horizon as i64).max(1) as u32,
+        exit_days: remaining,
         rate,
         entry_bid: (opt.bid as f64) / 100.0,
         entry_ask: (opt.ask as f64) / 100.0,
-        entry_iv: opt.iv,
+        // Indicative quotes can differ materially from the provider IV.
+        // Fit the midpoint used for the decision, retaining supplied IV for prepared studies.
+        entry_iv: if scan.feed == "prepared" { opt.iv } else { None },
         iv_shock: cfg.iv_shock,
         spread_multiplier: cfg.spread_multiplier,
         contracts: 1,
@@ -798,8 +768,20 @@ fn select_best_option(
     };
     let out = match pricing::evaluate_scenario(&scenario) {
         Ok(v) => v,
-        Err(_) => return None,
+        Err(e) => {
+            scan.outcome = format!("Scenario rejected · {e}");
+            return None;
+        }
     };
+    scan.outcome = if opt.ask > scan.spendable_cents / 100 {
+        "Cost limit"
+    } else if out.base_net_cents <= 0 || out.stress_net_cents <= 0 {
+        "Weak edge"
+    } else if !scan.reviewed {
+        "Review evidence"
+    } else {
+        "Priced"
+    }.into();
     let q = Quote {
         expiry: opt.expiry.clone(),
         strike: opt.strike,
@@ -832,16 +814,19 @@ pub fn generate_signals(
 
 /// Same end-to-end pipeline as [`generate_signals`], with structured progress callbacks
 /// (`(phase, step_index, step_total, symbol_or_detail)`) and optional deferred live option
-/// fetching `(as_of, indicative)` for the top MVO/signal candidates when `tickers.len() > 12`.
+/// fetching (indicative feed, optional reviewed ticker) for the priority candidates.
 pub fn generate_signals_with_progress(
     input: &SignalStudyInput,
     models_dir: Option<&Path>,
     cfg: &SignalGenConfig,
-    live_options: Option<(i64, bool)>,
+    live_options: Option<(bool, Option<&str>)>,
     on_progress: &mut dyn FnMut(&str, usize, usize, &str),
 ) -> R<SignalGenerationOutput> {
     if input.tickers.is_empty() {
         return Err("No tickers provided for signal generation".into());
+    }
+    if !(946684800..=253402214399).contains(&input.as_of) || !(1..=60).contains(&cfg.horizon) {
+        return Err("Invalid signal cutoff or horizon".into());
     }
     let models_root = tft::resolve_models_dir(models_dir)?;
     let tft_schema = tft::config()?;
@@ -855,7 +840,7 @@ pub fn generate_signals_with_progress(
     // Filter bars & sort strictly causally <= as_of per ticker
     let mut causal_bars: Vec<Vec<OhlcvBar>> = Vec::with_capacity(n_tickers);
     for t in &input.tickers {
-        if !symbol(&t.ticker) {
+        if !symbol(&t.ticker) || t.ticker.contains("..") {
             return Err(format!("Invalid ticker {}", t.ticker));
         }
         let mut bars: Vec<OhlcvBar> = t
@@ -1279,47 +1264,43 @@ pub fn generate_signals_with_progress(
         &alpha_cfg,
     )?;
 
-    // 5b. Deferred live option chain fetch for only top alpha/MVO candidates when running large universes
-    let mut fetched_opts: BTreeMap<usize, Vec<OptionCandidateInput>> = BTreeMap::new();
-    if let Some((opt_as_of, indicative)) = live_options {
-        let mut ranked_cands: Vec<usize> = (0..alpha_out.assets.len())
-            .filter(|&i| input.tickers[i].options.is_empty())
-            .collect();
-        ranked_cands.sort_by(|&a, &b| {
-            let sa = alpha_out.assets[a].opt_weight.abs() * 100.0 + alpha_out.assets[a].option_signal.abs();
-            let sb = alpha_out.assets[b].opt_weight.abs() * 100.0 + alpha_out.assets[b].option_signal.abs();
-            sb.total_cmp(&sa)
+    // Rank the whole panel before fetching chains. Verified events get first
+    // access to the bounded live scan. Prepared inputs keep their own cutoff.
+    let mut order: Vec<usize> = (0..input.tickers.len()).collect();
+    let reviewed = |i: usize| input.tickers[i].event.as_ref().is_some_and(|e|
+        e.verified && e.event_at <= input.as_of && input.as_of.abs_diff(e.event_at) <= 172800
+        && [e.legal, e.earnings, e.footnotes, e.insiders, e.bdc].iter().any(Option::is_some));
+    let priority_review =
+        |i: usize| reviewed(i) || cfg.local_reviews.contains(&input.tickers[i].ticker);
+    if live_options.is_some() {
+        let priority = |i: usize| {
+            let a = &alpha_out.assets[i];
+            a.opt_weight.abs() * 100.0 + a.option_signal.abs()
+        };
+        let focus = live_options.and_then(|(_, ticker)| ticker);
+        let requested = |i: usize| focus == Some(input.tickers[i].ticker.as_str());
+        order.sort_by(|&i, &j| {
+            requested(j)
+                .cmp(&requested(i))
+                .then_with(|| priority_review(j).cmp(&priority_review(i)))
+                .then_with(|| priority(j).total_cmp(&priority(i)))
+                .then_with(|| input.tickers[i].ticker.cmp(&input.tickers[j].ticker))
         });
-        if input.tickers.len() > 20 {
-            ranked_cands.truncate(10);
-        }
-        let opt_total = ranked_cands.len();
-        for (k, &idx) in ranked_cands.iter().enumerate() {
-            let sym = &input.tickers[idx].ticker;
-            on_progress("options", k + 1, opt_total.max(1), sym);
-            let opts = fetch_live_options_for_sym(sym, opt_as_of, indicative);
-            if !opts.is_empty() {
-                fetched_opts.insert(idx, opts);
-            }
-        }
     }
-
-    // Live runs freeze after quote receipt. Prepared studies retain their supplied cutoff.
-    let decision_at = if live_options.is_some() {
-        crate::now()
+    let limit = if live_options.is_some() {
+        live_screen_count(
+            n_tickers,
+            order.iter().filter(|&&i| priority_review(i)).count(),
+        )
     } else {
-        input.as_of
+        n_tickers
     };
-    // 6. Emit DeepGreen ledger Batch with optional Section 6-priced options
-    on_progress(
-        "pricing",
-        n_tickers,
-        n_tickers,
-        "Section 6 binomial pricing & batch build",
-    );
     let rate = input.risk_free_rate.unwrap_or(0.04).clamp(0.0, 0.25);
-    let mut batch_rows = Vec::with_capacity(input.tickers.len());
-    for (i, a) in alpha_out.assets.iter().enumerate() {
+    let mut screens = Vec::new();
+    let mut batch_rows = Vec::with_capacity(n_tickers);
+    let mut decision_at = input.as_of;
+    for (index, i) in order.into_iter().enumerate() {
+        let a = &alpha_out.assets[i];
         let t = &input.tickers[i];
         let evt = t.event.as_ref().filter(|e| e.event_at <= input.as_of);
         let event_at = evt.map_or(causal_bars[i].last().unwrap().at, |e| e.event_at);
@@ -1334,7 +1315,7 @@ pub fn generate_signals_with_progress(
             )
         } else {
             format!(
-                "Model+Alpha-MVO [{}] beta={:.2} alpha_pure={:+.2} w={:+.3} (requires public event evidence)",
+                "Model+Alpha-MVO [{}] beta={:.2} alpha_pure={:+.2} w={:+.3} (no verified filing)",
                 models_used.join("+"),
                 a.mkt_beta,
                 a.alpha_pure,
@@ -1342,29 +1323,67 @@ pub fn generate_signals_with_progress(
             )
         };
         let verified = evt.is_some_and(|e| e.verified);
-        let mut owned_t;
-        let t_for_opt = if let Some(extra) = fetched_opts.get(&i) {
-            owned_t = t.clone();
-            owned_t.options = extra.clone();
-            &owned_t
-        } else {
-            t
-        };
-        let option = select_best_option(
-            t_for_opt,
-            a.alpha_daily,
-            a.option_signal,
-            cfg.horizon,
-            decision_at,
-            a.close,
-            rate,
-            cfg,
-        );
+        let mut at = input.as_of;
+        let mut option = None;
+        let mut stock = None;
+        if index < limit {
+            let prepared;
+            let mut scan;
+            let options = if let Some((indicative, _)) = live_options {
+                on_progress("options", index + 1, limit, &t.ticker);
+                scan = Screen::new(&t.ticker, if indicative { "indicative" } else { "opra" }, now());
+                let asset = if a.opt_weight > 0. && a.alpha_pure > 0. {
+                    Some(crate::equity::asset(&Paper, &t.ticker))
+                } else { None };
+                prepared = scan.fetch(&Paper, indicative);
+                match (asset, scan.iex) {
+                    (None, _) => scan.stock_outcome = "No long allocation".into(),
+                    (Some(Err(e)), _) => scan.stock_outcome = format!("Stock asset · {e}"),
+                    (Some(Ok(_)), None) => scan.stock_outcome = "No usable IEX quote".into(),
+                    (Some(Ok(fractionable)), Some(iex)) => {
+                        let candidate = crate::equity::Stock::from_alpha(
+                            a, iex, fractionable, cfg.alpha.reserve_fraction, cfg.horizon,
+                        );
+                        if candidate.validate(scan.at).is_ok() && (0..=5).contains(&(scan.at - iex.quote_at)) {
+                            stock = Some(candidate);
+                            scan.stock_outcome = "Priced".into();
+                        } else {
+                            scan.stock_outcome = "Stale or invalid IEX quote".into();
+                        }
+                    }
+                }
+                if let Some(e) = &scan.error {
+                    warnings.push(format!("{} · {e}", t.ticker));
+                }
+                at = scan.at;
+                if at < input.as_of {
+                    return Err("Local clock moved backward during option scan".into());
+                }
+                decision_at = decision_at.max(at);
+                &prepared
+            } else {
+                scan = Screen::new(&t.ticker, "prepared", input.as_of);
+                scan.listed = t.options.len();
+                &t.options
+            };
+            scan.reviewed = reviewed(i);
+            scan.spendable_cents = cfg.budget_cents;
+            option = select_best_option(
+                options,
+                &mut scan,
+                a.alpha_daily,
+                a.option_signal,
+                a.close,
+                rate,
+                cfg,
+            );
+            screens.push(scan);
+        }
         batch_rows.push(Row {
             ticker: t.ticker.clone(),
-            at: decision_at,
+            at,
             event_at,
-            evidence: evidence.chars().take(1300).collect(),
+            evidence: evidence.chars().scan(0, |n, c| { *n += c.len_utf8(); (*n <= 1400).then_some(c) }).collect(),
             verified,
             signals: [
                 evt.and_then(|e| e.legal),
@@ -1375,12 +1394,15 @@ pub fn generate_signals_with_progress(
                 Some(a.option_signal),
             ],
             option,
+            stock,
+            review: None,
         });
     }
 
     // Ensure alpha.assets keep `"alpha_pure"` score recorded in details if needed
     Ok(SignalGenerationOutput {
         as_of: decision_at,
+        screens,
         models_used,
         model_warnings: warnings,
         details,
@@ -1819,14 +1841,6 @@ fn fetch_courtlistener_event(sym: &str, as_of: i64) -> Option<(i64, f64, String)
     None
 }
 
-fn fetch_live_options_for_sym(
-    sym: &str,
-    as_of: i64,
-    indicative: bool,
-) -> Vec<OptionCandidateInput> {
-    crate::market::live_candidates(sym, as_of, indicative).unwrap_or_default()
-}
-
 fn is_universe_token(s: &str) -> bool {
     matches!(
         s.trim().to_ascii_uppercase().as_str(),
@@ -2017,31 +2031,12 @@ pub fn select_watchlist(
     }
 }
 
-/// Builds a live SignalStudyInput from Alpaca Paper/Market Data (`bars`, `news`, `assets`,
-/// `options`), `FRED`, and recent SEC filings without relying on rate-limited Massive endpoints.
-#[allow(dead_code)]
-pub fn fetch_live_study_input(
-    watchlist: &[String],
-    as_of: i64,
-    indicative: bool,
-    recent_sec_filings: &[crate::backtest::EventVersion],
-) -> R<SignalStudyInput> {
-    fetch_live_study_input_with_progress(
-        select_watchlist(watchlist, &mut |_, _, _, _| {}),
-        as_of,
-        indicative,
-        recent_sec_filings,
-        true,
-        &mut |_, _, _, _| {},
-    )
-}
-
+/// Build the causal inputs first. All live quotes are collected after inference
+/// and optimization so they can be frozen at a separate decision per symbol.
 pub fn fetch_live_study_input_with_progress(
     selection: Selection,
     as_of: i64,
-    indicative: bool,
     recent_sec_filings: &[crate::backtest::EventVersion],
-    defer_large_options: bool,
     on_progress: &mut dyn FnMut(&str, usize, usize, &str),
 ) -> R<SignalStudyInput> {
     let Selection { syms, asset_names, use_universe, .. } = selection;
@@ -2078,7 +2073,7 @@ pub fn fetch_live_study_input_with_progress(
     }
     on_progress("bars", syms.len(), syms.len(), &format!("Loaded OHLCV bars for {} symbols", bars_map.len()));
 
-    let benchmark_bars = bars_map.remove("SPY").unwrap_or_default();
+    let benchmark_bars = bars_map.get("SPY").cloned().unwrap_or_default();
     let dgs3mo = fred_latest("DGS3MO", as_of).map(|pct| (pct / 100.0).clamp(0.0, 0.25));
     let vix_close = fred_latest("VIXCLS", as_of);
 
@@ -2089,7 +2084,6 @@ pub fn fetch_live_study_input_with_progress(
         BTreeMap::new()
     };
 
-    let fetch_options_upfront = !defer_large_options;
     let total_syms = syms.len();
     let mut tickers = Vec::new();
     for (idx, sym) in syms.iter().enumerate() {
@@ -2181,11 +2175,6 @@ pub fn fetch_live_study_input_with_progress(
             None
         };
 
-        let options = if fetch_options_upfront {
-            fetch_live_options_for_sym(sym, as_of, indicative)
-        } else {
-            Vec::new()
-        };
         if (idx + 1) % 25 == 0 || idx + 1 == total_syms {
             on_progress("events", idx + 1, total_syms, sym);
         }
@@ -2197,7 +2186,7 @@ pub fn fetch_live_study_input_with_progress(
             shares_outstanding,
             bars,
             event,
-            options,
+            options: Vec::new(),
         });
     }
 
@@ -2362,6 +2351,41 @@ pub fn models_check(explicit_dir: Option<&Path>) -> R<Value> {
     }))
 }
 
+/// Report coverage without saving raw quotes, model inputs, evidence, or
+/// decisions. These quantities describe the original $500 study only.
+fn live_summary(output:&SignalGenerationOutput,indicative:bool)->Value {
+    let book=crate::engine::Book::default();
+    let risk=crate::risk::Risk::default();
+    let mut stock_sized=0;
+    let mut stock_stress_positive=0;
+    let mut stock_blocks=BTreeMap::<String,usize>::new();
+    for row in &output.batch.rows {
+        if let Some(stock)=&row.stock {
+            if !crate::engine::spread_ok(stock.iex.bid,stock.iex.ask) {
+                *stock_blocks.entry("Spread".into()).or_default()+=1;
+                continue;
+            }
+            match stock.ticket(&book,risk) {
+                Ok(ticket)=>{
+                    stock_sized+=1;
+                    stock_stress_positive+=usize::from(ticket.stress_net>0);
+                }
+                Err(reason)=>*stock_blocks.entry(reason.into()).or_default()+=1,
+            }
+        }
+    }
+    serde_json::json!({
+        "read_only":true, "as_of":output.as_of,"feed":if indicative {"indicative"} else {"opra"},
+        "models":output.models_used,"warning_count":output.model_warnings.len(),
+        "modeled":output.batch.rows.len(),"spendable_cents":risk.spendable(&book),
+        "summary":crate::screen::summarize(&output.screens),
+        "positive_stock_allocations":output.alpha.assets.iter().filter(|a|a.opt_weight>0.&&a.alpha_pure>0.).count(),
+        "stocks_sized_before_review":stock_sized,"stocks_with_positive_stressed_net_before_review":stock_stress_positive,
+        "stock_sizing_exclusions":stock_blocks,
+        "net_beta":output.alpha.portfolio.net_beta
+    })
+}
+
 pub fn run(args: &[String]) -> R<bool> {
     match args.first().map(String::as_str) {
         Some("--models-check") => {
@@ -2406,26 +2430,36 @@ pub fn run(args: &[String]) -> R<bool> {
             Ok(true)
         }
         Some("--generate-signals-live") => {
-            let syms_csv = args.get(1).ok_or("Use --generate-signals-live UNIVERSE|SYM1,SYM2,... OUTPUT.json")?;
-            let output_path = args.get(2).ok_or("Use --generate-signals-live UNIVERSE|SYM1,SYM2,... OUTPUT.json")?;
+            let syms_csv = args.get(1).ok_or("Use --generate-signals-live UNIVERSE|SYM1,SYM2,... OUTPUT.json|--summary [--feed opra|indicative]")?;
+            let output_path = args.get(2).ok_or("Use --generate-signals-live UNIVERSE|SYM1,SYM2,... OUTPUT.json|--summary [--feed opra|indicative]")?;
+            let indicative = match &args[3..] {
+                [] => false,
+                [flag,feed] if flag=="--feed" && feed=="opra"=>false,
+                [flag,feed] if flag=="--feed" && feed=="indicative"=>true,
+                _=>return Err("Choose --feed opra or --feed indicative".into())
+            };
             let watchlist: Vec<String> = syms_csv.split(',').map(|s| s.trim().to_string()).collect();
             let as_of_ts = now();
             let study = fetch_live_study_input_with_progress(
                 select_watchlist(&watchlist, &mut |_, _, _, _| {}),
                 as_of_ts,
-                true,
                 &[],
-                true,
                 &mut |_, _, _, _| {},
             )?;
-            let live_opts = Some((as_of_ts, true));
+            let live_opts = Some((indicative, None));
+            let mut cfg = SignalGenConfig { allow_indicative:indicative, ..Default::default() };
+            cfg.alpha.portfolio_value = crate::risk::Risk::default().capital_cents as f64/100.;
             let result = generate_signals_with_progress(
                 &study,
                 None,
-                &SignalGenConfig::default(),
+                &cfg,
                 live_opts,
                 &mut |_, _, _, _| {},
             )?;
+            if output_path=="--summary" {
+                println!("{}",serde_json::to_string_pretty(&live_summary(&result,indicative)).map_err(err)?);
+                return Ok(true);
+            }
             let encoded = serde_json::to_vec_pretty(&result).map_err(err)?;
             fs::OpenOptions::new()
                 .write(true)
@@ -2434,11 +2468,12 @@ pub fn run(args: &[String]) -> R<bool> {
                 .and_then(|mut f| std::io::Write::write_all(&mut f, &encoded))
                 .map_err(err)?;
             println!(
-                "Generated {} live signals via [{}]; net_beta={:.4}.",
+                "Generated {} live signals via [{}] · net_beta={:.4}.",
                 result.batch.rows.len(),
                 result.models_used.join(", "),
                 result.alpha.portfolio.net_beta
             );
+            println!("{}",serde_json::to_string(&crate::screen::summarize(&result.screens)).map_err(err)?);
             Ok(true)
         }
         Some("--enrich-backtest") => {
@@ -2495,11 +2530,28 @@ mod tests {
         cheap.bid = 8;
         cheap.ask = 9;
         item.options = vec![cheap, preferred];
-        let mut cfg = SignalGenConfig::default();
-        cfg.budget_cents = 1000;
-        let q = select_best_option(&item, 0.02, 1., 3, at, 100., 0.04, &cfg).unwrap();
+        let cfg = SignalGenConfig {
+            budget_cents: 1000,
+            ..Default::default()
+        };
+        let mut scan = Screen::new("AAPL", "indicative", at);
+        scan.listed = item.options.len();
+        let q = select_best_option(&item.options, &mut scan, 0.02, 1., 100., 0.04, &cfg).unwrap();
+        assert_eq!((scan.qualified, scan.fits_500), (2, 1));
+        assert_eq!(scan.outcome, "Cost limit");
         assert_eq!(q.ask, 350);
         assert!(q.ask * 100 > cfg.budget_cents);
+    }
+
+    #[test]
+    fn live_scans_include_all_reviewed_events_and_decay_over_nontrading_days() {
+        assert_eq!(live_screen_count(150, 3),10);
+        assert_eq!(live_screen_count(150, 21),21);
+        assert_eq!(live_screen_count(15, 0),15);
+        // Wednesday heading into Thanksgiving. Fri, Mon and Tue are the next three sessions.
+        let wed=chrono::DateTime::parse_from_rfc3339("2026-11-25T15:00:00Z").unwrap().timestamp();
+        assert_eq!(remaining_days(wed,45,3),Some(39));
+        assert_eq!(remaining_days(wed,19,3),None);
     }
 
     #[test]
@@ -2519,6 +2571,21 @@ mod tests {
         assert_eq!(out1.batch.rows.len(), 6);
         assert!(out1.alpha.portfolio.alpha_beta_corr.abs() < 1e-6);
         assert!(out1.alpha.portfolio.net_beta.abs() < 1e-3);
+        // Exercise the mapping from optimized assets back to immutable keys
+        // even when the quote screen changes the row order.
+        let mut trial=out1.clone();
+        trial.batch.rows.reverse();
+        for row in &mut trial.batch.rows {
+            let asset=trial.alpha.assets.iter().find(|a|a.ticker==row.ticker).unwrap();
+            row.signals[..5].fill(None);
+            row.stock=Some(crate::equity::Stock::from_alpha(asset,crate::equity::Iex{bid:9999,ask:10000,size:10,quote_at:as_of},true,0.02,3));
+        }
+        let policies=crate::evidence::Session::test_outage().decisions(&crate::store::Settings::initial(),&trial);
+        assert!(!policies.is_empty());
+        for row in &trial.batch.rows {
+            let a=trial.alpha.assets.iter().find(|a|a.ticker==row.ticker).unwrap();
+            assert_eq!(policies.contains_key(&row.key()),a.alpha_pure*a.option_signal>0. && a.opt_weight*a.option_signal>0.);
+        }
         for row in &out1.batch.rows {
             // Metadata alone is never evidence approval.
             assert!(!row.verified);

@@ -5,7 +5,7 @@ use crate::calendar::et_offset_secs;
 use crate::desktop::{
     BtLedgerChoice, ConfirmState, DesktopApp, InspectorKind, Message, SignalGateFilter,
 };
-use crate::glass::{
+use crate::desktop::glass::{
     self, AlertTone, BtnKind, EquityCurveChart, EquitySample, FONT_BOLD, FONT_MONO,
     FONT_MONO_BOLD, FONT_REGULAR, FONT_SEMIBOLD, GlassPalette, TagTone, alert_box, badge_pill,
     bipolar_meter, brand_mark_box, capsule_btn, card_style, focus_card_style, glass_button_style,
@@ -523,7 +523,7 @@ pub fn global_banners<'a>(app: &'a DesktopApp, p: GlassPalette) -> Element<'a, M
     }
     if !app.demo
         && s["automation_enabled"].as_bool() == Some(true)
-        && s["config"]["automation"].as_bool() == Some(true)
+        && s["config"]["scheduled_long_orders"].as_bool() == Some(true)
         && s["paper_keys"].as_bool() == Some(true)
     {
         col = col.push(alert_box(
@@ -531,6 +531,10 @@ pub fn global_banners<'a>(app: &'a DesktopApp, p: GlassPalette) -> Element<'a, M
             AlertTone::Warn,
             "Automatic Alpaca Paper orders enabled. Pausing entries still allows scheduled exits.",
         ));
+    }
+    if let Some(issues)=s["paper_issues"].as_array().filter(|a|!a.is_empty()) {
+        let extra=if issues.len()>1 {format!(" · {} more in Alpaca Paper",issues.len()-1)} else {String::new()};
+        col=col.push(alert_box(p,AlertTone::Warn,format!("{}{}", val_str(&issues[0]),extra)));
     }
     if let Some(pe) = s["paper_error"].as_str().filter(|x| !x.is_empty()) {
         col = col.push(alert_box(p, AlertTone::Error, pe));
@@ -670,7 +674,7 @@ fn overview_tab<'a>(app: &'a DesktopApp, p: GlassPalette) -> Element<'a, Message
         } else if paper["blocked"].as_bool() == Some(true) {
             "Check working orders"
         } else {
-            "Single-contract policy"
+            "One long position"
         };
         stat_strip(
             p,
@@ -680,7 +684,10 @@ fn overview_tab<'a>(app: &'a DesktopApp, p: GlassPalette) -> Element<'a, Message
                 (
                     "Entry budget",
                     budget,
-                    if has_paper { "2% · capped at $10" } else { "Default $500 plan" }.into(),
+                    if has_paper {
+                        format!("{:.2}% · {} reserve", s["config"]["risk"]["entry_bps"].as_f64().unwrap_or(200.) / 100.,
+                            fmt_cents(s["config"]["risk"]["reserve_cents"].as_i64().unwrap_or(100)))
+                    } else { "Preview until sync".into() },
                 ),
                 ("Open positions", pos_count, pos_sub.into()),
             ],
@@ -754,7 +761,7 @@ fn autopilot_focus_card<'a>(app: &'a DesktopApp, p: GlassPalette) -> Element<'a,
         format!(
             "Signals and portfolio optimization every {mins} min across {wl_desc}. Agent reviews {}. Alpaca Paper {}",
             if c["agent"] == true { "on" } else { "off" },
-            if c["automation"].as_bool() == Some(true) && trade_ready {
+            if c["scheduled_long_orders"].as_bool() == Some(true) && trade_ready {
                 "orders enabled."
             } else if c["alpaca"] != true || s["paper_keys"] != true {
                 "sync off."
@@ -763,7 +770,7 @@ fn autopilot_focus_card<'a>(app: &'a DesktopApp, p: GlassPalette) -> Element<'a,
             }
         )
     } else {
-        "Starts continuous model signal generation, beta-neutralized MVO portfolio optimization, local Ollama agent reviews, EDGAR/news checks, and scheduled Alpaca Paper execution.".into()
+        "Starts continuous model signal generation, beta-neutralized MVO portfolio optimization, local Ollama agent reviews, and EDGAR/news checks. Scheduled paper orders require separate approval in Settings.".into()
     };
 
     let last_sig = s["last_signals"].as_i64().unwrap_or(0);
@@ -787,7 +794,7 @@ fn autopilot_focus_card<'a>(app: &'a DesktopApp, p: GlassPalette) -> Element<'a,
         tag_pill(
             p,
             if trade_ready {
-                if c["automation"].as_bool() == Some(true) {
+                if c["scheduled_long_orders"].as_bool() == Some(true) {
                     "Auto-trade ON"
                 } else {
                     "Paper ready"
@@ -1171,13 +1178,13 @@ fn checks_card<'a>(app: &'a DesktopApp, p: GlassPalette) -> Element<'a, Message>
     );
 
     let sched_on = s["automation_enabled"].as_bool() == Some(true)
-        && s["config"]["automation"].as_bool() == Some(true)
+        && s["config"]["scheduled_long_orders"].as_bool() == Some(true)
         && s["paper_keys"].as_bool() == Some(true);
     let sched_tag = tag_pill(
         p,
         if sched_on { "Paper enabled" } else { "Off" },
         if s["automation_enabled"].as_bool() == Some(true)
-            && s["config"]["automation"].as_bool() == Some(true)
+            && s["config"]["scheduled_long_orders"].as_bool() == Some(true)
         {
             TagTone::Warn
         } else {
@@ -1354,7 +1361,7 @@ fn positions_card<'a>(app: &'a DesktopApp, p: GlassPalette) -> Element<'a, Messa
             p,
             &[
                 ("Instrument", 3),
-                ("Qty", 1),
+                ("Qty", 2),
                 ("Value", 2),
                 ("Open P&L", 2),
                 ("", 2),
@@ -1367,11 +1374,7 @@ fn positions_card<'a>(app: &'a DesktopApp, p: GlassPalette) -> Element<'a, Messa
             }
             let sym = val_str(&pos["symbol"]);
             let qty = val_str(&pos["qty"]);
-            let qty_n = val_f64(&pos["qty"]).unwrap_or(0.0);
-            let is_long_single_opt = pos["asset_class"].as_str() == Some("us_option")
-                && pos["side"].as_str() == Some("long")
-                && (qty_n - 1.0).abs() < 1e-6;
-            let action_cell: Element<'a, Message> = if is_long_single_opt {
+            let action_cell: Element<'a, Message> = if crate::alpaca::close_quantity(pos).is_ok() {
                 capsule_btn(
                     p,
                     "Close at bid",
@@ -1390,7 +1393,7 @@ fn positions_card<'a>(app: &'a DesktopApp, p: GlassPalette) -> Element<'a, Messa
                 p,
                 vec![
                     (text(sym).size(13).font(FONT_SEMIBOLD).color(p.ink).into(), 3),
-                    (text(qty).size(12.5).font(FONT_MONO).color(p.ink_2).into(), 1),
+                    (text(qty).size(12.5).font(FONT_MONO).color(p.ink_2).into(), 2),
                     (text(fmt_usd_opt(val_f64(&pos["market_value"]))).size(12.5).font(FONT_MONO).color(p.ink).into(), 2),
                     (signed_text(p, val_f64(&pos["unrealized_pl"]), 2), 2),
                     (action_cell, 2),
@@ -1411,6 +1414,58 @@ fn positions_card<'a>(app: &'a DesktopApp, p: GlassPalette) -> Element<'a, Messa
 
 /* ---------- Tab 1: Signals ---------- */
 
+fn entry_status(o: &Value) -> &str {
+    if o["scheduled_candidate"]==true {return "Scheduled candidate";}
+    let opt = o["gate"].as_str().unwrap_or("Study only");
+    let stock = o["stock_gate"].as_str().unwrap_or("Study only");
+    if stock == "Paper eligible" || opt == "Study only" { stock } else { opt }
+}
+
+fn counts(v: &Value) -> String {
+    v.as_object().into_iter().flatten()
+        .map(|(k, n)| format!("{k} {n}")).collect::<Vec<_>>().join("  ·  ")
+}
+
+fn screen_card<'a>(p: GlassPalette, report: &Value) -> Element<'a, Message> {
+    let s = &report["summary"];
+    let rows = report["symbols"].as_array().map(Vec::as_slice).unwrap_or_default();
+    let feed = rows.first().and_then(|r| r["feed"].as_str()).unwrap_or("—").to_uppercase();
+    let mut detail = column![
+        text(format!("{} listed  ·  {} qualified  ·  {} fit the original $500 plan  ·  {} fit this run’s budget",
+            s["listed"],s["qualified"],s["fits_500"],s["fits_budget"])).size(13).color(p.ink),
+        text(format!("{} selected before cost  ·  {} within budget  ·  {} reviewed symbols",
+            s["selected"],s["selected_fits_budget"],s["reviewed"])).size(13).font(FONT_SEMIBOLD).color(p.ink),
+    ].spacing(8);
+    if let Some(excluded)=report["excluded_before_inference"].as_array().filter(|v|!v.is_empty()) {
+        let names=excluded.iter().filter_map(|x|x.as_str()).take(12).collect::<Vec<_>>().join(", ");
+        detail=detail.push(text(format!("{} excluded for price or history requirements · {names}",excluded.len())).size(12).color(p.muted));
+    }
+    let stocks=counts(&s["stock_outcomes"]);
+    if !stocks.is_empty() { detail=detail.push(text(format!("Stocks · {stocks}")).size(12).color(p.ink_2)); }
+    let rejected = counts(&s["rejected"]);
+    if !rejected.is_empty() {
+        detail = detail.push(text(rejected).size(12).color(p.muted));
+    }
+    if let Some(error) = rows.iter().find_map(|r| r["error"].as_str()) {
+        detail = detail.push(alert_box(p, AlertTone::Warn,
+            format!("{} failed checks · {error}", s["failed"])));
+    }
+    let mut list = column![table_header(p, &[("Ticker",2),("Listed",2),("Qualified",2),("Option",5),("Stock",5)])].spacing(4);
+    for r in rows {
+        let cell = |v: String| text(v).size(12.5).color(p.ink_2).into();
+        list = list.push(table_row_static(p, vec![
+            (cell(val_str(&r["ticker"])),2), (cell(r["listed"].to_string()),2),
+            (cell(r["qualified"].to_string()),2),
+            (cell(val_str(&r["outcome"])),5), (cell(val_str(&r["stock_outcome"])),5),
+        ]));
+    }
+    detail = detail.push(rule_divider(p)).push(scrollable(list).height(Length::Fixed(154.)));
+    padded_card(p, "Latest market screen",
+        format!("{} · {feed} · {} of {} symbols checked · open a signal for details",
+            fmt_dt(report["at"].as_i64().unwrap_or(0)),s["symbols"],report["panel"]),
+        None,container(detail).padding([14,18]).into())
+}
+
 fn filtered_rankings(app: &DesktopApp) -> Vec<&Value> {
     let rows = app.snapshot["rankings"]
         .as_array()
@@ -1419,11 +1474,11 @@ fn filtered_rankings(app: &DesktopApp) -> Vec<&Value> {
     let q_lower = app.sig_query.trim().to_ascii_lowercase();
     rows.iter()
         .filter(|o| {
-            let gate = o["gate"].as_str().unwrap_or("");
+            let gate = entry_status(o);
             match app.sig_gate {
                 SignalGateFilter::All => {}
                 SignalGateFilter::Eligible => {
-                    if gate != "Paper eligible" {
+                    if o["option_requestable"] != true && o["stock_requestable"] != true && o["scheduled_candidate"] != true {
                         return false;
                     }
                 }
@@ -1433,7 +1488,7 @@ fn filtered_rankings(app: &DesktopApp) -> Vec<&Value> {
                     }
                 }
                 SignalGateFilter::Blocked => {
-                    if gate == "Paper eligible" || gate == "Study only" {
+                    if o["option_requestable"] == true || o["stock_requestable"] == true || o["scheduled_candidate"] == true || gate == "Study only" {
                         return false;
                     }
                 }
@@ -1561,7 +1616,7 @@ fn signals_card<'a>(app: &'a DesktopApp, p: GlassPalette, short: bool) -> Elemen
             let key = val_str(&o["key"]);
             let ticker = val_str(&o["row"]["ticker"]);
             let score = o["score"].as_f64().unwrap_or(0.0);
-            let gate = val_str(&o["gate"]);
+            let gate = entry_status(o).to_string();
             content = content.push(table_row_clickable(
                 p,
                 vec![
@@ -1589,7 +1644,7 @@ fn signals_card<'a>(app: &'a DesktopApp, p: GlassPalette, short: bool) -> Elemen
                 ("Score", 3),
                 ("Evidence", 5),
                 ("Observed", 3),
-                ("Option ask", 2),
+                ("Ask", 2),
                 ("Screen", 2),
                 ("Actions", 3),
             ],
@@ -1605,20 +1660,19 @@ fn signals_card<'a>(app: &'a DesktopApp, p: GlassPalette, short: bool) -> Elemen
             let score = o["score"].as_f64().unwrap_or(0.0);
             let evidence = val_str(&r["evidence"]);
             let observed = fmt_dt(r["at"].as_i64().unwrap_or(0));
-            let ask = if !q.is_null() {
-                format!(
-                    "{} {}",
-                    val_str(&q["right"]),
-                    fmt_usd_opt(q["ask"].as_f64().map(|c| c / 100.0))
-                )
-            } else {
-                "—".into()
-            };
-            let gate = val_str(&o["gate"]);
+            let mut asks = Vec::new();
+            if let Some(ask) = q["ask"].as_i64() {
+                asks.push(format!("{} {}", val_str(&q["right"]),fmt_cents(ask)));
+            }
+            if let Some(ask) = r["stock"]["iex"]["ask"].as_i64() {
+                asks.push(format!("Stock {}", fmt_cents(ask)));
+            }
+            let ask = if asks.is_empty() { "—".into() } else { asks.join("\n") };
+            let gate = entry_status(o).to_string();
 
-            let mut acts = row![].spacing(6).align_y(Alignment::Center);
+            let mut acts = column![].spacing(5);
             let mut has_act = false;
-            if r["verified"].as_bool() != Some(true) {
+            if r["verified"].as_bool() != Some(true) && r["signals"].as_array().is_some_and(|v|v.iter().take(5).any(|x|!x.is_null())) {
                 has_act = true;
                 acts = acts.push(capsule_btn(
                     p,
@@ -1628,11 +1682,18 @@ fn signals_card<'a>(app: &'a DesktopApp, p: GlassPalette, short: bool) -> Elemen
                     true,
                 ));
             }
-            if actionable && !q.is_null() {
+            if actionable && r["verified"] == true && !r["stock"].is_null() {
+                has_act = true;
+                acts = acts.push(capsule_btn(p,"Buy stock", BtnKind::Default,
+                    (!paper_busy && !halted && o["stock_requestable"]==true).then(|| Message::ConfirmOrder {
+                        action: "buy_stock".into(), key: key.clone(),
+                    }),true));
+            }
+            if actionable && !q.is_null() && r["verified"] == true {
                 has_act = true;
                 acts = acts.push(capsule_btn(
                     p,
-                    "Check & submit",
+                    "Buy option",
                     BtnKind::Default,
                     (!(paper_busy || halted)).then(|| Message::ConfirmOrder {
                         action: "buy".into(),
@@ -1678,7 +1739,7 @@ fn signals_card<'a>(app: &'a DesktopApp, p: GlassPalette, short: bool) -> Elemen
         if short {
             "One observation per symbol · Click any row to inspect"
         } else {
-            "Composite mean of available signed features · Click any row for full option & feature breakdown."
+            "Open a row to inspect stock and option estimates, review evidence or refresh prices."
         },
         if short {
             Some(capsule_btn(p, "View all", BtnKind::Default, Some(Message::SelectTab(1)), true).into())
@@ -1751,7 +1812,7 @@ fn signals_tab<'a>(app: &'a DesktopApp, p: GlassPalette) -> Element<'a, Message>
     let mut col = column![page_head(
         p,
         "Signal review",
-        "Inspect model forecasts, beta-neutralized alpha, evidence and single-contract cost before any paper order.".into(),
+        "Check evidence, stock allocations and contract costs before placing a paper order.".into(),
         head_actions,
     )]
     .spacing(16)
@@ -1767,6 +1828,9 @@ fn signals_tab<'a>(app: &'a DesktopApp, p: GlassPalette) -> Element<'a, Message>
         );
     }
 
+    if !s["last_screen"].is_null() {
+        col = col.push(screen_card(p,&s["last_screen"]));
+    }
     col = col.push(signals_card(app, p, false));
     col = col.push(alpha_optimization_card(app, p));
 
@@ -1970,6 +2034,28 @@ fn alpha_optimization_card<'a>(app: &'a DesktopApp, p: GlassPalette) -> Element<
 
 /* ---------- Tab 2: Alpaca Paper ---------- */
 
+fn alerts_card<'a>(app: &'a DesktopApp, p: GlassPalette) -> Element<'a,Message> {
+    let s=&app.snapshot;
+    let mut body=column![].spacing(10);
+    let issues=s["paper_issues"].as_array().map(Vec::as_slice).unwrap_or_default();
+    for issue in issues {
+        body=body.push(alert_box(p,AlertTone::Warn,val_str(issue)));
+    }
+    let rows=s["paper_alerts"].as_array().map(Vec::as_slice).unwrap_or_default();
+    if issues.is_empty() && rows.is_empty() {
+        body=body.push(text("No paper alerts recorded.").size(13).color(p.muted));
+    }
+    for alert in rows.iter().take(6) {
+        body=body.push(rule_divider(p)).push(
+            row![
+                text(fmt_dt(alert["at"].as_i64().unwrap_or(0))).size(12).color(p.muted),
+                text(val_str(&alert["message"])).size(13).color(p.ink).width(Length::Fill),
+                text(val_str(&alert["delivery"])).size(12).color(p.muted)
+            ].spacing(14));
+    }
+    padded_card(p,"Paper alerts","Current issues and recent notifications. Check Alpaca for final order status.",None,container(body).padding([14,18]).into())
+}
+
 fn broker_tab<'a>(app: &'a DesktopApp, p: GlassPalette) -> Element<'a, Message> {
     let s = &app.snapshot;
     let paper = &s["paper"];
@@ -1995,7 +2081,7 @@ fn broker_tab<'a>(app: &'a DesktopApp, p: GlassPalette) -> Element<'a, Message> 
     );
 
     if paper.is_null() {
-        return column![head, checks_card(app, p), positions_card(app, p)]
+        return column![head, checks_card(app, p), positions_card(app, p),alerts_card(app,p)]
             .spacing(16)
             .width(Length::Fill)
             .into();
@@ -2050,7 +2136,7 @@ fn broker_tab<'a>(app: &'a DesktopApp, p: GlassPalette) -> Element<'a, Message> 
         ));
     }
 
-    col = col.push(positions_card(app, p));
+    col = col.push(positions_card(app, p)).push(alerts_card(app,p));
 
     // Orders table
     let orders = paper["orders"].as_array().map(|v| v.as_slice()).unwrap_or(&[]);
@@ -4269,13 +4355,20 @@ fn settings_tab<'a>(app: &'a DesktopApp, p: GlassPalette) -> Element<'a, Message
                 rule_divider(p),
                 settings_toggle(p, "Sync paper account every 30 seconds", sf.alpaca, |b| Message::UpdateSettingsForm(SettingsField::Alpaca(b))),
                 rule_divider(p),
+                settings_toggle(p, "Desktop notifications for fills, order failures and account issues", sf.desktop_alerts, |b| Message::UpdateSettingsForm(SettingsField::DesktopAlerts(b))),
+                text("Allow notifications in your system settings. For an independent scheduler check, run DeepGreen --watch-paper separately.").size(12).color(p.muted),
+                rule_divider(p),
                 settings_toggle(p, "Use indicative quotes for paper trials", sf.indicative, |b| Message::UpdateSettingsForm(SettingsField::Indicative(b))),
                 rule_divider(p),
-                settings_toggle(p, "Allow automatic paper entries and three-session exits", sf.automation, |b| Message::UpdateSettingsForm(SettingsField::Automation(b))),
-                text("Automatic orders also require DG_PAPER_AUTOMATION=1. Use a dedicated paper account and trusted inputs. Check fills and manage missed exits in Alpaca.")
+                settings_toggle(p, "Allow scheduled stock and option entries and three-session exits", sf.automation, |b| Message::UpdateSettingsForm(SettingsField::Automation(b))),
+                settings_toggle(p, "Let the local model verify archived SEC passages during automation", sf.local_filing_review, |b| Message::UpdateSettingsForm(SettingsField::LocalFilingReview(b))),
+                settings_toggle(p, "Allow pure alpha and MVO entries when the local model is unavailable", sf.alpha_fallback, |b| Message::UpdateSettingsForm(SettingsField::AlphaFallback(b))),
+                text("These settings apply to scheduled paper entries. A reachable model with no supporting passage, a rejected filing or an invalid response cannot trigger fallback. Manual orders still require human review.").size(12).color(p.muted),
+                text(s["last_screen"]["evidence_mode"].as_str().unwrap_or("No automated evidence check recorded.")).size(12).color(p.muted),
+                text("Scheduled entries rank long stocks and options by stressed net return per dollar. Keep one dedicated paper account. Check fills and missed exits in Alpaca.")
                     .size(12)
                     .color(p.muted),
-                text("Use DG_ALPACA_PAPER_KEY and DG_ALPACA_PAPER_SECRET. To submit paper limit orders, also set DG_PAPER_ORDERS=1. The alternate quote feed requires OPRA access.")
+                text("Use DG_ALPACA_PAPER_KEY and DG_ALPACA_PAPER_SECRET. To submit paper limit orders, also set DG_PAPER_ORDERS=1. Turning off indicative quotes requires OPRA access.")
                     .size(12)
                     .color(p.muted),
             ]
@@ -4283,6 +4376,33 @@ fn settings_tab<'a>(app: &'a DesktopApp, p: GlassPalette) -> Element<'a, Message
         )
         .padding([16, 20])
         .into(),
+    );
+
+    let mut limits = column![].spacing(10);
+    let hints = [
+        "Sizing also uses the lower of cash and equity.",
+        "Maximum share of capital for one position, including the reserve.",
+        "Set aside for costs. A smaller reserve increases available funds.",
+        "Pause entries when equity drops this much from the previous close.",
+        "Pause entries when available cash while flat falls this far below peak equity.",
+    ];
+    for (i, label) in crate::risk::LABELS.iter().enumerate() {
+        limits = limits.push(settings_field(p, label, &sf.risk[i], hints[i],
+            move |v| Message::UpdateSettingsForm(SettingsField::Risk(i, v))));
+    }
+    let preview = match crate::risk::Risk::parse(&sf.risk) {
+        Ok(r) => {
+            let b = serde_json::from_value::<crate::engine::Book>(s["book"].clone()).unwrap_or_default();
+            let source = if s["paper"].is_null() { "Illustrative balance" } else { "Last account sync" };
+            format!("{source} · {} entry budget · {} after reserve · {} maximum option ask per share",
+                fmt_cents(r.budget(&b)), fmt_cents(r.spendable(&b)), fmt_cents(r.spendable(&b) / 100))
+        }
+        Err(e) => e,
+    };
+    limits = limits.push(rule_divider(p)).push(text(preview).size(13).font(FONT_SEMIBOLD).color(p.ink));
+    let risk_card = padded_card(
+        p, "Paper risk", "Applies to stocks and options. Increases require confirmation.",
+        None, container(limits).padding([16,20]).into(),
     );
 
     let agent_card = padded_card(
@@ -4640,7 +4760,7 @@ fn settings_tab<'a>(app: &'a DesktopApp, p: GlassPalette) -> Element<'a, Message
     column![
         head,
         row![
-            column![alpaca_card, agent_card, sig_card]
+            column![alpaca_card, risk_card, agent_card, sig_card]
                 .spacing(16)
                 .width(Length::FillPortion(1)),
             column![sec_card, cred_card, azure_card, ws_card, a11y_card]
@@ -4740,7 +4860,7 @@ fn build_signal_inspector<'a>(
     let r = &o["row"];
     let q = &r["option"];
     let ticker = val_str(&r["ticker"]);
-    let gate = val_str(&o["gate"]);
+    let gate = entry_status(o).to_string();
     let verified = r["verified"].as_bool() == Some(true);
     let score = o["score"].as_f64().unwrap_or(0.0);
     let actionable = app.snapshot["config"]["alpaca"].as_bool() == Some(true)
@@ -4765,6 +4885,38 @@ fn build_signal_inspector<'a>(
         sig_col = sig_col.push(kpi_row(p, *lbl, right));
     }
 
+    let scan = app.snapshot["last_screen"]["symbols"].as_array().and_then(|items|
+        items.iter().find(|x| x["ticker"] == ticker && x["at"] == r["at"]));
+    let mut coverage = column![].spacing(8);
+    if let Some(x) = scan {
+        let reasons = counts(&x["rejected"]);
+        coverage = coverage.push(text(format!("{} · {} listed · {} qualified · {} within budget",
+            val_str(&x["feed"]), x["listed"],x["qualified"],x["fits_budget"])).size(13).color(p.ink_2));
+        if !reasons.is_empty() {
+            coverage = coverage.push(text(reasons).size(12).color(p.muted));
+        }
+        if let Some(e) = x["error"].as_str() {
+            coverage = coverage.push(alert_box(p,AlertTone::Warn,e));
+        }
+        coverage = coverage.push(text(format!("Option · {}    Stock · {}",
+            val_str(&x["outcome"]), val_str(&x["stock_outcome"]))).size(12.5).color(p.ink));
+    }
+    if let Some(stock) = r.get("stock").filter(|v| !v.is_null()) {
+        let ticket = &o["stock_ticket"];
+        let info = if ticket.is_null() { val_str(&o["stock_gate"]) } else {
+            format!("{} shares · {} outlay · {} stressed net",
+                val_str(&ticket["qty"]),fmt_cents(ticket["debit_cents"].as_i64().unwrap_or(0)),
+                fmt_cents(ticket["stress_net"].as_i64().unwrap_or(0)))
+        };
+        coverage = coverage.push(padded_card(p,"Long stock",val_str(&o["stock_gate"]),None,
+            container(column![
+                text(format!("Pure alpha {:+.3} · MVO weight {:.2}%",stock["alpha_pure"].as_f64().unwrap_or(0.),
+                    stock["opt_weight"].as_f64().unwrap_or(0.)*100.)).size(13).color(p.ink),
+                text(format!("IEX bid {} · ask {}",fmt_cents(stock["iex"]["bid"].as_i64().unwrap_or(0)),
+                    fmt_cents(stock["iex"]["ask"].as_i64().unwrap_or(0)))).size(13).color(p.ink),
+                text(info).size(13).font(FONT_SEMIBOLD).color(p.ink),
+            ].spacing(6)).padding([12,14]).into()));
+    }
     let opt_block: Element<'a, Message> = if !q.is_null() {
         let right = val_str(&q["right"]).to_ascii_uppercase();
         let feed = val_str(&q["feed"]);
@@ -4780,7 +4932,7 @@ fn build_signal_inspector<'a>(
         padded_card(
             p,
             "Candidate option contract",
-            "",
+            val_str(&o["gate"]),
             Some(tag_pill(p, format!("{right} · {feed}"), TagTone::Neutral).into()),
             container(
                 column![
@@ -4817,7 +4969,7 @@ fn build_signal_inspector<'a>(
             tag_pill(p, gate.clone(), gate_tone(&gate)),
             tag_pill(
                 p,
-                if verified { "Verified" } else { "Unverified" },
+                if verified { "Verified" } else { o["scheduled_basis"].as_str().unwrap_or("Unverified") },
                 if verified { TagTone::Pos } else { TagTone::Warn },
             ),
             tag_pill(
@@ -4852,25 +5004,35 @@ fn build_signal_inspector<'a>(
             None,
             container(sig_col).padding([14, 16]).into(),
         ),
+        coverage,
         opt_block,
     ]
     .spacing(14)
     .width(Length::Fill);
 
     let mut foot_btns: Vec<Element<'a, Message>> = vec![];
-    if !verified {
+    if !verified && r["signals"].as_array().is_some_and(|v|v.iter().take(5).any(|x|!x.is_null())) {
         foot_btns.push(
             capsule_btn(p, "Verify observation", BtnKind::Secondary, Some(Message::VerifyRow(key.to_string())), false)
                 .into(),
         );
     }
-    if actionable && !q.is_null() {
-        let disabled = app.snapshot["paper_busy"].as_bool() == Some(true)
+    if verified && !app.demo && o["review_active"] == true && r["signals"].as_array().is_some_and(|v| v.iter().take(5).any(|x| !x.is_null())) {
+        foot_btns.push(capsule_btn(p, "Refresh prices", BtnKind::Secondary,
+            (app.snapshot["signal_busy"] != true).then(||Message::RefreshReview(key.to_string())), false).into());
+    }
+    if actionable && verified && !r["stock"].is_null() {
+        let enabled = o["stock_requestable"]==true && app.snapshot["paper_busy"] != true && app.snapshot["book"]["halted"] != true;
+        foot_btns.push(capsule_btn(p,"Buy stock",BtnKind::Primary,
+            enabled.then(||Message::ConfirmOrder {action:"buy_stock".into(),key:key.to_string()}),false).into());
+    }
+    if actionable && !q.is_null() && verified {
+        let disabled = o["option_requestable"]!=true || app.snapshot["paper_busy"].as_bool() == Some(true)
             || app.snapshot["book"]["halted"].as_bool() == Some(true);
         foot_btns.push(
             capsule_btn(
                 p,
-                "Check & submit paper order",
+                "Buy option",
                 BtnKind::Primary,
                 (!disabled).then(|| Message::ConfirmOrder {
                     action: "buy".into(),
@@ -5536,10 +5698,14 @@ pub enum SettingsField {
     Watchlist(String),
     SignalInterval(String),
     RiskAversion(String),
+    Risk(usize, String),
     MaxPositions(String),
     Alpaca(bool),
+    DesktopAlerts(bool),
     Indicative(bool),
     Automation(bool),
+    LocalFilingReview(bool),
+    AlphaFallback(bool),
     Agent(bool),
     Autopilot(bool),
     FollowWatchlist(bool),

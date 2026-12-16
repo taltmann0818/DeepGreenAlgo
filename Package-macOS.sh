@@ -446,6 +446,13 @@ app_name="DeepGreen.app"
 app_dir="$stage/$app_name"
 standalone_app="$outdir/$app_name"
 zip_out="$outdir/${pkg_name}.zip"
+# Users may keep paper credentials next to an extracted launcher.
+for previous in "$stage" "$standalone_app"; do
+    if [[ -e "$previous" ]] && [[ -n "$(find "$previous" \( -name .env -o -name 'deepgreen.sqlite3*' \) -print -quit)" ]]; then
+        echo 'Private configuration or paper data found in the previous package. Move it to a private location first.' >&2
+        exit 1
+    fi
+done
 rm -rf "$stage" "$standalone_app" "$zip_out"
 
 mkdir -p \
@@ -627,8 +634,22 @@ All weights and ONNX Runtime 1.22.1 arm64 are self-contained inside:
 
 Alpaca Paper trading & dashboard Full Automation
 Stop any running instance, then run ./Start-Paper.command Monitor (Confirm / Automatic).
-Click "Start full automation" on Overview to run continuous signal generation across the
-expanded equity universe, beta-neutralized MVO, local Ollama reviews, and paper monitoring.
+Choose your option feed in Settings and start with Sync paper account.
+Run these read-only checks with paper credentials configured for the executable.
+    ./DeepGreen.app/Contents/MacOS/DeepGreen --paper-check
+    ./DeepGreen.app/Contents/MacOS/DeepGreen --check-options indicative AAPL,F
+    ./DeepGreen.app/Contents/MacOS/DeepGreen --screen-report
+    ./DeepGreen.app/Contents/MacOS/DeepGreen --paper-health
+For independent desktop alerts if the scheduler stops, use a second terminal.
+    ./DeepGreen.app/Contents/MacOS/DeepGreen --watch-paper
+For scheduled orders, Settings > Alpaca Paper offers local SEC passage review
+and a separate pure alpha and MVO fallback when the local model is unavailable.
+For manual orders, verify evidence and refresh prices. Inspect the order
+quantity and limit before confirming any paper order. Only one long stock or option
+position is allowed. Increases under Settings > Paper risk need confirmation.
+Start full automation runs model signals, portfolio optimization and local briefs.
+Scheduled orders also require Automatic mode and separate permission in Settings.
+Verify working orders, partial fills and missed exits directly in Alpaca.
 
 Build provenance
 Built natively on Apple Silicon (${rustc_ver}, commit ${commit}).

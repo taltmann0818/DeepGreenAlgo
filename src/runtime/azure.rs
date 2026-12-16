@@ -27,7 +27,7 @@ use tiberius::{AuthMethod, Client, Config, EncryptionLevel, error::Error as TdsE
 use tokio::net::TcpStream;
 use tokio_util::compat::{Compat, TokioAsyncWriteCompatExt};
 
-const SCHEMA_SQL: &str = include_str!("../sql/azure_ops_schema.sql");
+const SCHEMA_SQL: &str = include_str!("../../sql/azure_ops_schema.sql");
 pub const SYNC_INTERVAL_SECS: i64 = 30;
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(12);
 const SYNC_TIMEOUT: Duration = Duration::from_secs(60);
@@ -542,7 +542,7 @@ pub fn collect_payload(app: &App, instance_override: Option<&str>) -> R<Telemetr
         agent_enabled: cfg.agent,
         alpaca_enabled: cfg.alpaca,
         indicative_quotes: cfg.indicative,
-        paper_automation_enabled: cfg.automation,
+        paper_automation_enabled: cfg.scheduled_long_orders,
         paper_orders_env_enabled: crate::alpaca::writes(),
         paper_automation_env_enabled: crate::alpaca::automation_enabled(),
         edgar_enabled: cfg.edgar,

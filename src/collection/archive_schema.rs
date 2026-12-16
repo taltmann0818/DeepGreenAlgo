@@ -15,6 +15,7 @@ pub fn init(c: &Connection) -> R<()> {
     CREATE TABLE IF NOT EXISTS downloads(k TEXT PRIMARY KEY, filed TEXT NOT NULL, attempts INTEGER DEFAULT 0, retry INTEGER DEFAULT 0, error TEXT);
     CREATE TABLE IF NOT EXISTS reviews(k TEXT NOT NULL, event_id TEXT NOT NULL,revision INTEGER NOT NULL,validated INTEGER NOT NULL,body TEXT NOT NULL,PRIMARY KEY(event_id,revision));
     CREATE INDEX IF NOT EXISTS review_document ON reviews(k);
+    CREATE TABLE IF NOT EXISTS paper_reviews(k TEXT PRIMARY KEY, ticker TEXT NOT NULL, at INTEGER NOT NULL, body TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS coverage(source TEXT PRIMARY KEY,attempt INTEGER NOT NULL,success INTEGER,error TEXT);
     CREATE TABLE IF NOT EXISTS panels(at INTEGER PRIMARY KEY, session TEXT UNIQUE NOT NULL, body TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS samples(kind TEXT NOT NULL,symbol TEXT NOT NULL,observed INTEGER NOT NULL,received INTEGER NOT NULL,feed TEXT NOT NULL,raw TEXT NOT NULL,normalized TEXT,PRIMARY KEY(kind,symbol,feed,received,observed));
@@ -170,9 +171,41 @@ pub fn publish(c: &Connection, cfg: &Settings, t: i64) -> R<()> {
     .map_err(err)?;
     Ok(())
 }
+#[cfg(test)]
 pub fn save_settings(c: &mut Connection, cfg: &Settings, t: i64) -> R<()> {
-    let tx = c.transaction().map_err(err)?;
+    save_confirmed(c, cfg, t, &Value::Null)
+}
+pub fn save_confirmed(c: &mut Connection, cfg: &Settings, t: i64, confirmation:&Value) -> R<()> {
+    cfg.risk.validate()?;
+    let tx = c.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate).map_err(err)?;
     let old = get(&tx, "config", Settings::initial())?;
+    if cfg.risk.increases_from(old.risk)
+        && confirmation != &json!({"before":old.risk,"after":cfg.risk}) {
+        return Err("Confirm the increased paper risk limits against the latest settings".into());
+    }
+    if old.risk != cfg.risk {
+        audit(&tx,t,"Risk",&format!("Paper limits updated from {:?} to {:?}",old.risk.fields(),cfg.risk.fields()))?;
+    }
+    if old.alpha_fallback != cfg.alpha_fallback
+        || old.local_filing_review != cfg.local_filing_review
+    {
+        audit(
+            &tx,
+            t,
+            "Paper evidence",
+            &format!(
+                "Local filing review {} · offline alpha fallback {}",
+                cfg.local_filing_review, cfg.alpha_fallback
+            ),
+        )?;
+    }
+    put(&tx, "paper_basis", &Value::Null)?;
+    if old.max_positions!=cfg.max_positions || old.risk_aversion!=cfg.risk_aversion {
+        put(&tx,"optimizer_changed",&t)?;
+    }
+    if old.indicative!=cfg.indicative {
+        put(&tx,"paper_feed_error",&false)?;
+    }
     if old.follow_watchlist != cfg.follow_watchlist || old.watchlist != cfg.watchlist {
         tx.execute(
             "DELETE FROM kv WHERE k IN ('auto_members','universe_report','forecast_selection')",

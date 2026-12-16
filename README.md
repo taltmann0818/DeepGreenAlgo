@@ -1,6 +1,6 @@
 # DeepGreen 0.3.0 · Data Collection & Evidence Archive
 
-**DeepGreen** runs a local dashboard for public-company research and Alpaca Paper options. Rust owns the schedule, screens, SQLite database and broker connection. A local Ollama model writes daily and weekend reviews. Only the Alpaca paper endpoint accepts orders. The sample is isolated and cannot transact.
+**DeepGreen** runs a local dashboard for public-company research and long stock and option trades on Alpaca Paper. Rust owns the schedule, screens, SQLite database and broker connection. A local Ollama model writes daily and weekend reviews. Only the Alpaca paper endpoint accepts orders. The sample is isolated and cannot transact.
 
 [Implementation notes](DeepGreen_Implementation_Notes.md) · [Example observations](examples/study.json) · [Historical backtest example](examples/backtest.json) · [Forecast input](examples/tft.json)
 
@@ -54,10 +54,33 @@ The build script runs the tests and the executable’s offline self-test. Altern
 
 ## Connect one service at a time
 
-1. For local inference, install [Ollama for macOS](https://docs.ollama.com/macos) or [Windows](https://docs.ollama.com/windows), run `ollama pull qwen3:4b`, then use **Local agent → Check model**. The backtest audit has read-only research tools. The agent cannot change settings, approve evidence or place orders.
+1. For local inference, install [Ollama for macOS](https://docs.ollama.com/macos) or [Windows](https://docs.ollama.com/windows), run `ollama pull qwen3:4b`, then use **Local agent → Check model**. The backtest audit has read-only research tools. Briefs and MCP tools cannot change settings, approve evidence or place orders. Scheduled paper runs have a separate opt-in SEC reviewer.
 2. To collect SEC filing links, enter an identifying contact with email and enable SEC monitoring. Leave automatic CIK matching enabled for the forecast watchlist. Enable the archive to collect complete submissions and review exact passages.
 3. For the broker, stop the app and run `./Start-Paper.command Monitor` on Mac or `.\Start-Paper.ps1 -Mode Monitor` on Windows from the source checkout. Enter a dedicated **Alpaca Paper** key ID and secret locally. Enable paper synchronization in Settings and verify the account, positions and orders. Use `Confirm` only when ready for individual paper orders. `Automatic` also requires a separate in-app opt-in. See the guide for quote entitlements, controls, exit timing and recovery.
-4. **Signals → Import JSON & Built-in Generator** accepts normalized observations and runs the built-in end-to-end Rust pipeline (`--generate-signals` / `--generate-signals-live` / **Signals → Generate signals**): **Tempus TFT** (ONNX) + **NeoQuasar/Kronos-small** + **amazon/chronos-bolt-small** (`safetensors`), followed by cross-sectional beta/sector/SMB neutralization, Black-Litterman + constrained MVO portfolio optimization, and Section 6 option pricing. Click **Start full automation** on the dashboard Overview to continuously run signal generation, MVO optimization, local Ollama briefs, and Alpaca Paper operations (subject to `DG_PAPER_ORDERS=1` and `DG_PAPER_AUTOMATION=1`).
+4. **Signals → Import JSON & Built-in Generator** accepts normalized observations and runs the built-in end-to-end Rust pipeline (`--generate-signals` / `--generate-signals-live` / **Signals → Generate signals**): **Tempus TFT** (ONNX) + **NeoQuasar/Kronos-small** + **amazon/chronos-bolt-small** (`safetensors`), followed by cross-sectional beta/sector/SMB neutralization, Black-Litterman + constrained MVO portfolio optimization, and Section 6 option pricing. Click **Start full automation** on the dashboard Overview to continuously run signal generation, MVO optimization, local Ollama briefs, and Alpaca Paper monitoring. To schedule orders, explicitly enable stock and option entries and exits in Settings and launch with both `DG_PAPER_ORDERS=1` and `DG_PAPER_AUTOMATION=1`.
+
+### Before the first paper order
+
+From the checkout on Apple Silicon, use the release binary with a private configuration file. These checks never submit orders. On Windows, use `.\target\release\DeepGreen.exe` in place of the Mac executable.
+
+```bash
+dg=./target/aarch64-apple-darwin/release/DeepGreen
+"$dg" --env-file .env --paper-check
+"$dg" --env-file .env --check-options indicative AAPL,F
+"$dg" --env-file .env --generate-signals-live AAPL,AMD,F,MSFT --summary --feed indicative
+"$dg" --screen-report
+"$dg" --paper-health
+```
+
+- **Account.** Check the binding, market clock, permissions, available budget, positions and unresolved orders. Preflight runs in memory. It leaves the saved sync time and pending reservations unchanged.
+- **Market data.** Run the chain check in an open session. Choose `opra` for entitled quotes or explicitly request `indicative` for preliminary trials. The app never switches feeds on its own. The latest screen and export separate feed errors, stale quotes, liquidity, contract cost, stock allocations and weak edge.
+- **Manual decision.** Review a public event in SEC filings and run signals, or verify a supported observation and choose **Refresh prices** in its inspector. Previous forecasts and prices are discarded. Review the exact symbol, quantity, maximum debit and reserve before choosing **Buy stock** or **Buy option**.
+- **Scheduled evidence.** In **Settings → Alpaca Paper**, enable local SEC review to let the configured Ollama model classify exact archived passages during automation. Enable the separate pure alpha and MVO fallback to allow a fresh model-only decision when Ollama is unreachable or the selected local model is missing. An abstention or invalid answer cannot enable fallback. Both paths require agreement among pure alpha, optimized weight and forecast direction. Positive values permit long stock or calls. Negative values permit long puts. These preferences leave broker switches and order permission unchanged.
+- **Sizing.** A long stock needs positive pure alpha and a positive optimized portfolio weight. Share quantity is rounded down to the smaller of the optimizer target and spendable cash. Long options use one standard contract. With the original $500 capital cap, 2% entry limit and $1 reserve, the maximum purchase is $9. In **Settings → Paper risk**, increasing a limit or reducing the reserve requires confirmation.
+- **Scheduling.** The desk holds one long position at a time. It compares eligible stock and option candidates by stressed net return per dollar committed. Starting the signal schedule leaves the order permission unchanged. An old options-only preference requires a fresh opt-in.
+- **Monitoring.** The app sends local desktop notifications for new fills and operational problems. Run `"$dg" --watch-paper` separately to detect a missing workspace or stale scheduler. The one-shot health check exits nonzero for issues such as disabled sync or a stale heartbeat. Run `--screen-report` for historical conversion and rejection counts by feed.
+
+See [the operating rules](DeepGreen_Implementation_Notes.md#7-automation-and-execution) for exact thresholds, restart recovery and three-session exits.
 
 The app uses system curl. Data lives in `~/Library/Application Support/DeepGreen` on macOS or `%LOCALAPPDATA%\DeepGreen` on Windows. Use `--data PATH` to override it. Never commit local data or keys. Keep the desktop window (or `--headless` process) open for monitoring and scheduled actions. Check Alpaca directly for pending orders, missing fills or failed exits.
 
@@ -121,22 +144,20 @@ DeepGreen includes a point-in-time historical replay engine implementing the res
 
 ## Research boundaries
 
-The cross-sectional **Research** tab evaluates supplied outcomes, while the **Backtest** engine simulates historical contracts and portfolios in isolated research tables separate from Alpaca Paper. Built-in Rust inference now runs **Tempus TFT**, **NeoQuasar/Kronos-small**, and **amazon/chronos-bolt-small** alongside causal beta neutralization and constrained MVO optimization (`src/alpha.rs`, `src/signals.rs`). Simulated historical backtests still never enter Alpaca order or fill tables, and agent tools remain read-only.
+The cross-sectional **Research** tab evaluates supplied outcomes, while the **Backtest** engine simulates historical contracts and portfolios in isolated research tables separate from Alpaca Paper. Built-in Rust inference now runs **Tempus TFT**, **NeoQuasar/Kronos-small**, and **amazon/chronos-bolt-small** alongside causal beta neutralization and constrained MVO optimization (`src/research/alpha.rs`, `src/research/signals.rs`). Simulated historical backtests still never enter Alpaca order or fill tables, and agent tools remain read-only.
 
 ## Repository layout
 
 | Area | Purpose |
 |---|---|
-| `src/main.rs`, `src/desktop.rs`, `src/glass.rs`, `src/views.rs`, `ui/` | Native `iced` Apple Liquid Glass desktop UI, autopilot scheduler, and task dispatch |
-| `src/signals.rs`, `src/alpha.rs`, `src/kronos.rs`, `src/chronos.rs`, `src/safetensors.rs` | Built-in TFT + Kronos-small + Chronos-Bolt-small signal generation, causal feature pipeline, beta/sector/SMB neutralization, and MVO optimization |
-| `src/engine.rs`, `src/backtest.rs`, `src/calendar.rs`, `src/forecast.rs`, `src/tft.rs`, `src/pricing.rs` | Screens, historical backtesting & validation, NY calendar, TFT inference, and American option pricing |
-| `src/mcp.rs` | Read-only MCP stdio server and in-process agent tool registry |
-| `src/alpaca.rs` | Paper-only REST client, order intents and reconciliation |
-| `src/universe.rs`, `src/ingest.rs`, `src/archive.rs`, `src/archive_schema.rs` | Filing collection, original documents, manual reviews, mapping history and backups |
-| `src/market.rs` | Quote sampling, session decisions, corporate actions and three-session outcomes |
-| `src/ops.rs`, `src/store.rs` | Public filing watchlist, Ollama, file inbox and isolated SQLite state |
-| `src/azure.rs`, `sql/azure_ops_schema.sql` | Optional Azure SQL Database operational telemetry publisher (`ops.*` tables & views; excludes raw collected data) |
-| `src/tests.rs` | Offline tests with a simulated transport |
+| [src/main.rs](src/main.rs) | CLI, local application state, scheduling and command dispatch |
+| [src/collection/](src/collection/) | SEC and market data collection, issuer mappings, reviews and backups |
+| [src/models/](src/models/) | TFT, Kronos, Chronos, weight loading and forecast conversion |
+| [src/research/](src/research/) | Signals, pure alpha, portfolio optimization, trading calendar, pricing and historical studies |
+| [src/execution/](src/execution/) | Paper broker, stock sizing, contract selection, risk limits, reconciliation, health and desktop alerts |
+| [src/desktop/](src/desktop/), [ui/](ui/) | Native `iced` desktop, views, visual controls and assets |
+| [src/runtime/](src/runtime/) | SQLite, local jobs, environment loading, MCP, experiment planning and optional Azure telemetry |
+| [src/tests/](src/tests/), [tests/](tests/) | Offline broker, research, process and configuration tests |
 | `Package-macOS.sh`, `Build-macOS.sh`, `Package-Windows.ps1`, `Build.ps1` | Native macOS Apple Silicon & Windows x64 build, verification, and `.zip` release packagers |
 | `Components/`, `Models/` and Azure function directories | Original graph and inference config, plus legacy code retained for comparison |
 

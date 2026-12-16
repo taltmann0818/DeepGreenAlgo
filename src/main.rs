@@ -1,33 +1,18 @@
 //! One local operator, one process, one writable paper ledger.
-mod alpaca;
-mod alpha;
-mod archive;
-mod archive_schema;
-mod azure;
-mod backtest;
-mod calendar;
-mod chronos;
+mod collection;
 mod desktop;
-mod engine;
-mod environment;
-mod experiment;
-mod forecast;
-mod glass;
-mod ingest;
-mod kronos;
-mod market;
-mod mcp;
-mod ops;
-mod pricing;
-mod safetensors;
-mod signals;
-mod sources;
-mod store;
+mod execution;
+mod models;
+mod research;
+mod runtime;
 #[cfg(test)]
 mod tests;
-mod tft;
-mod universe;
-mod views;
+
+use collection::{archive, archive_schema, ingest, market, sources, universe};
+use execution::{alpaca, equity, evidence, health, notifications, risk, screen};
+use models::{chronos, forecast, kronos, safetensors, tft};
+use research::{alpha, backtest, calendar, engine, pricing, signals};
+use runtime::{azure, environment, experiment, mcp, ops, store};
 use engine::*;
 use serde_json::{json, Value};
 use std::{
@@ -80,7 +65,10 @@ impl App {
         if demo {
             db.save_batch(fixtures(DEMO_START), DEMO_START)?;
         }
-        Ok(Self {
+        Ok(Self::with_store(root,demo,db))
+    }
+    fn with_store(root: PathBuf, demo: bool, db: Store) -> Self {
+        Self {
             db: Mutex::new(db),
             demo,
             root,
@@ -105,7 +93,7 @@ impl App {
                 "steps": [],
                 "error": Value::Null,
             })),
-        })
+        }
     }
     pub fn begin_progress(&self, job: &str, detail: &str) {
         let ts = now();
@@ -335,7 +323,7 @@ impl App {
                 }
                 r
             } else if sig {
-                let res = ops::run_signals(&app, None);
+                let res = ops::run_signals(&app, None, &note);
                 if res.is_ok() {
                     if let Ok(cfg) = app_clone_config(&app) {
                         if cfg.autopilot {
@@ -349,16 +337,16 @@ impl App {
                             {
                                 let _ = alpaca::start(
                                     &app,
-                                    if cfg.automation && alpaca::automation_enabled() {
+                                    if cfg.scheduled_long_orders && alpaca::automation_enabled() {
                                         "scheduled"
                                     } else {
                                         "sync"
                                     },
-                                    "",
+                                    None,
                                 );
                                 app.append_progress_step(
                                     "alpaca",
-                                    if cfg.automation && alpaca::automation_enabled() {
+                                    if cfg.scheduled_long_orders && alpaca::automation_enabled() {
                                         "Triggered scheduled paper evaluation"
                                     } else {
                                         "Synced Alpaca paper account"
@@ -450,12 +438,12 @@ fn schedule_pass(app: &Arc<App>) -> R<()> {
     if cfg.alpaca && alpaca::enabled() && !app.paper_busy.load(Ordering::Acquire) {
         let _ = alpaca::start(
             app,
-            if cfg.automation && alpaca::automation_enabled() {
+            if cfg.scheduled_long_orders && alpaca::automation_enabled() {
                 "scheduled"
             } else {
                 "sync"
             },
-            "",
+            None,
         );
     }
     if let Some(kind) = ops::schedule(t) {
@@ -486,7 +474,12 @@ fn schedule_pass(app: &Arc<App>) -> R<()> {
             let _ = azure::start(app, false);
         }
     }
-    put(&app.db()?.conn, "last_scan", &t)
+    let db=app.db()?;
+    put(&db.conn, "paper_runtime", &json!({
+        "sync":cfg.alpaca && alpaca::enabled(),
+        "armed":cfg.alpaca && cfg.scheduled_long_orders && alpaca::enabled() && alpaca::automation_enabled()
+    }))?;
+    put(&db.conn, "last_scan", &t)
 }
 pub(crate) fn dispatch(app: &Arc<App>, v: &Value) -> R<Value> {
     let key = v["key"].as_str().unwrap_or("");
@@ -549,6 +542,8 @@ pub(crate) fn dispatch(app: &Arc<App>, v: &Value) -> R<Value> {
                 "fills": load::<Value>(&db.conn,"SELECT v FROM fills")?,
                 "equity": history,
                 "intents": intents,
+                "paper_alerts":health::history(&db.conn,false)?,
+                "screen_history":load::<Value>(&db.conn,"SELECT body FROM option_screens ORDER BY id")?,
                 "journal": db.logs()?,
                 "current": stats,
                 "weekend": get(&db.conn,"weekend",Value::Null)?,
@@ -650,11 +645,16 @@ pub(crate) fn dispatch(app: &Arc<App>, v: &Value) -> R<Value> {
             app.tick()?;
             "Advanced sample by one minute".into()
         }
+        "refresh_review" if !app.demo && !key.is_empty() => {
+            ops::reviewed_row(&*app.db()?, key, t)?;
+            app.start("signals", key.to_string())?;
+            "Started a new decision with fresh market data".into()
+        }
         "generate_signals" => {
             if let Some(sv) = v.get("study").filter(|x| !x.is_null()) {
                 let study: signals::SignalStudyInput =
                     serde_json::from_value(sv.clone()).map_err(err)?;
-                ops::run_signals(app, Some(study))?
+                ops::run_signals(app, Some(study), "")?
             } else {
                 app.start("signals", String::new())?;
                 "Started end-to-end model & MVO signal generation in background.".into()
@@ -683,39 +683,7 @@ pub(crate) fn dispatch(app: &Arc<App>, v: &Value) -> R<Value> {
             msg
         }
         "autopilot_start" if !app.demo => {
-            let mut cfg = app.db()?.config()?;
-            cfg.autopilot = true;
-            cfg.agent = true;
-            if alpaca::enabled() {
-                cfg.alpaca = true;
-                if alpaca::writes()
-                    && alpaca::automation_enabled()
-                    && v["auto_trade"].as_bool() != Some(false)
-                {
-                    cfg.automation = true;
-                }
-            }
-            cfg.auto_verify_events = false;
-            if (cfg.follow_watchlist || !cfg.ciks.is_empty() || !cfg.issuer_book.trim().is_empty())
-                && (cfg.contact.contains('@') || environment::get(environment::SEC).is_some())
-            {
-                cfg.edgar = true;
-            }
-            cfg.validate()?;
-            {
-                let db = app.db()?;
-                put(&db.conn, "config", &cfg)?;
-                put(&db.conn, "last_signals_attempt", &t)?;
-                audit(
-                    &db.conn,
-                    t,
-                    "Autopilot",
-                    &format!(
-                        "Full automation started (agent={}, alpaca={}, auto_trade={}, auto_verify={})",
-                        cfg.agent, cfg.alpaca, cfg.automation, cfg.auto_verify_events
-                    ),
-                )?;
-            }
+            let cfg = app.db()?.set_autopilot(true,t)?;
             let _ = app.start("signals", String::new());
             if cfg.edgar {
                 let _ = app.start("sec", String::new());
@@ -723,35 +691,32 @@ pub(crate) fn dispatch(app: &Arc<App>, v: &Value) -> R<Value> {
             if cfg.alpaca && alpaca::enabled() && !app.paper_busy.load(Ordering::Acquire) {
                 let _ = alpaca::start(
                     app,
-                    if cfg.automation && alpaca::automation_enabled() {
+                    if cfg.scheduled_long_orders && alpaca::automation_enabled() {
                         "scheduled"
                     } else {
                         "sync"
                     },
-                    "",
+                    None,
                 );
             }
             azure::trigger_if_active(app);
-            if cfg.automation {
+            if cfg.scheduled_long_orders && alpaca::enabled() && alpaca::automation_enabled() {
                 "Full automation active: signals (TFT+Kronos+Chronos+MVO), local agent, and scheduled paper trades running.".into()
             } else {
-                "Autopilot active (research & monitoring): generating signals, running MVO & Ollama agent. Set DG_PAPER_ORDERS=1 and DG_PAPER_AUTOMATION=1 for automatic broker orders.".into()
+                "Autopilot is running research and monitoring. Scheduled paper orders need both process switches and explicit permission in Settings.".into()
             }
         }
         "autopilot_stop" if !app.demo => {
-            let mut cfg = app.db()?.config()?;
-            cfg.autopilot = false;
-            cfg.automation = false;
-            cfg.validate()?;
-            {
-                let db = app.db()?;
-                put(&db.conn, "config", &cfg)?;
-                audit(&db.conn, t, "Autopilot", "Full automation stopped")?;
-            }
+            app.db()?.set_autopilot(false,t)?;
             azure::trigger_if_active(app);
-            "Full automation stopped. Scheduled entries halted.".into()
+            "Signal scheduling and automatic entries and exits stopped. Review outstanding orders in Alpaca.".into()
         }
-        "buy" | "sell" | "sync" if !app.demo => alpaca::start(app, action, key)?,
+        "sync" if !app.demo => alpaca::start(app, action, None)?,
+        "buy" | "buy_stock" | "sell" if !app.demo => {
+            let preview = alpaca::preview(&app.db()?.snapshot(t)?, action, key)?;
+            if v["approval"] != json!(preview) { return Err("Review and confirm the current paper order".into()); }
+            alpaca::start(app,action,Some(preview))?
+        }
         "azure_sync" if !app.demo => azure::start(app, true)?,
         "pause" | "resume" => {
             app.db()?.action_pause(t, action == "pause")?;
@@ -785,7 +750,10 @@ pub(crate) fn dispatch(app: &Arc<App>, v: &Value) -> R<Value> {
             cfg.watchlist.sort();
             cfg.watchlist.dedup();
             cfg.validate()?;
-            archive_schema::save_settings(&mut app.db()?.conn, &cfg, t)?;
+            {
+                let mut db = app.db()?;
+                archive_schema::save_confirmed(&mut db.conn, &cfg, t, &v["confirmed_risk"])?;
+            }
             azure::trigger_if_active(app);
             "Saved local preferences".into()
         }
@@ -827,11 +795,29 @@ fn run() -> R<()> {
     let mut args: Vec<_> = std::env::args().skip(1).collect();
     args.retain(|a| !a.starts_with("-psn_"));
     if args.first().is_some_and(|a| a == "--help") {
-        println!("DeepGreen [--env-file PATH | --no-env] [--init-env | --check-env | --headless | --self-test | --mcp] [--data PATH]\nDeepGreen --azure-check | --azure-init-schema | --azure-sync [--data PATH]\nDeepGreen --check-universe UNIVERSE|SYM1,SYM2,...\nDeepGreen --check-collection CIK SYMBOL\nDeepGreen --models-check [MODELS_DIR]\nDeepGreen --generate-signals-example OUTPUT.json\nDeepGreen --generate-signals INPUT.json OUTPUT.json [MODELS_DIR]\nDeepGreen --generate-signals-live SYM1,SYM2,... OUTPUT.json\nDeepGreen --enrich-backtest BACKTEST.json STUDY.json OUTPUT.json\nDeepGreen --price put|call SPOT STRIKE DAYS IV RATE\nDeepGreen --from-tft INPUT.json OUTPUT.json\nDeepGreen --tft-check MODEL_DIR\nDeepGreen --tft-example OUTPUT.json\nDeepGreen --tft-run MODEL_DIR INPUT.json OUTPUT.json\nDeepGreen --backtest-example OUTPUT.json\nDeepGreen --backtest INPUT.json OUTPUT.json [--cap-cents N] [--controls N] [--delay-secs N] [--spread-mult F] [--research-cost-cents N] [--hold-sessions N]\nDeepGreen --backtest-verify INPUT.json [--cutoff UNIX_SECS]\n{}", sources::USAGE);
+        println!("DeepGreen --paper-check [--data PATH]");
+        println!("DeepGreen --paper-health | --watch-paper | --screen-report [--data PATH]");
+        println!("DeepGreen --check-options opra|indicative SYM1,SYM2,...");
+        println!("DeepGreen [--env-file PATH | --no-env] [--init-env | --check-env | --headless | --self-test | --mcp] [--data PATH]\nDeepGreen --azure-check | --azure-init-schema | --azure-sync [--data PATH]\nDeepGreen --check-universe UNIVERSE|SYM1,SYM2,...\nDeepGreen --check-collection CIK SYMBOL\nDeepGreen --models-check [MODELS_DIR]\nDeepGreen --generate-signals-example OUTPUT.json\nDeepGreen --generate-signals INPUT.json OUTPUT.json [MODELS_DIR]\nDeepGreen --generate-signals-live SYM1,SYM2,... OUTPUT.json|--summary [--feed opra|indicative]\nDeepGreen --enrich-backtest BACKTEST.json STUDY.json OUTPUT.json\nDeepGreen --price put|call SPOT STRIKE DAYS IV RATE\nDeepGreen --from-tft INPUT.json OUTPUT.json\nDeepGreen --tft-check MODEL_DIR\nDeepGreen --tft-example OUTPUT.json\nDeepGreen --tft-run MODEL_DIR INPUT.json OUTPUT.json\nDeepGreen --backtest-example OUTPUT.json\nDeepGreen --backtest INPUT.json OUTPUT.json [--cap-cents N] [--controls N] [--delay-secs N] [--spread-mult F] [--research-cost-cents N] [--hold-sessions N]\nDeepGreen --backtest-verify INPUT.json [--cutoff UNIX_SECS]\n{}", sources::USAGE);
         return Ok(());
     }
-    if environment::configure(&mut args)? {
+    if health::cli(&args)? || environment::configure(&mut args)? {
         return Ok(());
+    }
+    if args.first().is_some_and(|a|a=="--paper-check") {
+        let root = match &args[1..] {
+            [] => default_root()?,
+            [flag, path] if flag == "--data" && !path.is_empty() && !path.starts_with("--") => PathBuf::from(path),
+            _ => return Err("Use --paper-check [--data PATH]".into()),
+        };
+        let report = alpaca::check(&root, &alpaca::Paper)?;
+        println!("{}",serde_json::to_string_pretty(&report).map_err(err)?);
+        return Ok(());
+    }
+    if let [flag, feed, syms] = args.as_slice() {
+        if flag == "--check-options" {
+            return screen::check(feed, syms);
+        }
     }
     if let [flag, list] = args.as_slice() {
         if flag == "--check-universe" {
@@ -960,6 +946,7 @@ fn run() -> R<()> {
         "DeepGreen 0.3.0   |   Local paper workspace\nData: {}",
         root.display()
     );
+    notifications::start(app.clone());
     let runner = app.clone();
     thread::spawn(move || {
         let mut next = 0;

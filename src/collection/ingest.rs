@@ -22,7 +22,7 @@ pub fn accession(id: &str) -> bool {
             }
         })
 }
-fn filing_url(key: &str) -> R<String> {
+pub(crate) fn filing_url(key: &str) -> R<String> {
     let (cik, id) = key.split_once('/').ok_or("Bad filing key")?;
     if cik.len() != 10 || !cik.bytes().all(|b| b.is_ascii_digit()) || !accession(id) {
         return Err("Invalid filing identity".into());
@@ -399,12 +399,24 @@ mod tests {
         archive::review(&mut db, &review, t + 5)?;
         assert!(archive::active(&db.conn, t + 4)?.is_empty());
         assert_eq!(archive::active(&db.conn, t + 5)?[0].signal, Some(-0.5));
+        let event = archive::active(&db.conn, t+5)?.remove(0);
+        let decision = crate::engine::Row {
+            ticker: event.ticker, at:t+5,event_at:t+5,evidence:event.evidence,verified:true,
+            signals:[event.signal,None,None,None,None,None], option:None,stock:None,
+            review:Some((event.event_id,event.revision)),
+        };
+        assert!(archive::still_active(&db.conn, &decision, t+5)?);
         let old = db.workspace_backtest_dataset(t + 5)?;
         let before = backtest::verify_chronology(&old, &BacktestConfig::default(), Some(t + 5))?;
+        review["label"] = json!("ambiguous");
+        archive::review(&mut db, &review, t + 8)?;
+        assert!(archive::still_active(&db.conn, &decision, t + 7)?);
+        assert!(!archive::still_active(&db.conn, &decision, t + 8)?);
         review["label"] = json!("withdrawn");
         archive::review(&mut db, &review, t + 12)?;
         assert_eq!(archive::active(&db.conn, t + 5)?.len(), 1);
         assert!(archive::active(&db.conn, t + 12)?.is_empty());
+        assert!(!archive::still_active(&db.conn, &decision, t+12)?);
         assert_eq!(archive::queue(&db.conn, 0, false)?, json!([]));
         let after = backtest::verify_chronology(
             &db.workspace_backtest_dataset(t + 12)?,
@@ -423,7 +435,7 @@ mod tests {
             .path();
         let restored = Store::open(&file, false)?;
         assert_eq!(archive::document(&restored.conn, &key)?["text"], raw);
-        assert_eq!(archive_schema::status(&restored.conn)?["reviews"], 2);
+        assert_eq!(archive_schema::status(&restored.conn)?["reviews"], 3);
         drop(restored);
         drop(app);
         fs::remove_dir_all(tmp).map_err(err)?;

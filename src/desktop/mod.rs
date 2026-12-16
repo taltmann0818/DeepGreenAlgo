@@ -1,12 +1,16 @@
 //! Native Apple Liquid Glass desktop workstation powered by Iced.
 
+pub(crate) mod glass;
+mod views;
+
 use crate::backtest::BacktestReport;
-use crate::glass::{
-    self, AppearanceMode, BtnKind, GlassPalette, Spring, VelocityTracker, glass_scrollable_style,
+use self::glass::{
+    AppearanceMode, BtnKind, GlassPalette, Spring, VelocityTracker, glass_scrollable_style,
     project, rubberband,
 };
 use crate::pricing::ScenarioOutput;
-use crate::views::{self, BtFormField, ReviewField, ScFormField, SettingsField};
+use crate::risk::{Risk, LABELS};
+use self::views::{BtFormField, ReviewField, ScFormField, SettingsField};
 use crate::{App, DEMO_START, R, dispatch, environment};
 use iced::event::{self, Event};
 use iced::keyboard::{self, Event as KeyEvent, Key, key::Named};
@@ -145,8 +149,9 @@ impl ArchiveReviewFormState {
 
 #[derive(Debug, Clone)]
 pub enum ConfirmAction {
-    Order { action: String, key: String },
+    Order(crate::alpaca::Approval),
     AutopilotStart,
+    Risk { config: Value, before: Risk, after: Risk },
 }
 
 #[derive(Debug, Clone)]
@@ -314,10 +319,14 @@ pub struct SettingsFormState {
     pub history_days: String,
     pub signal_interval_mins: String,
     pub risk_aversion: String,
+    pub risk: [String; 5],
     pub max_positions: String,
     pub alpaca: bool,
+    pub desktop_alerts: bool,
     pub indicative: bool,
     pub automation: bool,
+    pub local_filing_review: bool,
+    pub alpha_fallback: bool,
     pub agent: bool,
     pub autopilot: bool,
     pub follow_watchlist: bool,
@@ -340,10 +349,14 @@ impl Default for SettingsFormState {
             history_days: "365".into(),
             signal_interval_mins: "60".into(),
             risk_aversion: "3.0".into(),
+            risk: Risk::default().fields(),
             max_positions: "30".into(),
             alpaca: false,
+            desktop_alerts: true,
             indicative: false,
             automation: false,
+            local_filing_review: false,
+            alpha_fallback: false,
             agent: false,
             autopilot: false,
             follow_watchlist: true,
@@ -396,9 +409,13 @@ impl SettingsFormState {
         if let Some(v) = s["max_positions"].as_u64() {
             self.max_positions = v.to_string();
         }
+        self.risk = serde_json::from_value::<Risk>(s["risk"].clone()).unwrap_or_default().fields();
         self.alpaca = s["alpaca"].as_bool().unwrap_or(false);
+        self.desktop_alerts = s["desktop_alerts"].as_bool().unwrap_or(true);
         self.indicative = s["indicative"].as_bool().unwrap_or(false);
-        self.automation = s["automation"].as_bool().unwrap_or(false);
+        self.automation = s["scheduled_long_orders"].as_bool().unwrap_or(false);
+        self.local_filing_review = s["local_filing_review"] == true;
+        self.alpha_fallback = s["alpha_fallback"] == true;
         self.agent = s["agent"].as_bool().unwrap_or(false);
         self.autopilot = s["autopilot"].as_bool().unwrap_or(false);
         self.follow_watchlist = s["follow_watchlist"].as_bool().unwrap_or(true);
@@ -458,8 +475,11 @@ impl SettingsFormState {
             "agent": self.agent,
             "inbox": self.inbox,
             "alpaca": self.alpaca,
+            "desktop_alerts": self.desktop_alerts,
             "indicative": self.indicative,
-            "automation": self.automation,
+            "scheduled_long_orders": self.automation,
+            "local_filing_review": self.local_filing_review,
+            "alpha_fallback": self.alpha_fallback,
             "watchlist": watchlist,
             "autopilot": self.autopilot,
             "archive": self.archive,
@@ -469,6 +489,7 @@ impl SettingsFormState {
             "history_days": history_days,
             "signal_interval_mins": signal_interval_mins,
             "risk_aversion": risk_aversion,
+            "risk": Risk::parse(&self.risk)?,
             "max_positions": max_positions,
             "azure_telemetry": self.azure_telemetry,
         }))
@@ -556,6 +577,7 @@ pub enum Message {
     ResetSigFilters,
     InspectSignal(String),
     VerifyRow(String),
+    RefreshReview(String),
     TogglePause(bool),
     InspectAlpha(String),
     RunJob(String),
@@ -1509,12 +1531,15 @@ impl DesktopApp {
                 let keys = self.snapshot["paper_keys"].as_bool() == Some(true);
                 let writes = self.snapshot["writes"].as_bool() == Some(true);
                 let auto_env = self.snapshot["automation_enabled"].as_bool() == Some(true);
-                let orders_live = keys && writes && auto_env;
+                let orders_live = keys && writes && auto_env
+                    && self.snapshot["config"]["scheduled_long_orders"] == true;
                 let summary = vec![
                     (
                         "Signals".into(),
                         "Tempus TFT + Kronos-small + Chronos-Bolt-small + MVO".into(),
                     ),
+                    ("Filing review".into(), if self.snapshot["config"]["local_filing_review"]==true {"Local SEC review enabled"}else{"Human review only"}.into()),
+                    ("Offline fallback".into(),if self.snapshot["config"]["alpha_fallback"]==true {"Pure alpha and MVO permitted"}else{"Off"}.into()),
                     (
                         "Local agent".into(),
                         "Weekday & weekend Ollama briefs enabled".into(),
@@ -1522,9 +1547,9 @@ impl DesktopApp {
                     (
                         "Broker mode".into(),
                         if orders_live {
-                            "Scheduled Alpaca Paper orders active (DG_PAPER_ORDERS=1 & DG_PAPER_AUTOMATION=1)".into()
+                            "Stock and option entries plus three-session exits".into()
                         } else {
-                            "Research & sync only (set DG_PAPER_ORDERS=1 & DG_PAPER_AUTOMATION=1 for auto orders)".into()
+                            "Research and monitoring only. Check Settings and both process switches for scheduled orders.".into()
                         },
                     ),
                 ];
@@ -1552,77 +1577,40 @@ impl DesktopApp {
                     self.show_toast("Order placement is disabled in Sample mode", true);
                     return Task::none();
                 }
-                let (title, eyebrow, message, summary, confirm_label, confirm_kind) =
-                    if action == "sell" {
-                        let pos = self.snapshot["paper"]["positions"]
-                            .as_array()
-                            .and_then(|arr| {
-                                arr.iter().find(|p| p["symbol"].as_str() == Some(key.as_str()))
-                            });
-                        let mv = pos
-                            .and_then(|p| p["market_value"].as_str())
-                            .map(|s| format!("${s}"))
-                            .unwrap_or_else(|| "—".into());
-                        let pnl = pos
-                            .and_then(|p| p["unrealized_pl"].as_str())
-                            .map(|s| format!("${s}"))
-                            .unwrap_or_else(|| "—".into());
-                        (
-                            format!("Close paper option {key}?"),
-                            "Alpaca Paper exit".into(),
-                            "Submits a paper sell-to-close order for 1 option contract at current bid.".into(),
-                            vec![
-                                ("Contract".into(), key.clone()),
-                                ("Market value".into(), mv),
-                                ("Unrealized P&L".into(), pnl),
-                                ("Route".into(), "Alpaca Paper API only".into()),
-                            ],
-                            "Close at bid".into(),
-                            BtnKind::Warn,
-                        )
-                    } else {
-                        let row_obj = self.snapshot["rankings"]
-                            .as_array()
-                            .and_then(|arr| arr.iter().find(|r| r["key"].as_str() == Some(key.as_str())));
-                        let sym = row_obj
-                            .and_then(|r| r["row"]["symbol"].as_str())
-                            .unwrap_or(&key)
-                            .to_string();
-                        let contract = row_obj
-                            .and_then(|r| r["quote"]["symbol"].as_str())
-                            .unwrap_or("Selected contract")
-                            .to_string();
-                        let ask = row_obj
-                            .and_then(|r| r["quote"]["ask"].as_i64())
-                            .map(views::fmt_cents)
-                            .unwrap_or_else(|| "—".into());
-                        let bid = row_obj
-                            .and_then(|r| r["quote"]["bid"].as_i64())
-                            .map(views::fmt_cents)
-                            .unwrap_or_else(|| "—".into());
-                        (
-                            format!("Submit paper order for {sym}?"),
-                            "Alpaca Paper entry".into(),
-                            "Re-checks deterministic gate, risk cap ($500), cash floor, and quote freshness before submitting 1 paper contract.".into(),
-                            vec![
-                                ("Underlying".into(), sym),
-                                ("Contract".into(), contract),
-                                ("Limit at ask / bid".into(), format!("{ask} / {bid}")),
-                                ("Route".into(), "Alpaca Paper API only".into()),
-                            ],
-                            "Submit paper order".into(),
-                            BtnKind::Primary,
-                        )
-                    };
-
+                let preview = match crate::alpaca::preview(&self.snapshot, &action, &key) {
+                    Ok(p) => p,
+                    Err(e) => {
+                        self.show_toast(e,true);
+                        return Task::none();
+                    }
+                };
+                let sell = action == "sell";
+                let kind = if preview.stock { "shares" } else { "contract" };
+                let mut summary = vec![
+                    ("Instrument".into(),preview.symbol.clone()),
+                    ("Quantity".into(),format!("{} {kind}",preview.qty)),
+                    ("Order".into(), if sell { "Sell to close · DAY limit" } else { "Buy to open · DAY limit" }.into()),
+                    ("Feed".into(),if preview.stock { "IEX" } else if preview.indicative { "Indicative" } else { "OPRA" }.into()),
+                ];
+                if let (Some(bid),Some(ask),Some(debit)) = (preview.bid,preview.ask,preview.debit) {
+                    summary.push(("Observed bid / ask".into(),format!("{} / {}",views::fmt_cents(bid),views::fmt_cents(ask))));
+                    summary.push(("Maximum debit".into(),views::fmt_cents(debit)));
+                    summary.push(("Reserve".into(),views::fmt_cents(preview.risk.reserve_cents)));
+                } else {
+                    summary.push(("Price".into(),"Refreshed bid".into()));
+                }
                 self.open_confirm(ConfirmState {
-                    eyebrow,
-                    title,
-                    message,
+                    title: if sell { format!("Close {}?", preview.symbol) } else { format!("Buy {} {}?",preview.ticker,if preview.stock {"stock"} else {"option"}) },
+                    eyebrow: "Alpaca Paper".into(),
+                    message: if sell {
+                        "Closes the displayed long quantity at the refreshed bid. Check Alpaca for the final fill or any remaining shares."
+                    } else {
+                        "DeepGreen will recheck the account, evidence and quotes. The limit cannot exceed the displayed ask."
+                    }.into(),
                     summary,
-                    confirm_label,
-                    confirm_kind,
-                    action: ConfirmAction::Order { action, key },
+                    confirm_label: if sell {"Close at bid"} else {"Submit paper order"}.into(),
+                    confirm_kind: if sell {BtnKind::Warn} else {BtnKind::Primary},
+                    action: ConfirmAction::Order(preview),
                 });
                 Task::none()
             }
@@ -1642,6 +1630,12 @@ impl DesktopApp {
             Message::InspectSignal(key) => {
                 self.open_sheet(InspectorKind::Signal(key));
                 Task::none()
+            }
+            Message::RefreshReview(key) => {
+                if self.demo { return Task::none(); }
+                self.close_sheet();
+                spawn_dispatch(self.current_app(), json!({"action":"refresh_review","key":key}),
+                    |result| Message::ActionDone { for_demo:false, result, refresh:true })
             }
             Message::VerifyRow(key) => {
                 let for_demo = self.demo;
@@ -2072,6 +2066,23 @@ impl DesktopApp {
                         return Task::none();
                     }
                 };
+                let before = serde_json::from_value::<Risk>(self.snapshot["config"]["risk"].clone()).unwrap_or_default();
+                let after = serde_json::from_value::<Risk>(config["risk"].clone()).expect("validated form");
+                if after.increases_from(before) {
+                    let (old, new) = (before.fields(), after.fields());
+                    let summary = LABELS.iter().enumerate().filter(|(i, _)| old[*i] != new[*i])
+                        .map(|(i, label)| (label.to_string(), format!("{} → {}", old[i], new[i]))).collect();
+                    self.open_confirm(ConfirmState {
+                        eyebrow: "Paper risk".into(),
+                        title: "Increase paper risk limits?".into(),
+                        message: "These settings affect new stock and option entries, including scheduled orders. Existing positions and working orders stay open.".into(),
+                        summary,
+                        confirm_label: "Save new limits".into(),
+                        confirm_kind: BtnKind::Warn,
+                        action: ConfirmAction::Risk { config, before, after },
+                    });
+                    return Task::none();
+                }
                 self.settings_dirty = false;
                 let app = self.current_app();
                 spawn_dispatch(
@@ -2097,11 +2108,17 @@ impl DesktopApp {
                     }
                     SettingsField::HistoryDays(v) => self.settings_form.history_days = v,
                     SettingsField::SignalInterval(v) => self.settings_form.signal_interval_mins = v,
+                    SettingsField::Risk(i, v) => self.settings_form.risk[i] = v,
                     SettingsField::RiskAversion(v) => self.settings_form.risk_aversion = v,
                     SettingsField::MaxPositions(v) => self.settings_form.max_positions = v,
                     SettingsField::Alpaca(b) => self.settings_form.alpaca = b,
+                    SettingsField::DesktopAlerts(b) => self.settings_form.desktop_alerts = b,
                     SettingsField::Indicative(b) => self.settings_form.indicative = b,
                     SettingsField::Automation(b) => self.settings_form.automation = b,
+                    SettingsField::LocalFilingReview(b) => {
+                        self.settings_form.local_filing_review = b
+                    }
+                    SettingsField::AlphaFallback(b) => self.settings_form.alpha_fallback = b,
                     SettingsField::Agent(b) => self.settings_form.agent = b,
                     SettingsField::Autopilot(b) => self.settings_form.autopilot = b,
                     SettingsField::FollowWatchlist(b) => self.settings_form.follow_watchlist = b,
@@ -2154,7 +2171,11 @@ impl DesktopApp {
                 let for_demo = self.demo;
                 let app = self.current_app();
                 let payload = match c.action {
-                    ConfirmAction::Order { action, key } => json!({ "action": action, "key": key }),
+                    ConfirmAction::Order(preview) => json!({ "action": preview.action, "key": preview.key, "approval":preview }),
+                    ConfirmAction::Risk { config, before, after } => {
+                        self.settings_dirty = false;
+                        json!({"action":"settings","config":config,"confirmed_risk":{"before":before,"after":after}})
+                    }
                     ConfirmAction::AutopilotStart => json!({ "action": "autopilot_start" }),
                 };
                 spawn_dispatch(app, payload, move |result| Message::ActionDone {
@@ -2522,6 +2543,81 @@ pub fn run(normal: Arc<App>, demo_app: Arc<App>) -> R<()> {
 #[cfg(test)]
 mod agent_view_tests {
     use super::*;
+
+    #[test]
+    fn evidence_switches_round_trip_independently_of_order_permission() {
+        let mut form=SettingsFormState::default();
+        assert!(!form.local_filing_review && !form.alpha_fallback);
+        form.local_filing_review=true;
+        form.alpha_fallback=true;
+        let cfg:crate::store::Settings=serde_json::from_value(form.to_config_json().unwrap()).unwrap();
+        cfg.validate().unwrap();
+        assert!(!cfg.scheduled_long_orders && !cfg.autopilot);
+        let mut restored=SettingsFormState::default();
+        restored.sync_from_snapshot(&json!({"config":cfg}));
+        assert!(restored.local_filing_review && restored.alpha_fallback);
+    }
+
+    #[test]
+    fn paper_dialog_shows_the_exact_ticket_and_cancellation_leaves_state_untouched() {
+        let t = crate::now();
+        let desk = Arc::new(crate::tests::desk(t));
+        let stock = crate::tests::paper::stock_row(t);
+        desk.db()
+            .unwrap()
+            .save_batch(
+                crate::engine::Batch {
+                    rows: vec![stock],
+                    ..Default::default()
+                },
+                t,
+            )
+            .unwrap();
+        let (mut ui, _) = DesktopApp::boot(
+            desk.clone(),
+            Arc::new(App::new(PathBuf::new(), true).unwrap()),
+        );
+        for (action, ticker, qty) in [("buy", "ALDR", "1"), ("buy_stock", "EQTY", "0.09")] {
+            let _ = ui.update(Message::SelectTab(1));
+            let _ = ui.update(Message::ConfirmOrder {
+                action: action.into(),
+                key: crate::engine::id(ticker, t),
+            });
+            let c = ui.confirm.as_ref().unwrap();
+            let ConfirmAction::Order(ticket) = &c.action else {
+                panic!("Expected an order")
+            };
+            assert_eq!(ticket.ticker, ticker);
+            assert_eq!(ticket.qty, qty);
+            assert_eq!(ticket.debit, Some(900));
+            assert!(c
+                .summary
+                .iter()
+                .any(|(label, value)| label == "Instrument" && value == &ticket.symbol));
+            let _ = ui.view();
+            let _ = ui.update(Message::ConfirmResolve(false));
+        }
+        let _ = ui.update(Message::SelectTab(8));
+        let _ = ui.update(Message::UpdateSettingsForm(SettingsField::Risk(
+            1,
+            "3.00".into(),
+        )));
+        let _ = ui.update(Message::SaveSettings);
+        let ConfirmAction::Risk { before, after, .. } = &ui.confirm.as_ref().unwrap().action else {
+            panic!("Expected a risk confirmation")
+        };
+        assert_eq!((before.entry_bps, after.entry_bps), (200, 300));
+        let _ = ui.view();
+        let _ = ui.update(Message::ConfirmResolve(false));
+        let db = desk.db().unwrap();
+        assert_eq!(db.config().unwrap().risk, Risk::default());
+        assert_eq!(
+            db.conn
+                .query_row("SELECT count(*) FROM intents", [], |r| r.get::<_, i64>(0))
+                .unwrap(),
+            0
+        );
+    }
 
     #[test]
     fn agent_tab_accepts_both_plans_and_clears_on_desk_change() {

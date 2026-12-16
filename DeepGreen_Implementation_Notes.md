@@ -2,7 +2,7 @@
 
 **Spring 2027 · Apple Silicon and Windows x64 · 0.3.0 · December 15, 2026**
 
-Run `DeepGreen` on Apple Silicon or `DeepGreen.exe` on Windows x64. It serves the dashboard locally, records research in SQLite and runs scheduled work while the process stays open. **Alpaca Paper is the only execution venue and the authority for order status, fills, positions, cash and equity.** A local Ollama model reviews evidence and writes reports. It has no broker tools. The program contains no live trading route.
+Run `DeepGreen` on Apple Silicon or `DeepGreen.exe` on Windows x64. It opens a native desktop window, records research in SQLite and runs scheduled work while the process stays open. **Alpaca Paper is the only execution venue and the authority for order status, fills, positions, cash and equity.** A local Ollama model reviews evidence and writes reports. It has no broker tools. The program contains no live trading route.
 
 The first experiment asks whether a newly disclosed litigation reserve predicts a three-session move after the disclosure could have been verified. Measure that effect against comparable stocks. Then ask whether the move was large enough to pay the option spread, time decay and change in implied volatility. Record the cost of passing on unaffordable contracts. **The $500 trial has a $10 opening budget including a $1 reserve.** That permits a maximum quoted ask of $0.09 per share for a standard 100-share contract. Many sessions may produce zero eligible orders. A 5× or 10× target plays no part in sizing or model selection.
 
@@ -14,16 +14,16 @@ The first experiment asks whether a newly disclosed litigation reserve predicts 
 
 | Capability | Rust application | Work still required |
 |---|---|---|
-| Daily desk | Portfolio and fill reconciliation, order status, activity log, entry pause and export | Personal alert delivery and independent uptime monitoring |
+| Daily desk | Broker reconciliation, local desktop alerts, entry pause, export and an independent read-only scheduler watcher | Run the watcher separately and allow OS notifications |
 | Filing discovery | EDGAR monitoring, Massive index reconciliation and complete submissions including embedded exhibits and XML | Automated extraction, external docket archives and classification benchmarks |
 | Research | JSON observations, six signed inputs, rank statistics, weekly snapshot, native TFT scoring on prepared tensors and panel conversion | Fitted transforms, point-in-time features and realized outcomes supplied upstream |
 | Agent | Local structured daily and Saturday reports, optional public evidence, model digest and prompt hash | Evidence verification stays with the operator. No unattended model promotion |
-| Execution | One long option at a time, refreshed Alpaca quotes, individual confirmation or opt-in paper rules | No multi-asset optimizer, automatic chain discovery, exercise instructions or local fill simulator |
-| Valuation | Standalone two-resolution American option tree | Scenario distributions, dividend adjustments, delta and net estimates come from the research process |
+| Execution | Long stock or one long option, live chain discovery, optimized stock targets, confirmation or opt-in scheduling | Operator supervision of unresolved orders, partial fills, unfilled exits and exercise risk |
+| Valuation | American option tree, midpoint IV calibration and base, stressed and no-bid sensitivities | Independent model validation, discrete dividends and empirical scenario distributions |
 
 ### Install and run
 
-Use an accurate system clock, a browser and system curl (`/usr/bin/curl` on macOS or `%SystemRoot%\System32\curl.exe` on Windows). SQLite, JavaScript, styling and HTML are embedded in the application. The app has no Python, Node.js, Azure Functions or WSL runtime requirement. Model weights and Ollama are separate so models can be updated without rebuilding the application.
+Use an accurate system clock and system curl (`/usr/bin/curl` on macOS or `%SystemRoot%\System32\curl.exe` on Windows). The binary includes SQLite and the native `iced` interface. The app has no Python, Node.js, Azure Functions or WSL runtime requirement. Model weights and Ollama are separate so models can be updated without rebuilding the application.
 
 #### Apple Silicon
 
@@ -32,12 +32,13 @@ The Mac dashboard targets macOS 13 or later. Use macOS 13.3 or later for the bun
 ```bash
 cd ~/Downloads/DeepGreen_Apple_Silicon
 shasum -a 256 -c SHA256SUMS.txt
-./DeepGreen --self-test && ./DeepGreen
+./DeepGreen.app/Contents/MacOS/DeepGreen --self-test
+open DeepGreen.app
 ```
 
-The cross-compiled binary uses an ad hoc signature and has no Apple notarization. To build locally, install Xcode Command Line Tools and [Rust](https://rustup.rs/) 1.88+ for Apple Silicon. From the checkout root, run `./Build-macOS.sh` and then `./target/aarch64-apple-darwin/release/DeepGreen`. The script checks the architecture, signature and offline sample. With a runtime supplied it also runs the graph check in section 5.
+The native Mac build uses an ad hoc signature and has no Apple notarization. To build locally, install Xcode Command Line Tools and [Rust](https://rustup.rs/) 1.88+ for Apple Silicon. From the checkout root, run `./Build-macOS.sh` and then `./target/aarch64-apple-darwin/release/DeepGreen`. The script checks the architecture, signature and offline sample. With a runtime supplied it also runs the graph check in section 5.
 
-DeepGreen stores local state in `~/Library/Application Support/DeepGreen`. Use `./DeepGreen --data "$HOME/DeepGreenStudy"` for a separate study. For the pricing and forecast import examples, run `./DeepGreen` with forward slashes in file paths on Mac. Use `--headless` to run the background scheduler without opening the native desktop window.
+DeepGreen stores local state in `~/Library/Application Support/DeepGreen`. Use `./DeepGreen.app/Contents/MacOS/DeepGreen --data "$HOME/DeepGreenStudy"` for a separate study. In examples below, `./DeepGreen` refers to that executable or the binary in the release directory. For the pricing and forecast import examples, run `./DeepGreen` with forward slashes in file paths on Mac. Use `--headless` to run the background scheduler without opening the native desktop window.
 
 #### Windows x64
 
@@ -61,12 +62,14 @@ Budget 16 GB system RAM for a small watchlist and short local prompts, preferabl
 
 | Rust module | Responsibility |
 |---|---|
-| `src/main.rs`, `src/desktop.rs`, `src/glass.rs`, `src/views.rs` | Native `iced` Apple Liquid Glass desktop UI, task scheduling, command dispatch, isolated sample and background workers |
-| `src/store.rs` | Bundled SQLite with WAL, transactional imports, local preferences, snapshots and audit events |
-| `src/engine.rs` | Current observation per symbol, signed feature mean, entry gates, tie-aware rank statistics |
-| `src/forecast.rs`, `src/tft.rs` and `src/pricing.rs` | Forecast conversion, native ONNX execution and the option scenario calculator |
-| `src/ops.rs` | SEC metadata, Ollama calls, file inbox, daily and weekend jobs |
-| `src/alpaca.rs` | Paper account binding, contract and quote refresh, order reservations, REST submission and reconciliation |
+| `src/main.rs`, `src/desktop/mod.rs`, `src/desktop/glass.rs`, `src/desktop/views.rs` | Native `iced` Apple Liquid Glass desktop UI, task scheduling, command dispatch, isolated sample and background workers |
+| `src/runtime/store.rs` | Bundled SQLite with WAL, transactional imports, local preferences, snapshots and audit events |
+| `src/research/engine.rs` | Current observation per symbol, signed feature mean, entry gates, tie-aware rank statistics |
+| `src/models/forecast.rs`, `src/models/tft.rs` and `src/research/pricing.rs` | Forecast conversion, native ONNX execution and the option scenario calculator |
+| `src/runtime/ops.rs` | SEC metadata, Ollama calls, file inbox, daily and weekend jobs |
+| `src/execution/alpaca.rs` | Paper account binding, contract and quote refresh, order reservations, REST submission and reconciliation |
+| `src/execution/equity.rs`, `risk.rs`, `screen.rs` | Long stock scenarios, position sizes, risk ceilings and per-feed conversion reports |
+| `src/execution/health.rs`, `notifications.rs` | Local alert journal, OS delivery and passive health checks |
 
 ### What happened to the old trading framework?
 
@@ -74,12 +77,12 @@ The repository retains the earlier functions and models. The executable never im
 
 | Existing code in the repository | Original behavior | Behavior in the Rust application |
 |---|---|---|
-| [TFT inference](Models/Tempus_tft/inference.py) | Produces three-session medians, tails and returns, including `Predicted`, `q_low` and `q_high` | Runs the original graph on prepared tensors or imports a reviewed forecast panel. No raw feature builder or Parquet reader in this build |
-| [Alpha pipeline](Components/alpha_pipeline.py) | Scales log forecasts by uncertainty, normalizes by date, residualizes against exposures including market beta, sectors and size, then scales by idiosyncratic risk | Uses a signed feature mean and optional forecast rank. **The score is not factor-neutral.** |
-| [Portfolio manager](Components/porfolio_manager.py) | The rebalance path calls PyPortfolioOpt with the alpha vector and diagonal variance, then allocates discrete shares. A separate Black–Litterman helper exists. The rebalance method documents its beta argument as unused | Chooses at most one eligible contract. It does not compute efficient-frontier weights, constrain portfolio beta or rebalance an equity basket |
+| [TFT inference](Models/Tempus_tft/inference.py) | Produces three-session medians, tails and returns, including `Predicted`, `q_low` and `q_high` | Builds causal features for the bundled graph or imports a prepared panel |
+| [Alpha pipeline](Components/alpha_pipeline.py) | Scales log forecasts by uncertainty, normalizes by date, residualizes against exposures including market beta, sectors and size, then scales by idiosyncratic risk | Computes residual pure alpha and daily alpha for portfolio optimization. The dashboard also reports a separate signed feature mean |
+| [Portfolio manager](Components/porfolio_manager.py) | The rebalance path calls PyPortfolioOpt with the alpha vector and diagonal variance, then allocates discrete shares. A separate Black–Litterman helper exists. The rebalance method documents its beta argument as unused | Runs constrained mean-variance optimization (MVO) with Black–Litterman estimates. A positive optimized weight sizes a stock purchase. The paper account holds one long position at a time |
 | [Prediction processor](ml_prediction_processor/prediction_processor.py) | Passes ranked alpha and account inputs to the portfolio manager, with legacy Robin Stocks execution | Rust sends only paper DAY limit orders to Alpaca. No Robinhood or Azure credential is used |
 
-Neutralization and allocation answer different questions. A residualized stock forecast can still lead to a directional option position. At a one-contract limit, a single long call or put generally cannot neutralize its own underlying beta or sector exposure. Keep any diversified stock optimizer in a separate research study until position units, option sensitivities, costs and feasible capital are explicitly modeled. Section 5 gives a parity test for the earlier framework.
+Neutralization and allocation answer different questions. A residualized stock forecast can still lead to a directional option position. At a one-contract limit, a single long call or put generally cannot neutralize its own underlying beta or sector exposure. The paper desk uses the optimizer’s positive stock target as a ceiling. The realized single holding has its own directional exposure, even when the model portfolio is beta-neutral. Section 5 gives a parity test for the earlier framework.
 
 ### Research boundaries
 
@@ -265,16 +268,16 @@ Install Ollama locally. Download `qwen3:4b` once with `ollama pull qwen3:4b`. Co
 
 The program checks the installed model list on `127.0.0.1:11434` and rejects remote model entries. It sends a non-streaming [chat request](https://docs.ollama.com/api/chat) with a [JSON schema](https://docs.ollama.com/capabilities/structured-outputs), temperature zero, an 8,192-token context and a 550-token generation limit. It verifies that `summary`, `risk` and `next_test` are the only fields and contain nonempty strings. Reports include the model tag, digest, time and a prompt hash. Invalid or truncated responses are logged. There is no paid fallback.
 
-The agent receives a bounded summary with up to eight observations from each end of the ranking, eight recent filing records, portfolio state and research statistics. It may miss observations in the middle, older filings or a late material change. Inspect the complete signal list and source documents. The agent cannot fetch links, execute code, change preferences, approve evidence or route an order. Keep its service on loopback and use a trusted local model. If the model is offline, independent broker monitoring continues.
+The agent receives a bounded summary with up to eight observations from each end of the ranking, eight recent filing records, portfolio state and research statistics. It may miss observations in the middle, older filings or a late material change. Inspect the complete signal list and source documents. Briefs and MCP tools cannot approve evidence, fetch links, execute code, change preferences or route orders. The separate, optional paper filing reviewer receives only archived excerpts. Keep its service on loopback and use a trusted local model. If the model is offline, independent broker monitoring continues.
 
 **Suggested evidence task.** Paste a prior and current public disclosure with accession numbers. Ask for the change in amount, procedural posture, scope and the strongest alternative explanation. Check the answer against the named passages. A filing title or form number by itself is insufficient evidence.
 
 ### Current ranking and TFT bridge
 
-The dashboard ranks the latest signed feature mean for each ticker. It excludes missing inputs and shows zero for an entirely missing row. A forecast by itself cannot pass the event check. The research panel takes the earliest verified observation per ticker per UTC date, then joins only outcomes available by the analysis time. It measures each feature and the composite separately.
+The dashboard ranks the latest signed feature mean for each ticker. It excludes missing inputs and shows zero for an entirely missing row. A forecast by itself never counts as a verified public event. Scheduled paper entries have a separate optional fallback described in section 7. The research panel takes the earliest verified observation per ticker per UTC date, then joins only outcomes available by the analysis time. It measures each feature and the composite separately.
 
 - Daily Spearman IC requires at least three matched names and nonconstant ranks. Equal values receive average ranks. Reported IC is an equal-weight mean across qualifying dates.
-- Daily top-minus-bottom spreads use at least five matched names and `floor(n / 5)` names per tail, including cutoff ties. Overlapping cutoffs are skipped. Spreads are stock basis points, independent of Alpaca option P&L.
+- Daily top-minus-bottom spreads use at least five matched names and `floor(n / 5)` names per tail, including cutoff ties. Overlapping cutoffs are skipped. Spreads are stock basis points, independent of Alpaca Paper P&L.
 - A same-date study may contain different decision times. Use a common predeclared observation time to make cross-sectional comparisons. Inspect missing outcomes before interpreting either metric.
 
 The Rust bridge accepts one synchronized panel with `as_of`, `model` and 2–6,000 unique symbols, using the fields in [examples/tft.json](examples/tft.json). Project the old forecast file into that JSON shape after confirming the reference close was available at decision time. The old Parquet output is not a direct input. Run the converter with a new destination outside the inbox.
@@ -341,7 +344,7 @@ Use a frozen panel and archived outputs to compare the two designs. These steps 
 
 ### Built-in multi-model challengers & alpha optimization
 
-**DeepGreen runs Tempus TFT (ONNX), NeoQuasar/Kronos-small (+ Kronos-Tokenizer-base), and amazon/chronos-bolt-small natively in Rust** (`src/tft.rs`, `src/kronos.rs`, `src/chronos.rs`, `src/signals.rs`), followed by causal factor residualization (market beta, SMB, sectors), EWMA idiosyncratic volatility scaling, Black-Litterman posterior updates, and constrained MVO (`src/alpha.rs`). Simulated historical backtests remain strictly isolated from Alpaca Paper tables.
+**DeepGreen runs Tempus TFT (ONNX), NeoQuasar/Kronos-small (+ Kronos-Tokenizer-base), and amazon/chronos-bolt-small natively in Rust** (`src/models/tft.rs`, `src/models/kronos.rs`, `src/models/chronos.rs`, `src/research/signals.rs`), followed by causal factor residualization (market beta, SMB, sectors), EWMA idiosyncratic volatility scaling, Black-Litterman posterior updates, and constrained MVO (`src/research/alpha.rs`). Simulated historical backtests remain strictly isolated from Alpaca Paper tables.
 
 A fair comparison would use one dated universe, identical decision cutoffs, the same third-session labels and the same costs. Freeze model revisions, hashes and pretraining cutoffs. Store one row per model, security, origin and horizon, including missing predictions and elapsed time. Report coverage, daily rank IC, forecast calibration, cost-adjusted spreads and drawdown per model. Compare only shared observations as a sensitivity check. Signal six currently stores one forecast per row. For an exploratory comparison of supplied predictions, isolate each model in its own study directory.
 
@@ -367,9 +370,9 @@ Run foundation models only on information available at the decision. Keep their 
 
 Treat the parameters below as initial hypotheses. Freeze them before each evaluation window. Read the [OCC options disclosure document](https://www.theocc.com/company-information/documents-and-archives/options-disclosure-document) and [standard equity contract specifications](https://www.theocc.com/clearance-and-settlement/clearing/equity-options-product-specifications) before considering real orders.
 
-Section 7 gives the exact implemented controls. The analyst still chooses the candidate upstream. Prefer a standard 100-share equity option with 30–60 days remaining, absolute delta near 0.45 and a tight spread. Break ties by distance from 45 days to expiry. Exclude adjusted deliverables, unmodeled binary events and windows with corporate actions. Plan to leave at least 14 days to expiry at the intended exit, then review exceptions manually.
+Section 7 gives the implemented controls. The built-in generator ranks contracts after model inference. An imported decision can supply a fixed candidate. Prefer a standard 100-share equity option with 30–60 days remaining, absolute delta near 0.45 and a tight spread. Break ties by distance from 45 days to expiry. Exclude adjusted deliverables, unmodeled binary events and windows with corporate actions. Plan to leave at least 14 days to expiry at the intended exit, then review exceptions manually.
 
-**Instrument selection precedes affordability.** Choose one contract by the fixed ranking above per event. Save the rejection even if a cheaper contract exists. For the scheduled paper rule, prioritize stressed net value per dollar of premium and break ties by ticker. Do not choose the winner using a future fill.
+**Instrument selection precedes affordability.** Choose one contract by the fixed ranking above per event. Save the rejection even if a cheaper contract exists. For scheduled paper orders, rank the chosen contract against eligible long stocks by stressed net return per dollar committed and break ties by ticker. Do not choose the winner using a future fill.
 
 ### Repricing the exit
 
@@ -411,7 +414,7 @@ This is a no-dividend, constant-volatility sensitivity calculation. It never sen
 
 ### Connect a dedicated Alpaca Paper account
 
-Use the [Alpaca dashboard](https://app.alpaca.markets/) in **Paper** mode. Choose a dedicated account and configure $500 of simulated equity for this experiment. Verify equity, available cash, the options trading level, active orders and positions. A larger default account would distort reported account returns. DeepGreen caps sizing at $500 even if Alpaca shows more. The app cannot reset the account or move money. Avoid resetting an account with history. A reset or a change of account calls for a new data directory.
+Use the [Alpaca dashboard](https://app.alpaca.markets/) in **Paper** mode. Choose a dedicated account and configure $500 of simulated equity for this experiment. Verify equity, available cash, the options trading level, active orders and positions. A larger default account would distort reported account returns. DeepGreen defaults to a $500 capital ceiling. Settings can change that ceiling without changing broker balances or the historical comparison. The app cannot reset the account or move money. Avoid resetting an account with history. A reset or a change of account calls for a new data directory.
 
 On Mac, use [Start-Paper.command](Start-Paper.command) from the checkout or place the script beside the extracted executable. Run `./Start-Paper.command Monitor` in Terminal. The script prompts for both credentials with hidden input and explicitly turns off submissions in Monitor mode. To change modes, stop the process first and replace `Monitor` with `Confirm` or `Automatic`. Only enable these modes after reviewing the controls below.
 
@@ -429,12 +432,54 @@ On Windows, the optional [Start-Paper.ps1](Start-Paper.ps1) launcher prompts loc
 |---|---|---|
 | Direct launch without credentials | No key pair | Local research and optional SEC/Ollama only |
 | Monitor | `DG_ALPACA_PAPER_KEY` and `DG_ALPACA_PAPER_SECRET` | Reads and reconciles the account approximately every 30 seconds |
-| Confirm | Also `DG_PAPER_ORDERS=1` | Adds **Check & submit** on the Signals tab and **Close at bid** for supported positions. Each manual submission requests confirmation |
-| Automatic | Also `DG_PAPER_AUTOMATION=1` plus the separate **Allow automatic paper entries and three-session exits** checkbox | Enables deterministic scheduled submissions as well as the manual controls. Saved preferences alone cannot arm orders |
+| Confirm | Also `DG_PAPER_ORDERS=1` | Adds **Buy stock** and **Buy option** on the Signals tab and **Close at bid** for supported positions. Each manual submission requests confirmation |
+| Automatic | Also `DG_PAPER_AUTOMATION=1` plus the separate **Allow scheduled stock and option entries and three-session exits** checkbox | Enables deterministic scheduled submissions as well as the manual controls. Saved preferences alone cannot arm orders |
 
 The launcher sets environment variables in the current process for the duration of the command. The Rust client passes authorization headers through a pipe to system curl, removes paper keys from the child environment and disables curl configuration-file processing. Keep the parent shell private. Process environment values are accessible to sufficiently privileged software. Never put secrets in the repository, JSON imports, model prompts, scheduled task arguments or screenshots.
 
-Open **Settings**, enable Alpaca sync and select the quote feed. Choose **Use indicative quotes** only for an explicitly labeled trial. Leaving it off requests OPRA. A denied feed stops the request. **Sync Alpaca** updates the view. The app stores a hash of the account ID on the first successful reconciliation. An account change blocks synchronization in that directory. Confirm the identity and funding in the broker dashboard.
+Open **Settings**, enable Alpaca sync and select the quote feed. Choose **Use indicative quotes** only for an explicitly labeled trial. Leaving it off requests OPRA. A denied feed blocks the option lookup. The independent IEX stock check still runs. **Sync Alpaca** updates the view. The app stores a hash of the account ID on the first successful reconciliation. An account change blocks synchronization in that directory. Confirm the identity and funding in the broker dashboard.
+
+### Read-only checks and evidence
+
+From a source checkout on macOS, run the following with your private environment file. For a packaged Mac use `./DeepGreen.app/Contents/MacOS/DeepGreen`. Windows users can run the same flags with `DeepGreen.exe`.
+
+```bash
+dg=./target/aarch64-apple-darwin/release/DeepGreen
+"$dg" --env-file .env --paper-check
+"$dg" --env-file .env --check-options indicative AAPL,F
+"$dg" --env-file .env --generate-signals-live AAPL,AMD,F,MSFT --summary --feed indicative
+"$dg" --screen-report
+"$dg" --paper-health
+```
+
+**Account check.** `--paper-check` reconciles in memory using the saved account binding and pending IDs. It reports permissions, market state, clock agreement, risk pause and budget. It never records an order, advances the saved heartbeat or resolves a pending ID on disk.
+
+**Affordability.** `--check-options` accepts `opra` or `indicative` and up to 20 US roots. The diagnostic checks both rights without a model, order, workspace change or directional selection. Use it during normal market hours. Check failure counts before interpreting a zero. With the original $9 spendable and whole-cent quote rules, the only qualifying bid/ask pairs are $0.07/$0.08 and $0.08/$0.09. Each pair must still pass size, timing, open-interest, maturity, delta and scenario checks.
+
+**Test the model pipeline.** `--generate-signals-live` accepts an output path or `--summary`. The summary prints aggregate market coverage and stock sizes before evidence review under the $500 defaults. It skips the workspace and saves no quote files. Live CLI generation defaults to OPRA. Pass `--feed indicative` explicitly to use the modified feed.
+
+**Generate a decision.** Review an exact public passage under **SEC filings**, then run signals. For an unverified observation with a signed event feature, verify it and use **Refresh prices** in its inspector. Verification writes a new immutable observation. It drops the old stock and option prices and preserves the event time. Subsequent runs can reuse the latest operator-approved event for up to 48 hours. They rebuild the forecast, allocation and quotes. A superseding unverified observation or withdrawal invalidates the old decision. Manual purchases always use the reviewed evidence path.
+
+### Optional evidence for scheduled paper entries
+
+Under **Settings → Alpaca Paper**, choose how automated signal runs evaluate evidence. Both preferences default to off in new workspaces. Neither preference starts the schedule or arms orders. The local brief schedule is independent. The reviewer runs before live signal generation when Autopilot is on or scheduled orders are armed.
+
+| Local state | Result when both preferences are on |
+|---|---|
+| Configured local Ollama model available | Check archived SEC passages. A current human review takes precedence. Without a supporting passage there is no model-only entry |
+| Connection refused or configured tag absent | Remove unverified event features before inference. A new live run can qualify on pure alpha, signed MVO weight and forecast direction alone |
+| Review abstains, model is remote, response fails validation or probe is inconclusive | Block the automated evidence path. An unsupported answer cannot authorize fallback |
+| Model returns before a fallback order | Stop that request and wait for a new signal run |
+
+**Local filing review.** Enable SEC monitoring and the document archive with current issuer mappings. The worker checks up to three recent submissions per run, skipping amendments and ambiguous security mappings. It checks the source URL, accession, checksum, acceptance and retrieval times, then sends bounded excerpts to the configured loopback model without tools. A directional finding needs a verbatim passage, an event family and an explicit positive or negative change. Machine classification can be wrong even when the quotation matches. Inspect **Activity** and the signal inspector. Local assessments and abstentions are stored in `paper_reviews`. They never mark a row human-verified or create an event in the historical archive. A human review supersedes the machine assessment. An amendment can invalidate a prior assessment.
+
+**Offline fallback.** Enable **Allow pure alpha and MVO entries when the local model is unavailable** to permit model-only candidates. The last daily bar must be from the current or previous exchange session. A recent human rejection or local abstention blocks fallback on that ticker. Unverified imports, demo data, old decisions and manual orders cannot use this permission. Saving preferences clears pending automated evidence, so run signals again.
+
+**Direction and reservation.** Both new paths require agreement among signed pure alpha, optimized weight and forecast. A positive direction permits long stock or a long call. A negative direction permits only a long put. The model never sets quantities or broker instructions. The desk ranks eligible instruments by stressed net return per dollar, rechecks account state, evidence and limits under the reservation lock, and records the decision basis alongside the audit trail. The 15-minute decision window, quote refresh, position limit, risk pauses and exit rules still apply.
+
+**Inspect the screen.** After inference the app checks all names on panels up to 20. Larger panels prioritize current human and local reviews, then use optimized weight and forecast strength to fill the first ten slots. All current reviewed names on the modeled panel are checked even if there are more than ten. An explicit refresh comes first. Each live decision uses that symbol’s receipt time. The contract screen records exclusions such as missing Greeks, quote skew, spreads and open interest. It selects by smallest spread, proximity to 0.45 absolute delta, proximity to 45 days, then strike, before considering affordability. Live scenarios fit IV to the observed midpoint and include the calendar days consumed by three trading sessions.
+
+**Track results.** `--screen-report` summarizes saved symbol runs by feed. Repeated scans count separately. Check both the number of qualifying contracts under the original $500 assumptions and how many selected contracts fit. Separate fields show affordability under the settings at each run, stock outcomes and linked paper order statuses and fills. Prepared inputs have a separate bucket. The export includes the individual screen reports and paper alert history. The standalone diagnostic never contributes to those totals.
 
 ### Broker interface
 
@@ -444,24 +489,45 @@ Open **Settings**, enable Alpaca sync and select the quote feed. Choose **Use in
 | [Orders](https://docs.alpaca.markets/us/reference/getallorders-1) | `GET /v2/orders` with open and all filters, then [lookup by client ID](https://docs.alpaca.markets/us/reference/getorderbyclientorderid) | Up to 500 open and 100 recent orders per query. Resolve locally pending IDs separately |
 | [Fills](https://docs.alpaca.markets/us/docs/account-activities) | `GET /v2/account/activities/FILL` | Descending pages of 100, deduplicated by activity ID. Stops at known history or a short page. An unresolved backlog after ten full pages fails the sync |
 | Session | `GET /v2/clock` and `GET /v2/calendar` | Require an open market and a broker timestamp within 30 seconds of the local clock. Use exchange dates for the scheduled exit |
+| [Stock asset](https://docs.alpaca.markets/us/docs/fractional-trading) | `GET /v2/assets/{symbol}` and refreshed IEX bid/ask | Check tradability and fractional support. A fractional order cannot be rounded up to a whole share |
 | Contract and quotes | `GET /v2/options/contracts/{symbol}` on paper, then `data.alpaca.markets/v2/stocks/quotes/latest` and `/v1beta1/options/quotes/latest` | Verify terms, open interest and IEX/option timestamps. Build a standard option symbol from expiry, right and strike |
-| [Submission](https://docs.alpaca.markets/us/reference/postorder) | `POST https://paper-api.alpaca.markets/v2/orders` | One contract, DAY limit, `buy_to_open` at the refreshed ask or `sell_to_close` at the refreshed bid, with a reserved client ID |
+| [Submission](https://docs.alpaca.markets/us/reference/postorder) | `POST https://paper-api.alpaca.markets/v2/orders` | One long stock allocation or one option contract, DAY limit, `buy_to_open` at the refreshed ask or `sell_to_close` at the refreshed bid, with a reserved client ID |
 
 The latest broker view, recent orders, fill activity, compact positions and a per-minute equity history are cached locally. These requests are successive observations. They do not form an atomic broker snapshot. Use a single writer and a dedicated account. The UI flags snapshots older than 90 seconds. Treat stale state as unknown and verify any discrepancy in Alpaca. The export contains stored orders, fills, intents, equity marks, research and recent review material. It is not a broker statement or tax record.
 
+### Position sizing and risk settings
+
+**Settings → Paper risk** applies to manual and scheduled entries. Keep the original defaults for the $500 study unless intentionally running a different trial. Higher capital, entry, daily loss or drawdown limits and lower cash reserves require explicit confirmation against the saved values. Lowering a limit leaves existing orders and holdings alone. Broker cash, equity and restrictions always apply. Historical backtests use their own configuration.
+
+| Parameter | Default | Effect |
+|---|---:|---|
+| Capital ceiling | $500 | Use the least of available cash, equity and this ceiling |
+| Per entry | 2% | Round the resulting budget down to whole cents |
+| Cash reserve per entry | $1 | Deduct from the budget before buying. The reserve is separate from actual charges |
+| Daily loss pause | $10 | Block entries when equity is down at least this much from previous equity |
+| Peak drawdown pause | 6% | Block entries when flat cash capped at equity is at or below 94% of the observed equity peak |
+
+**Long stock.** Require positive pure alpha, a positive MVO weight, a positive signed score and positive base and stressed net. The stock target is `floor(capped_capital_cents × (1 − optimizer_reserve_fraction) × opt_weight)`. The optimizer reserve defaults to 2%. Use the lesser of the target and spendable budget. Divide by the observed ask and round down to nine decimal places for a fractionable asset or whole shares otherwise. Targets below $1 are rejected. For example a 1% weight on $500 gives a $4.90 target, or 0.049 shares at $100. A 10% weight is capped at $9, or 0.09 shares. An improving ask cannot increase the approved quantity. Changing optimizer settings requires a fresh stock decision.
+
+The stock base scenario uses the smaller of the absolute model log-return forecast and the residual projection over three sessions, bounded to ±0.35. Stress subtracts one horizon-scaled idiosyncratic standard deviation and doubles the spread. The estimated exit bid is rounded down. The modeled net is the price difference times quantity, rounded down to cents. Broker fees and actual fills can differ.
+
+**Long option.** One standard call or put costs `ask_cents × 100`. It must fit the spendable budget and have positive base and stressed net estimates. Default stress uses a 10-point IV reduction and twice the spread. Stock weights never scale up the number of contracts.
+
 ### What must pass before entry
 
-1. The account must be active and unrestricted, with options level 2 or higher, no current position, no working or unresolved order, and an open session. Entry pauses at a daily equity decline of $10 or more, or when available cash while flat falls to 94% or less of the observed equity peak. Manual pause blocks new entries. Resuming cannot override these limits.
-2. The latest row must be verified, include an event feature, be no more than 15 minutes old and postdate the latest recorded fill. Its event must be at most 48 hours old. Imported spot and option times must be within five seconds of the decision. The screen on the dashboard ages with the imported quote. A requested evaluation refreshes the quotes before routing.
-3. The fixed contract must be active and tradable with a simple equity root, matching strike, expiry, right, American style and size 100. Exclude adjusted contracts during review. Verify deliverables when supplied. Require an open-interest date within seven days and at least 100 contracts. Use a 30–60 calendar-day expiry and absolute delta from 0.30 to 0.60. Delta must agree with both the right and score direction.
-4. Require positive bid, ask above bid, size on both sides, at most $0.05 spread and at most 15% of midpoint. The refreshed ask cannot exceed the researched ask. On entry the two refreshed prices must be no more than five seconds old and within two seconds of one another. The app relies on the imported delta and scenario estimates through this refresh.
-5. Require `ask_cents × 100 + 100 ≤ floor(0.02 × min(cash_cents, equity_cents, 50000))` and positive base and adverse net estimates. The dollar reserve is a policy assumption. It is separate from actual broker charges. Do not lower the delta threshold or skip a liquidity check solely to generate activity.
+1. Require an active, unrestricted, flat paper account, no working or unresolved order, no entry pause and an open session. Options also require trading level 2 or higher.
+2. Require a decision within 15 minutes and after the last fill. Require signed reviewed evidence at most 48 hours old unless the scheduled offline fallback applies. The original quotes must be valid at decision time. **Check quote** can indicate a decision eligible for a fresh check. Any failed original quote requires a new decision.
+3. Confirm a stock is active and tradable and that fractional support still matches the order. An option must have a simple root, matching strike, expiry and right, American style and size 100. Check deliverables when supplied. Require 30–60 days to expiry, at least 100 open contracts with an interest date within seven days, and absolute delta between 0.30 and 0.60 aligned with the score and right.
+4. Require positive bid, higher ask, sufficient size, and a spread within $0.05 and 15% of midpoint. Refresh immediately before reservation. No quote may be over five seconds old. The option and IEX timestamps must agree within two seconds. The limit cannot exceed the researched ask. An option keeps the decision’s delta and scenario estimates.
+5. Recheck settings, broker state, current decision, event revision and age, budget, pending reservations and quote times inside the reservation transaction. The desk never falls back to a market order.
 
 ### Automatic paper rules and failure handling
 
-When armed, each scheduled sync examines the latest row per symbol. It screens at the observation time, then orders qualifying candidates by stressed net value per dollar of premium. Alphabetical ticker breaks ties. It checks the highest-ranked candidate against fresh broker state. A failed check can result in no order. An entry reservation or an exit reservation that UTC day prevents an additional automatic entry. The guard counts attempts, including orders that were subsequently canceled.
+Starting full automation schedules signals and monitoring. It cannot grant scheduled order permission. Select the separate Settings switch for stock and option entries and exits. Older options-only preferences need fresh approval. Both process switches are still required, and the **Pause entries** control blocks buys while preserving exits.
 
-An automatic exit requires exactly one long option and a filled purchase linked to a local intent in the recent order list. It targets the third trading date after the fill, at or after the original UTC time of day. An early close, DST shift, unavailable quote or offline computer can change the realized holding period. If that session is missed, the next eligible open session can trigger the check. At most one scheduled sell attempt is reserved per UTC date. Automatic exits also apply to qualifying purchases entered through the desk's confirmation mode. A manual close remains available during an entry pause.
+When flat, the desk compares every eligible stock and option on the latest observations. It divides stressed net cents by committed cents, then breaks ties alphabetically by ticker and action. The highest-ranked candidate gets a fresh check. A failed check may leave the account flat. One entry or exit reservation that UTC day blocks further automatic entries, including after cancellation. Both buy paths use the same observation ID to prevent duplicate entry.
+
+An automatic exit requires one long position with an exact, available quantity and a matching locally reserved filled purchase in recent broker orders. It targets the third trading date after the fill, at or after the original UTC time of day. An early close, DST shift, unavailable quote or offline computer can change the holding period. The next eligible open session can trigger the check. At most one scheduled sell attempt is reserved per UTC date. This includes holdings entered in confirmation mode. A manual close remains available during an entry pause.
 
 | Failure or intervention | Result and operator response |
 |---|---|
@@ -478,19 +544,24 @@ An automatic exit requires exactly one long option and a filled purchase linked 
 | Every second | Check the optional inbox for completed files |
 | Approximately every 30 seconds | Reconcile Alpaca if enabled and check schedule thresholds. Busy workers skip overlapping starts |
 | Every 10 or 30 minutes | Poll opted-in SEC issuers and preserve new accessions |
-| Monday–Friday at or after 13:00 UTC | One scheduled daily model attempt if enabled, 8 a.m. Eastern standard time or 9 a.m. Eastern daylight time |
+| Every 60 minutes by default with full automation enabled | Generate signals, optimize allocations and refresh quotes. Settings accepts intervals from 5 to 1,440 minutes |
+| Monday–Friday at or after 13:00 UTC | One scheduled local agent brief if enabled, 8 a.m. Eastern standard time or 9 a.m. Eastern daylight time |
 | Saturday at or after 15:00 UTC | Store the latest weekly research snapshot. If enabled, generate one agent review, 10 a.m. Eastern standard time or 11 a.m. Eastern daylight time |
 | Sunday or on demand | Review source excerpts, missing data and broker discrepancies. Export before the next snapshot replaces the previous one |
 
 An application start later on the same day can catch that day's threshold. Missed days are not replayed. A failed scheduled model run may need a manual retry. Reports can run on exchange holidays. Order checks separately require an open Alpaca clock. No missed report or job is a reason to backdate an order.
 
-During a 9–5 workday, use the morning review to inspect overnight filings, stale inputs and existing exposure. Check the broker directly after work for unfilled orders and any option approaching expiration. Avoid an automatic position if you cannot supervise a failure. **The application has no external alert delivery.** Keep the machine awake and connected for scheduled work.
+During a 9–5 workday, use the morning review to inspect overnight filings, stale inputs and existing exposure. Check the broker directly after work for unfilled orders and any option approaching expiration. Avoid an automatic position if you cannot supervise a failure. Keep the machine awake and connected for scheduled work.
 
-An optional [Windows Task Scheduler](https://learn.microsoft.com/en-us/windows/win32/taskschd/task-scheduler-start-page) logon trigger can start `DeepGreen.exe --headless` as the current user. Use one instance, a fixed working directory and the same data path. This suppresses browser launch. It does not supply credentials or install a Windows service. Use the interactive launcher for broker sessions unless a trusted local secret manager injects credentials at startup.
+**Desktop alerts.** Enable notifications under Settings and allow system notifications. The first reconciliation establishes the history baseline. New broker fills and negative order transitions enter the local journal. Subsequent polls suppress repeated notices for the same incident. Check **Alpaca Paper → Paper alerts** for partial fills, working exits, an unlinked holding, a missed exit session, an option with 14 or fewer days remaining, feed problems or risk pauses. Notifications contain fixed text and stay on the local computer. A successful OS handoff cannot prove the notification was displayed or read. The calendar estimate is advisory. Actual exits use the broker’s clock and dates.
+
+**Independent check.** Run `--watch-paper [--data PATH]` in a separate terminal for local desktop warning and recovery messages if the workspace becomes inaccessible or the scheduler heartbeat exceeds 90 seconds. It checks every 15 seconds and stops with Ctrl+C. `--paper-health` prints credential-free JSON and returns nonzero when attention is needed, including a disabled or stale sync. Neither command starts the trading loop or changes the workspace. The watcher cannot warn during sleep, a power loss or its own shutdown.
+
+An optional [Windows Task Scheduler](https://learn.microsoft.com/en-us/windows/win32/taskschd/task-scheduler-start-page) logon trigger can start `DeepGreen.exe --headless` as the current user. Use one instance, a fixed working directory and the same data path. This suppresses the desktop window. It does not supply credentials or install a Windows service. Use the interactive launcher for broker sessions unless a trusted local secret manager injects credentials at startup.
 
 ### Data protection and recovery
 
-The application checks the loopback host, browser origin and a per-launch request token. It trusts the signed-in user account. SQLite is unencrypted. Use a private user profile, disk encryption and restricted directories. Keep the dashboard off network shares and public tunnels. Stop the app and copy the entire data directory including any WAL files before migrations. Restore to a separate path in monitoring mode, verify the bound account, then review the first sync against Alpaca. Never let two installations operate the same account.
+The native application trusts the signed-in operating system account. SQLite is unencrypted. Use a private user profile, disk encryption and restricted directories. Keep the dashboard off network shares and public tunnels. Stop the app and copy the entire data directory including any WAL files before migrations. Restore to a separate path in monitoring mode, verify the bound account, then review the first sync against Alpaca. Never let two installations operate the same account.
 
 ## 8. Validation and rollout
 

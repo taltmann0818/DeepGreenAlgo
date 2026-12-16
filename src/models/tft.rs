@@ -16,7 +16,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-const CONFIG: &str = include_str!("../Models/Tempus_tft/onnx_bundle/config.yaml");
+const CONFIG: &str = include_str!("../../Models/Tempus_tft/onnx_bundle/config.yaml");
 pub const MODEL: &str = "tft_20250803_152503_b5ce4d.onnx";
 pub const SHA256: &str = "5c23e14dae8cadacfbcc9376d49b1a3af5cb488f3692166f981a187f77911461";
 pub const ENCODER: usize = 30;

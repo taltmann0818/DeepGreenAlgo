@@ -36,8 +36,8 @@ pub const FONT_MONO_BOLD: Font = Font {
     ..Font::MONOSPACE
 };
 
-pub const LOGO_SVG_BYTES: &[u8] = include_bytes!("../ui/logo.svg");
-pub const WINDOW_ICON_RGBA: &[u8] = include_bytes!("../ui/icon_64.rgba");
+pub const LOGO_SVG_BYTES: &[u8] = include_bytes!("../../ui/logo.svg");
+pub const WINDOW_ICON_RGBA: &[u8] = include_bytes!("../../ui/icon_64.rgba");
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AppearanceMode {

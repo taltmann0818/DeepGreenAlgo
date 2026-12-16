@@ -56,6 +56,10 @@ pub struct Row {
     pub signals: [Option<f64>; 6],
     #[serde(default)]
     pub option: Option<Quote>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stock: Option<crate::equity::Stock>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub review: Option<(String, i64)>,
 }
 #[derive(Clone, Serialize, Deserialize, Debug)]
 #[serde(deny_unknown_fields)]
@@ -77,6 +81,23 @@ pub fn id(ticker: &str, at: i64) -> String {
     format!("{ticker}/{at}")
 }
 impl Row {
+    /// Forecast-only observations carry the last daily bar timestamp in
+    /// event_at. Weekends and holidays do not make Friday's bar stale.
+    pub fn input_current(&self, t: i64) -> bool {
+        if self.event_at > t {
+            return false;
+        }
+        if self.verified || self.signals[..5].iter().any(Option::is_some) {
+            return t - self.event_at <= 172800;
+        }
+        let today = crate::calendar::et_date(t);
+        let bar = crate::calendar::et_date(self.event_at);
+        let calendar = crate::calendar::SessionCalendar::default();
+        bar == today
+            || calendar
+                .nth_trading_day_after(bar, 1)
+                .is_some_and(|s| s.date >= today)
+    }
     pub fn key(&self) -> String {
         id(&self.ticker, self.at)
     }
@@ -100,6 +121,16 @@ impl Row {
                 "Invalid symbol, evidence, time or signal for {}",
                 self.ticker
             ));
+        }
+        if self
+            .review
+            .as_ref()
+            .is_some_and(|(id, revision)| id.is_empty() || id.len() > 512 || *revision < 1)
+        {
+            return Err("Invalid filing review reference".into());
+        }
+        if let Some(stock) = &self.stock {
+            stock.validate(self.at)?;
         }
         if let Some(q) = &self.option {
             let exp = parse_date(&q.expiry)?;
@@ -158,8 +189,17 @@ pub fn current<'a>(rows: &'a [Row], now: i64) -> BTreeMap<String, &'a Row> {
     }
     m
 }
-pub fn budget(b: &Book) -> i64 {
-    b.cash.min(50_000) * 2 / 100
+pub const RESERVE: i64 = 100;
+pub const MAX_BUDGET: i64 = 50_000 * 2 / 100;
+pub fn fits_budget(ask: i64, available: i64) -> bool {
+    ask > 0 && ask <= available.saturating_sub(RESERVE) / 100
+}
+pub fn spread_ok(bid: i64, ask: i64) -> bool {
+    bid > 0
+        && ask > bid
+        && ask <= 1_000_000
+        && ask - bid <= 5
+        && 200 * (ask - bid) <= 15 * (ask + bid)
 }
 pub fn good_quote(q: &Quote, now: i64, demo: bool, indicative: bool) -> bool {
     ((!indicative && q.feed == "confirmed")
@@ -173,23 +213,35 @@ pub fn good_quote(q: &Quote, now: i64, demo: bool, indicative: bool) -> bool {
         && q.bid > 0
         && q.ask > q.bid
 }
-pub fn gate(r: &Row, b: &Book, now: i64, demo: bool, indicative: bool) -> &'static str {
-    if b.busy {
-        return "Position or order";
-    }
-    if b.halted
-        || b.cash * 100 <= b.high * 94
-        || (b.date == day(now).to_string() && b.daily <= -1000)
-    {
-        return "Risk pause";
+pub fn gate(
+    r: &Row,
+    b: &Book,
+    now: i64,
+    demo: bool,
+    indicative: bool,
+    risk: crate::risk::Risk,
+) -> &'static str {
+    option_gate(r, b, now, demo, indicative, risk, false)
+}
+pub(crate) fn option_gate(
+    r: &Row,
+    b: &Book,
+    now: i64,
+    demo: bool,
+    indicative: bool,
+    risk: crate::risk::Risk,
+    automated_evidence: bool,
+) -> &'static str {
+    if let Some(reason) = risk.block(b, now) {
+        return reason;
     }
     let Some(q) = &r.option else {
         return "Study only";
     };
-    if !r.verified || r.signals.iter().take(5).flatten().count() == 0 {
+    if !automated_evidence && (!r.verified || r.signals.iter().take(5).flatten().count() == 0) {
         return "Review evidence";
     }
-    if r.at <= b.last_trade || r.at > now || now - r.event_at > 172800 {
+    if r.at <= b.last_trade || r.at > now || !r.input_current(now) {
         return "Old observation";
     }
     if !good_quote(q, now, demo, indicative) {
@@ -198,7 +250,7 @@ pub fn gate(r: &Row, b: &Book, now: i64, demo: bool, indicative: bool) -> &'stat
     if !(30..=60).contains(&(parse_date(&q.expiry).unwrap() - day(now)).num_days()) {
         return "Maturity";
     }
-    if q.oi < 100 || q.ask - q.bid > 5 || 200 * (q.ask - q.bid) > 15 * (q.ask + q.bid) {
+    if q.oi < 100 || !spread_ok(q.bid, q.ask) {
         return "Liquidity";
     }
     if !(0.30..=0.60).contains(&q.delta.abs())
@@ -207,7 +259,7 @@ pub fn gate(r: &Row, b: &Book, now: i64, demo: bool, indicative: bool) -> &'stat
     {
         return "Direction";
     }
-    if (q.ask * 100 + 100) > budget(b) {
+    if q.ask > risk.spendable(b) / 100 {
         return "Cost limit";
     }
     if q.base_net <= 0 || q.stress_net <= 0 {
@@ -357,6 +409,8 @@ pub fn fixtures(now: i64) -> Batch {
                 verified: i != 7,
                 evidence: format!("Fictional example · {}", reasons[(i + d as usize) % 6]),
                 option: None,
+                stock: None,
+                review: None,
             };
             if d == 0 && i < 8 {
                 let positive = r.score() > 0.;
