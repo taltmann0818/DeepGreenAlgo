@@ -17,11 +17,11 @@ use std::{
 };
 
 const CONFIG: &str = include_str!("../../Models/Tempus_tft/onnx_bundle/config.yaml");
-pub const MODEL: &str = "tft_20250803_152503_b5ce4d.onnx";
-pub const SHA256: &str = "5c23e14dae8cadacfbcc9376d49b1a3af5cb488f3692166f981a187f77911461";
+pub const MODEL: &str = "tft_20250628_122613_6d872b_fp8.onnx";
+pub const SHA256: &str = "288a4a15d7bdafbca75f724331db0a82ca4ba6d8111996d9add0902e16ca56c0";
 pub const ENCODER: usize = 30;
 pub const DECODER: usize = 3;
-pub const WIDTH: usize = 83;
+pub const WIDTH: usize = 27;
 pub const OUTPUTS: usize = 7;
 pub const MAX_BATCH: usize = 256;
 
@@ -67,9 +67,9 @@ pub fn config() -> R<Schema> {
             .is_some_and(|v| v.contains("transformation='log'"))
         || c["x_categoricals"]["value"] != json!(["sic_sector"])
         || c["time_varying_reals_decoder"]["value"] != d["time_varying_known_reals"]
-        || d["time_varying_known_reals"].as_array().map(Vec::len) != Some(68)
-        || sectors.len() != 12
-        || sectors.values().copied().collect::<BTreeSet<_>>() != (0..12).collect()
+        || d["time_varying_known_reals"].as_array().map(Vec::len) != Some(12)
+        || sectors.len() != 13
+        || sectors.values().copied().collect::<BTreeSet<_>>() != (0..13).collect()
         || names != layout
         || names.len() != WIDTH
         || names.iter().collect::<BTreeSet<_>>().len() != WIDTH
@@ -291,7 +291,7 @@ pub fn model_bytes(root: &Path) -> R<Vec<u8>> {
     };
     let meta = fs::metadata(&path)
         .map_err(|e| format!("TFT model directory must contain {MODEL}: {e}"))?;
-    if meta.len() != 89_819_352 {
+    if meta.len() != 8_530_836 {
         return Err("Unexpected model size. Check the ONNX download.".into());
     }
     let bytes = fs::read(&path).map_err(err)?;
@@ -451,6 +451,8 @@ mod tests {
         let s = config().unwrap();
         assert_eq!(s.sectors["Technology"], 10);
         assert_eq!(s.sectors["Financial"], 4);
+        assert_eq!(s.sectors["Unknown"], 11);
+        assert_eq!(s.sectors["Utilities"], 12);
         let mut b = Batch::fixture(&s);
         b.validate(&s, b.as_of).unwrap();
         b.feature_names.swap(0, 1);
@@ -483,9 +485,9 @@ mod tests {
         let result = score(&b, &s, &raw).unwrap();
         assert_eq!(result["shape"], json!([2, 3, 7]));
         assert_eq!(result["synthetic"], true);
-        // Reference from the original graph on CPU with ONNX Runtime 1.22.1.
+        // Reference from tft_20250628_122613_6d872b_fp8.onnx on CPU with ONNX Runtime 1.22.1.
         let expected = [
-            9.838702, 9.869959, 9.894482, 9.925205, 9.956410, 9.982116, 10.011776,
+            9.697681, 9.744773, 9.786643, 9.832241, 9.877761, 9.918740, 9.973566,
         ];
         for (i, target) in expected.iter().enumerate() {
             let value = result["rows"][0]["raw_by_horizon"][2][i].as_f64().unwrap();

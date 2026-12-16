@@ -290,9 +290,9 @@ For each ticker it recomputes `Predicted / Close − 1`, checks the quantile ord
 
 ### Run the original ONNX graph
 
-The [shared config](Models/Tempus_tft/onnx_bundle/config.yaml) contains the inference fields from the supplied training run. JSON syntax keeps this YAML document readable by both Rust and the legacy PyYAML loader. The export omits run identifiers, tracking URLs, local paths and unrelated training settings. Rust embeds it at build time. Rebuild if it changes. In the checkout the graph lives at `Models/Tempus_tft/tft_20250803_152503_b5ce4d.onnx`. The legacy loader also accepts its old layout inside `onnx_bundle`.
+The [shared config](Models/Tempus_tft/onnx_bundle/config.yaml) contains the inference fields from the supplied training run. JSON syntax keeps this YAML document readable by both Rust and the legacy PyYAML loader. The export omits run identifiers, tracking URLs, local paths and unrelated training settings. Rust embeds it at build time. Rebuild if it changes. In the checkout the graph lives at `Models/Tempus_tft/tft_20250628_122613_6d872b_fp8.onnx`. The legacy loader also accepts its old layout inside `onnx_bundle`.
 
-DeepGreen checks the graph's 89,819,352-byte length and SHA-256 digest before creating a session. The accepted digest is `5c23e14dae8cadacfbcc9376d49b1a3af5cb488f3692166f981a187f77911461`. An incomplete download or a different export fails closed.
+DeepGreen checks the graph's 8,530,836-byte length and SHA-256 digest before creating a session. The accepted digest is `288a4a15d7bdafbca75f724331db0a82ca4ba6d8111996d9add0902e16ca56c0`. An incomplete download or a different export fails closed.
 
 The Apple Silicon archive includes the arm64 library from [ONNX Runtime 1.22.1](https://pypi.org/project/onnxruntime/1.22.1/). Keep `libonnxruntime.dylib` beside `DeepGreen`. The model stays in the repository. In the extracted app folder, adjust the path to your checkout and run
 
@@ -318,17 +318,17 @@ The input is one JSON panel, at most 32 MB and 1–256 unique symbols. Supply th
 
 | Graph input | Tensor supplied per symbol |
 |---|---|
-| `enc_cont` | 30 × 83 transformed float values, oldest step first. The numeric order is encoder length, 68 features declared known and 14 declared unknown |
-| `dec_cont` | 3 × 83 transformed float values in the same order. Use only values available at the forecast origin and the training convention for unavailable channels |
-| `enc_cat` and `dec_cat` | Rust maps the exact `sector` label to the saved `sic_sector` ID from 0 to 11 and repeats it across both windows |
+| `enc_cont` | 30 × 27 transformed float values, oldest step first. The numeric order is encoder length, 12 features declared known and 14 declared unknown |
+| `dec_cont` | 3 × 27 transformed float values in the same order. Use only values available at the forecast origin and the training convention for unavailable channels |
+| `enc_cat` and `dec_cat` | Rust maps the exact `sector` label to the saved `sic_sector` ID from 0 to 12 and repeats it across both windows |
 | `enc_len` and `dec_len` | Rust emits integer lengths of 30 and 3. This runner uses full windows even though training permitted shorter encoders |
 | `target_scale` | Two prepared numbers per symbol, the center and positive scale associated with the training log-price normalizer |
 
 **What the test establishes.** The Linux build ran the repository graph with two synthetic symbols and returned a finite `[2, 3, 7]` tensor. On a second, nonzero synthetic batch, the Rust output matched all 42 float32 values obtained through the Python binding of the same ONNX Runtime version. This checks the runner and tensor mapping. It does not measure forecast quality or reproduce the original training dataset. With `DG_ORT_LIBRARY` set, `cargo test --locked -- --include-ignored` runs the graph regression alongside the offline tests.
 
-**What is missing.** The upload names `StandardScaler()` for 83 features, with no fitted means and scales. The target normalizer is described as an encoder-based, centered log transform, while the legacy dataset constructor sets `target_normalizer=None`. Obtain the original fitted transforms or serialized training dataset parameters and an aligned reference batch before interpreting results. Never fit a scaler to an evaluation window to fill this gap.
+**What is missing.** The upload names `StandardScaler()` for 27 features, with no fitted means and scales. The target normalizer is described as an encoder-based, centered log transform, while the legacy dataset constructor sets `target_normalizer=None`. Obtain the original fitted transforms or serialized training dataset parameters and an aligned reference batch before interpreting results. Never fit a scaler to an evaluation window to fill this gap.
 
-**Look-ahead risk.** The decoder list includes stock returns, insider measures, sentiment and short-volume features. Their realized future values would leak the answer. Establish how those columns were lagged, projected or masked during training. A declared timestamp cannot prove a feature was available. Confirm the horizon at the forecast origin and compare a held-out set of model inputs and predictions with the historical pipeline before relying on them.
+**Look-ahead risk.** The decoder list includes day of week, sentiment features, ATR and stock returns. Their realized future values would leak the answer. Establish how those columns were lagged, projected or masked during training. A declared timestamp cannot prove a feature was available. Confirm the horizon at the forecast origin and compare a held-out set of model inputs and predictions with the historical pipeline before relying on them.
 
 The CLI exports `raw_by_horizon` with the input hash, model digest and preprocessing identifier. The earlier loader assumes quantiles of 2%, 10%, 25%, 50%, 75%, 90% and 98%. The config confirms seven channels without independently identifying the quantiles. Keep raw output separate from `--from-tft` and the trading inbox until its units, coverage and timing have been validated. There is no automatic handoff to the paper broker.
 

@@ -122,7 +122,7 @@ try {
         Copy-Item -LiteralPath (Join-Path $PSScriptRoot $item) -Destination (Join-Path $stage $item) -Force
     }
     $reqAssets = @(
-        'Models\Tempus_tft\tft_20250803_152503_b5ce4d.onnx',
+        'Models\Tempus_tft\tft_20250628_122613_6d872b_fp8.onnx',
         'Models\Tempus_tft\onnx_bundle\config.yaml',
         'Models\Kronos-small.safetensors',
         'Models\Kronos-small.config.json',
@@ -222,7 +222,7 @@ Built on Windows x64 ($rustcVer, commit $commit). See notices\.
         'DeepGreen.exe',
         'onnxruntime.dll',
         'Start-Paper.ps1',
-        'Models\Tempus_tft\tft_20250803_152503_b5ce4d.onnx',
+        'Models\Tempus_tft\tft_20250628_122613_6d872b_fp8.onnx',
         'Models\Tempus_tft\onnx_bundle\config.yaml',
         'Models\Kronos-small.safetensors',
         'Models\Kronos-small.config.json',

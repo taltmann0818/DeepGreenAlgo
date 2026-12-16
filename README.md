@@ -108,7 +108,7 @@ DEEPGREEN_TEST_BINARY="$PWD/target/aarch64-apple-darwin/release/DeepGreen" \
 
 ## Run the original TFT
 
-The native runner embeds the [inference configuration](Models/Tempus_tft/onnx_bundle/config.yaml). It requires Rust 1.88 or later to build. The optional CPU ONNX Runtime library is loaded only for model execution. The archives include `libonnxruntime.dylib` for Mac or the runtime DLLs for Windows. For a source build, place the matching CPU runtime (1.22.1) beside the executable or point `DG_ORT_LIBRARY` to its absolute path. Keep the [original graph](Models/Tempus_tft/tft_20250803_152503_b5ce4d.onnx) in `Models/Tempus_tft`.
+The native runner embeds the [inference configuration](Models/Tempus_tft/onnx_bundle/config.yaml). It requires Rust 1.88 or later to build. The optional CPU ONNX Runtime library is loaded only for model execution. The archives include `libonnxruntime.dylib` for Mac or the runtime DLLs for Windows. For a source build, place the matching CPU runtime (1.22.1) beside the executable or point `DG_ORT_LIBRARY` to its absolute path. Keep the [original graph](Models/Tempus_tft/tft_20250628_122613_6d872b_fp8.onnx) in `Models/Tempus_tft`.
 
 On macOS, run the following from the downloaded folder, replacing the model path with the directory in your checkout.
 

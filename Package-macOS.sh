@@ -481,7 +481,7 @@ cp -f examples/*.json "$stage/examples/"
 cp -f Start-Paper.command Start-Collection.command COLLECTION.md "$stage/"
 
 for req in \
-    Models/Tempus_tft/tft_20250803_152503_b5ce4d.onnx \
+    Models/Tempus_tft/tft_20250628_122613_6d872b_fp8.onnx \
     Models/Tempus_tft/onnx_bundle/config.yaml \
     Models/Kronos-small.safetensors \
     Models/Kronos-small.config.json \
@@ -663,7 +663,7 @@ EOF
         DeepGreen.app/Contents/MacOS/DeepGreen \
         DeepGreen.app/Contents/Frameworks/libonnxruntime.dylib \
         DeepGreen.app/Contents/Resources/AppIcon.icns \
-        DeepGreen.app/Contents/Resources/Models/Tempus_tft/tft_20250803_152503_b5ce4d.onnx \
+        DeepGreen.app/Contents/Resources/Models/Tempus_tft/tft_20250628_122613_6d872b_fp8.onnx \
         DeepGreen.app/Contents/Resources/Models/Tempus_tft/onnx_bundle/config.yaml \
         DeepGreen.app/Contents/Resources/Models/Kronos-small.safetensors \
         DeepGreen.app/Contents/Resources/Models/Kronos-small.config.json \
