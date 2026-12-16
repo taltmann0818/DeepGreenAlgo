@@ -338,6 +338,7 @@ impl Store {
         row.verified = true;
         row.validate(t)?;
         insert(&tx, "obs", &row.key(), &row)?;
+        crate::archive_schema::save_row_features(&tx, &row, None, "manual-verify/v1")?;
         tx.execute(
             "INSERT INTO row_approvals(k,verified_at) VALUES(?1,?2)",
             params![key, t],
@@ -376,6 +377,9 @@ impl Store {
             row.validate(t)?;
             if !self.demo && row.option.as_ref().is_some_and(|q| q.feed == "synthetic") {
                 return Err("Use the sample workspace for synthetic options".into());
+            }
+            if report.is_none() {
+                crate::archive_schema::save_row_features(&tx, &row, None, "batch-import/v1")?;
             }
             n += insert(&tx, "obs", &row.key(), &row)?;
         }
@@ -564,6 +568,110 @@ impl Store {
                     ],
                 )
                 .map_err(err)?;
+            crate::archive_schema::upsert_event_record(&tx, ev)?;
+        }
+        for m in &ds.issuer_map {
+            let sec_id = m.security_id.as_deref().unwrap_or(&m.issuer_id);
+            let cik = m.cik.as_deref().unwrap_or(&m.issuer_id);
+            let class = m.share_class.as_deref().unwrap_or("common");
+            let sector = m.sector.as_deref().unwrap_or("");
+            let size = m.size_group.as_deref().unwrap_or("");
+            let aliases = m.aliases.as_deref().unwrap_or("");
+            let subs = m.subsidiaries.as_deref().unwrap_or("");
+            let src = m.mapping_source.as_deref().unwrap_or("dataset_archive");
+            tx.execute(
+                "INSERT OR IGNORE INTO issuer_map(
+                    security_id,issuer_id,cik,class,ticker,sector,size_group,aliases,subsidiaries,
+                    effective_from,effective_to,known_at,mapping_source
+                ) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13)",
+                params![
+                    sec_id,
+                    m.issuer_id,
+                    cik,
+                    class,
+                    m.ticker,
+                    sector,
+                    size,
+                    aliases,
+                    subs,
+                    m.effective_from,
+                    m.effective_to,
+                    m.known_at,
+                    src,
+                ],
+            )
+            .map_err(err)?;
+        }
+        for d in &ds.decisions {
+            let sec_id = d.issuer_id.as_deref().unwrap_or(&d.ticker);
+            let last_ev = d.event_at.unwrap_or(d.at).min(d.at);
+            if let Some(sigs) = d.signals {
+                let names = ["legal", "earnings", "footnotes", "insiders", "bdc", "forecast"];
+                let mut vals = serde_json::Map::new();
+                let mut missing = serde_json::Map::new();
+                for (idx, name) in names.iter().enumerate() {
+                    vals.insert((*name).to_string(), json!(sigs[idx]));
+                    missing.insert((*name).to_string(), json!(sigs[idx].is_none()));
+                }
+                crate::archive_schema::upsert_feature(
+                    &tx,
+                    sec_id,
+                    &d.ticker,
+                    d.at,
+                    3,
+                    "signals",
+                    "dataset-archive/v1",
+                    last_ev,
+                    &Value::Object(vals),
+                    &Value::Object(missing),
+                )?;
+            }
+            let last_mkt = d.spot_at.unwrap_or(d.at).min(d.at);
+            if d.spot_close.is_some()
+                || d.mkt_cap_usd.is_some()
+                || d.adv20.is_some()
+                || d.realized_vol.is_some()
+                || d.sector.is_some()
+            {
+                crate::archive_schema::upsert_feature(
+                    &tx,
+                    sec_id,
+                    &d.ticker,
+                    d.at,
+                    3,
+                    "market",
+                    "dataset-archive/v1",
+                    last_mkt,
+                    &json!({
+                        "spot_close": d.spot_close,
+                        "mkt_cap_usd": d.mkt_cap_usd,
+                        "adv20": d.adv20,
+                        "realized_vol": d.realized_vol,
+                        "sector": d.sector,
+                    }),
+                    &json!({
+                        "spot_close": d.spot_close.is_none(),
+                        "mkt_cap_usd": d.mkt_cap_usd.is_none(),
+                        "adv20": d.adv20.is_none(),
+                        "realized_vol": d.realized_vol.is_none(),
+                        "sector": d.sector.is_none(),
+                    }),
+                )?;
+            }
+            for (model_key, &score) in &d.models {
+                crate::archive_schema::upsert_feature(
+                    &tx,
+                    sec_id,
+                    &d.ticker,
+                    d.at,
+                    3,
+                    "forecast",
+                    model_key,
+                    last_mkt,
+                    &json!({"model_key": model_key, "score": score}),
+                    &json!({"score": !score.is_finite()}),
+                )?;
+            }
         }
         for q in &ds.stock_quotes {
             n += tx

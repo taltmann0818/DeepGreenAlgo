@@ -312,3 +312,120 @@ fn brand_logo_and_window_icon_assets_are_clean_vectors_and_rgba() {
     let center = (32 * 64 + 32) * 4;
     assert_eq!(rgba[center + 3], 255, "center pixel should be opaque");
 }
+
+#[test]
+fn section3_features_persist_and_replay_without_lookahead() {
+    let t1 = 1_796_000_000_i64;
+    let t2 = t1 + 86_400;
+    let mut app = App::new(PathBuf::new(), true).unwrap();
+    app.demo = false;
+    let mut db = Store::open(std::path::Path::new(":memory:"), false).unwrap();
+    let cfg = Settings {
+        issuer_book: "320193 | AAPL | Technology | Large | common".into(),
+        ..Settings::initial()
+    };
+    archive_schema::save_settings(&mut db.conn, &cfg, t1 - 100).unwrap();
+    app.db = Mutex::new(db);
+
+    for t in [t1, t2] {
+        let mut study = signals::SignalStudyInput::sample(t);
+        if !std::path::Path::new("Models/chronos-bolt-small.safetensors").is_file() {
+            // Even in model-free environments, persist batch + explicit features cleanly.
+            let row = Row {
+                ticker: "AAPL".into(),
+                at: t,
+                event_at: t - 600,
+                evidence: "Test feature persistence".into(),
+                verified: true,
+                signals: [Some(0.4), None, None, None, None, Some(0.25)],
+                option: None,
+                stock: None,
+                review: None,
+            };
+            let mut db = app.db().unwrap();
+            db.save_batch(
+                Batch {
+                    rows: vec![row],
+                    outcomes: vec![],
+                },
+                t,
+            )
+            .unwrap();
+            archive_schema::upsert_feature(
+                &db.conn,
+                "0000320193:common",
+                "AAPL",
+                t,
+                3,
+                "market",
+                "causal-bars/v1",
+                t - 60,
+                &json!({"spot_close": 220.0, "mkt_cap_usd": 3.1e12, "adv20": 5e8, "realized_vol": 0.22, "sector": "Technology"}),
+                &json!({"spot_close": false, "mkt_cap_usd": false, "adv20": false, "realized_vol": false, "sector": false}),
+            )
+            .unwrap();
+            archive_schema::upsert_feature(
+                &db.conn,
+                "0000320193:common",
+                "AAPL",
+                t,
+                3,
+                "forecast",
+                "chronos-bolt-small",
+                t - 60,
+                &json!({"model_key": "chronos", "score": 0.55}),
+                &json!({"score": false}),
+            )
+            .unwrap();
+        } else {
+            // Strip options to avoid needing live broker feeds, keep bars/market_cap/sector
+            for tk in &mut study.tickers {
+                tk.options.clear();
+            }
+            ops::run_signals(&app, Some(study), "").unwrap();
+        }
+    }
+
+    let db = app.db().unwrap();
+    let feat_count: i64 = db
+        .conn
+        .query_row("SELECT count(*) FROM features", [], |r| r.get(0))
+        .unwrap();
+    assert!(feat_count >= 6);
+    assert_eq!(
+        archive_schema::status(&db.conn).unwrap()["features"]
+            .as_i64()
+            .unwrap(),
+        feat_count
+    );
+
+    let ds_early = db.workspace_backtest_dataset(t1).unwrap();
+    let ds_full = db.workspace_backtest_dataset(t2).unwrap();
+    assert!(ds_early.decisions.len() < ds_full.decisions.len());
+
+    let aapl_early = ds_early
+        .decisions
+        .iter()
+        .find(|d| d.ticker == "AAPL" && d.at == t1)
+        .unwrap();
+    assert_eq!(aapl_early.issuer_id.as_deref(), Some("0000320193:common"));
+    assert!(aapl_early.mkt_cap_usd.is_some());
+    assert!(aapl_early.adv20.is_some());
+    assert!(aapl_early.realized_vol.is_some());
+    assert!(aapl_early.spot_close.is_some());
+    assert!(aapl_early.models.contains_key("chronos"));
+
+    // Verify prefix invariance across cutoff t1 when t2 records exist in the workspace.
+    let chk = backtest::verify_chronology(&ds_full, &Default::default(), Some(t1)).unwrap();
+    assert!(chk.passed, "{:?}", chk.mismatches);
+
+    // Ensure simulated replay/feature persistence never touches Alpaca execution tables.
+    for table in ["orders", "fills", "intents", "equity_history"] {
+        assert_eq!(
+            db.conn
+                .query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |r| r.get::<_, i64>(0))
+                .unwrap(),
+            0
+        );
+    }
+}

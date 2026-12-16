@@ -176,12 +176,14 @@ fn store_document(c: &mut Connection, key: &str, raw: &[u8], retrieved: i64) -> 
         return Err("Incomplete or mismatched EDGAR submission".into());
     }
     let hash = ops::digest(raw);
+    let parsed = now().max(retrieved);
     let tx = c.transaction().map_err(err)?;
     tx.execute(
         "INSERT INTO documents VALUES(?1,?2,?3,?4,?5,?6)",
-        params![key, url, hash, retrieved, now().max(retrieved), raw],
+        params![key, url, hash, retrieved, parsed, raw],
     )
     .map_err(err)?;
+    crate::archive_schema::upsert_document_meta(&tx, key, &hash, retrieved, parsed, &url)?;
     tx.execute("DELETE FROM downloads WHERE k=?1", [key])
         .map_err(err)?;
     tx.commit().map_err(err)
@@ -439,6 +441,97 @@ mod tests {
         drop(restored);
         drop(app);
         fs::remove_dir_all(tmp).map_err(err)?;
+        Ok(())
+    }
+
+    #[test]
+    fn section3_document_and_event_metadata_persist_amendments_and_replay() -> R<()> {
+        let mut db = Store::open(std::path::Path::new(":memory:"), false)?;
+        let t = now();
+        let id_orig = "0001140361-26-047717";
+        let id_amd = "0001140361-26-047718";
+        let key_orig = format!("{CIK}/{id_orig}");
+        let key_amd = format!("{CIK}/{id_amd}");
+        let cfg = Settings {
+            edgar: true,
+            archive: true,
+            ciks: vec![CIK.into()],
+            contact: "Test user test@example.org".into(),
+            issuer_book: "320193 | EXM | Services | Large | A | Old Name | Sub LLC".into(),
+            ..Settings::initial()
+        };
+        archive_schema::save_settings(&mut db.conn, &cfg, t - 200)?;
+        let accepted = chrono::DateTime::from_timestamp(t - 120, 0)
+            .unwrap()
+            .to_rfc3339();
+        let page = vec![
+            json!({"id":id_orig,"cik":CIK,"issuer":"Independent Test Co","type":"8-K","ticker":"EXM","filed":et_date(t).to_string(),"accepted":accepted,"link":filing_url(&key_orig)?}),
+            json!({"id":id_amd,"cik":CIK,"issuer":"Independent Test Co","type":"8-K/A","ticker":"EXM","filed":et_date(t).to_string(),"accepted":accepted,"link":filing_url(&key_amd)?}),
+        ];
+        save_page(&mut db.conn, &cfg, "EDGAR", &page, t - 60)?;
+
+        let raw_orig = format!("<SEC-DOCUMENT>{id_orig}.txt\n<DOCUMENT>Litigation reserve increased from $3M to $11M.</DOCUMENT></SEC-DOCUMENT>");
+        let raw_amd = format!("<SEC-DOCUMENT>{id_amd}.txt\n<DOCUMENT>Litigation   reserve   increased   from   $3M   to   $11M.</DOCUMENT></SEC-DOCUMENT>");
+        store_document(&mut db.conn, &key_orig, raw_orig.as_bytes(), t - 10)?;
+        store_document(&mut db.conn, &key_amd, raw_amd.as_bytes(), t - 5)?;
+
+        let doc_orig = archive::document(&db.conn, &key_orig)?;
+        assert_eq!(doc_orig["metadata"]["accession_or_docket"], id_orig);
+        assert_eq!(doc_orig["metadata"]["archive_path"], format!("sqlite://documents/{key_orig}"));
+        assert_eq!(doc_orig["metadata"]["first_seen_at"], t - 60);
+
+        // Invalid amount bounds and invalid currency must be rejected.
+        let bad_bounds = json!({
+            "key": key_orig, "hash": doc_orig["hash"], "ticker": "EXM", "family": "legal",
+            "label": "changed", "passage": "Litigation reserve increased from $3M to $11M.",
+            "note": "Bad bounds", "signal": -0.5, "matter": "MAT-1", "parent": "",
+            "amount_min": 15_000_000.0, "amount_max": 10_000_000.0, "currency": "USD"
+        });
+        assert!(archive::review(&mut db, &bad_bounds, t).is_err());
+
+        let bad_ccy = json!({
+            "key": key_orig, "hash": doc_orig["hash"], "ticker": "EXM", "family": "legal",
+            "label": "changed", "passage": "Litigation reserve increased from $3M to $11M.",
+            "note": "Bad ccy", "signal": -0.5, "matter": "MAT-1", "parent": "",
+            "currency": "$$"
+        });
+        assert!(archive::review(&mut db, &bad_ccy, t).is_err());
+
+        let rev_orig = json!({
+            "key": key_orig, "hash": doc_orig["hash"], "ticker": "EXM", "family": "legal",
+            "label": "changed", "passage": "Litigation reserve increased from $3M to $11M.",
+            "note": "Reserve update", "signal": -0.5, "matter": "MAT-1", "parent": "",
+            "issuer_role": "defendant", "event_type": "litigation_reserve", "stage": "disclosed",
+            "amount_min": 3_000_000.0, "amount_max": 11_000_000.0, "currency": "usd"
+        });
+        archive::review(&mut db, &rev_orig, t)?;
+
+        let doc_amd = archive::document(&db.conn, &key_amd)?;
+        let rev_amd = json!({
+            "key": key_amd, "hash": doc_amd["hash"], "ticker": "EXM", "family": "legal",
+            "label": "unchanged", "passage": "Litigation   reserve   increased   from   $3M   to   $11M.",
+            "note": "Amendment repeats normalized passage", "signal": 0.0, "matter": "MAT-1",
+            "parent": key_orig, "issuer_role": "defendant", "event_type": "litigation_reserve",
+            "stage": "amended", "amount_min": 3_000_000.0, "amount_max": 11_000_000.0, "currency": "USD"
+        });
+        archive::review(&mut db, &rev_amd, t + 5)?;
+
+        let doc_amd_after = archive::document(&db.conn, &key_amd)?;
+        assert_eq!(doc_amd_after["metadata"]["amendment_parent"], key_orig);
+
+        let ds = db.workspace_backtest_dataset(t + 10)?;
+        assert_eq!(ds.event_versions.len(), 2);
+        assert_eq!(ds.event_versions[0].issuer_role.as_deref(), Some("defendant"));
+        assert_eq!(ds.event_versions[0].event_type.as_deref(), Some("litigation_reserve"));
+        assert_eq!(ds.event_versions[0].currency.as_deref(), Some("USD"));
+        assert_eq!(ds.event_versions[0].amount_max, Some(11_000_000.0));
+        assert!(ds.event_versions[0].source_span.is_some());
+        // Normalized passage comparator hash matches across whitespace changes on the same matter.
+        assert_eq!(
+            ds.event_versions[0].comparator_hash,
+            ds.event_versions[1].comparator_hash
+        );
+        assert!(backtest::verify_chronology(&ds, &BacktestConfig::default(), Some(t))?.passed);
         Ok(())
     }
     use std::fs;

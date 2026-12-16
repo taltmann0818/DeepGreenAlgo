@@ -2278,6 +2278,24 @@ mod tests {
                 [t - 10],
             )
             .unwrap();
+        db.conn
+            .execute(
+                "INSERT INTO document_meta VALUES('0000320193/0001-26-000001','sec_edgar','h1','0001-26-000001','2026-12-15',?1,?1,?1,?1,'https://sec.gov/x','RAW_ARCHIVE_PATH_DO_NOT_PUSH','RAW_AMEND_PARENT_DO_NOT_PUSH')",
+                [t - 35],
+            )
+            .unwrap();
+        db.conn
+            .execute(
+                "INSERT INTO events VALUES('ev1',1,'RAW_MATTER_DO_NOT_PUSH','0000320193','0000320193:common','AAPL','legal','defendant','RAW_EVENT_TYPE_DO_NOT_PUSH','disclosed',1.0,2.0,'USD','cmp1','0000320193/0001-26-000001',0,10,'verified',?1,-0.5)",
+                [t - 10],
+            )
+            .unwrap();
+        db.conn
+            .execute(
+                "INSERT INTO features VALUES('0000320193:common','AAPL',?1,3,'signals','v1',?1,'{\"RAW_FEATURE_DO_NOT_PUSH\":1.0}','{\"legal\":false}')",
+                [t - 5],
+            )
+            .unwrap();
         let mut fx = fixtures(DEMO_START);
         for row in &mut fx.rows {
             if let Some(q) = &mut row.option {
@@ -2332,6 +2350,11 @@ mod tests {
             "RAW_NORM_DO_NOT_PUSH",
             "RAW_QUOTE_ARCHIVE_DO_NOT_PUSH",
             "RAW_REVIEW_PASSAGE_DO_NOT_PUSH",
+            "RAW_ARCHIVE_PATH_DO_NOT_PUSH",
+            "RAW_AMEND_PARENT_DO_NOT_PUSH",
+            "RAW_MATTER_DO_NOT_PUSH",
+            "RAW_EVENT_TYPE_DO_NOT_PUSH",
+            "RAW_FEATURE_DO_NOT_PUSH",
             "Fictional example",
             "operator@example.org",
         ] {

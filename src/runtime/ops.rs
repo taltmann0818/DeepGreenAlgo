@@ -688,7 +688,8 @@ pub fn run_signals(app: &App, study_opt: Option<crate::signals::SignalStudyInput
             "panel":n_rows,"excluded_before_inference":requested,"summary":summary,"symbols":out.screens,"risk":cfg.risk,
             "spendable_cents":sig_cfg.budget_cents
         });
-        let saved = db.save_screened_batch(out.batch, t, Some(&report))?;
+        let saved = db.save_screened_batch(out.batch.clone(), t, Some(&report))?;
+        crate::archive::save_signal_features(&mut db.conn, &study, &out)?;
         if live_opts.is_some() {
             put(&db.conn, "paper_feed_error", &(summary.failed>0))?;
         }

@@ -128,10 +128,16 @@ impl BacktestConfig {
     }
 }
 
-#[derive(Clone, Serialize, Deserialize, Debug)]
+#[derive(Clone, Serialize, Deserialize, Debug, Default, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct IssuerMapping {
     pub issuer_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub security_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cik: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub share_class: Option<String>,
     pub ticker: String,
     pub effective_from: i64,
     #[serde(default)]
@@ -139,6 +145,23 @@ pub struct IssuerMapping {
     pub known_at: i64,
     #[serde(default)]
     pub sector: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub size_group: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub aliases: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subsidiaries: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mapping_source: Option<String>,
+}
+
+#[derive(Clone, Serialize, Deserialize, Debug, Default, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct SourceSpan {
+    pub key: String,
+    pub hash: String,
+    pub start: usize,
+    pub end: usize,
 }
 
 #[derive(Clone, Serialize, Deserialize, Debug)]
@@ -155,7 +178,7 @@ pub struct CorporateAction {
     pub note: String,
 }
 
-#[derive(Clone, Serialize, Deserialize, Debug)]
+#[derive(Clone, Serialize, Deserialize, Debug, Default)]
 #[serde(deny_unknown_fields)]
 pub struct EventVersion {
     pub event_id: String,
@@ -163,10 +186,28 @@ pub struct EventVersion {
     pub matter_id: Option<String>,
     pub revision: i64,
     pub issuer_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub security_id: Option<String>,
     pub ticker: String,
     pub family: String,
     #[serde(default)]
     pub sector: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub issuer_role: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub event_type: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stage: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub amount_min: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub amount_max: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub currency: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub comparator_hash: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_span: Option<SourceSpan>,
     pub event_at: i64,
     #[serde(default)]
     pub public_at: i64,
@@ -412,7 +453,12 @@ impl BacktestDataset {
             return Err("Backtest dataset requires decisions or event_versions".into());
         }
         for m in &self.issuer_map {
-            if m.issuer_id.trim().is_empty() || !symbol(&m.ticker) || m.known_at <= 0 {
+            if m.issuer_id.trim().is_empty()
+                || m.security_id.as_deref().is_some_and(|s| s.trim().is_empty())
+                || m.cik.as_deref().is_some_and(|s| s.trim().is_empty())
+                || !symbol(&m.ticker)
+                || m.known_at <= 0
+            {
                 return Err(format!("Invalid issuer mapping for {}", m.ticker));
             }
         }
@@ -424,6 +470,10 @@ impl BacktestDataset {
                 || e.evidence.trim().is_empty()
                 || e.evidence.len() > 1400
                 || e.signal.is_some_and(|x| !x.is_finite() || x.abs() > 1.0)
+                || e.amount_min.is_some_and(|x| !x.is_finite())
+                || e.amount_max.is_some_and(|x| !x.is_finite())
+                || matches!((e.amount_min, e.amount_max), (Some(lo), Some(hi)) if lo > hi)
+                || e.currency.as_deref().is_some_and(|c| c.trim().is_empty() || c.len() > 16)
             {
                 return Err(format!("Invalid event version {}", e.event_id));
             }
@@ -514,6 +564,7 @@ impl BacktestDataset {
                 },
                 known_at: session_ts(0, 0) - 86400 * 30,
                 sector: Some(sec.into()),
+                ..Default::default()
             });
         }
         // Ticker rename OLDR -> NEWR known at session 6
@@ -524,6 +575,7 @@ impl BacktestDataset {
             effective_to: None,
             known_at: session_ts(6, 0),
             sector: Some("Industrial".into()),
+            ..Default::default()
         });
 
         let corporate_actions = vec![CorporateAction {
@@ -628,6 +680,7 @@ impl BacktestDataset {
                         status: "verified".into(),
                         signal: Some(sig),
                         evidence: format!("Sample {fam} filing disclosure for {active_tkr} session {d_idx}"),
+                        ..Default::default()
                     });
                     // Demonstrate withdrawal revision on one observation before decision
                     if d_idx == 2 && i == 2 {
@@ -648,6 +701,7 @@ impl BacktestDataset {
                             status: "withdrawn".into(),
                             signal: Some(sig),
                             evidence: "Withdrawn duplicate filing".into(),
+                            ..Default::default()
                         });
                     }
                     // Demonstrate post-cutoff revision on d_idx==4 that MUST NOT affect d_idx==4
@@ -669,6 +723,7 @@ impl BacktestDataset {
                             status: "withdrawn".into(),
                             signal: Some(0.0),
                             evidence: "Later revision discovered after decision time".into(),
+                            ..Default::default()
                         });
                     }
                 }
@@ -3711,6 +3766,7 @@ mod tests {
             status: "verified".into(),
             signal: Some(-0.9),
             evidence: "Missing validation timestamp".into(),
+            ..Default::default()
         });
         let (dec, q_count) = build_resolved_timeline(&ds, i64::MAX);
         assert_eq!(q_count, 1);

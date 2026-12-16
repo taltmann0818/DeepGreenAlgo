@@ -563,6 +563,36 @@ mod tests {
         save_settings(&mut db.conn, &cfg, t + 7)?;
         assert_eq!(book_at(&db.conn, t + 7)?[0].ticker, "AAPL");
         assert!(status(&db.conn)?["universe"].is_null());
+
+        // Section 3 issuer_map records effective intervals and mapping sources without future leakage.
+        let mut ds_early = crate::backtest::BacktestDataset {
+            decisions: vec![crate::backtest::HistoricalObservation {
+                ticker: "AAPL".into(),
+                issuer_id: Some("0000320193:common".into()),
+                at: t + 2,
+                event_at: None,
+                evidence: None,
+                verified: Some(true),
+                signals: Some([Some(0.2), None, None, None, None, None]),
+                sector: None,
+                mkt_cap_usd: None,
+                adv20: None,
+                realized_vol: None,
+                models: BTreeMap::new(),
+                spot_close: None,
+                spot_at: None,
+                option: None,
+                matter_ids: vec![],
+            }],
+            ..Default::default()
+        };
+        crate::archive::extend_replay(&db.conn, &mut ds_early, t + 2)?;
+        assert!(ds_early.issuer_map.iter().any(|m| {
+            m.ticker == "AAPL"
+                && m.mapping_source.as_deref() == Some("manual_override")
+                && m.size_group.as_deref() == Some("Large")
+                && m.effective_to.is_none()
+        }));
         Ok(())
     }
 }

@@ -76,6 +76,12 @@ pub struct ArchiveReviewFormState {
     pub signal: String,
     pub matter: String,
     pub parent: String,
+    pub issuer_role: String,
+    pub event_type: String,
+    pub stage: String,
+    pub amount_min: String,
+    pub amount_max: String,
+    pub currency: String,
     pub note: text_editor::Content,
     pub source_content: text_editor::Content,
 }
@@ -90,6 +96,12 @@ impl Default for ArchiveReviewFormState {
             signal: String::new(),
             matter: String::new(),
             parent: String::new(),
+            issuer_role: String::new(),
+            event_type: String::new(),
+            stage: String::new(),
+            amount_min: String::new(),
+            amount_max: String::new(),
+            currency: String::new(),
             note: text_editor::Content::new(),
             source_content: text_editor::Content::new(),
         }
@@ -112,25 +124,41 @@ impl ArchiveReviewFormState {
         self.passage = text_editor::Content::new();
         self.signal.clear();
         self.matter.clear();
-        self.parent.clear();
+        self.parent = doc["metadata"]["amendment_parent"]
+            .as_str()
+            .unwrap_or("")
+            .to_string();
+        self.issuer_role.clear();
+        self.event_type.clear();
+        self.stage.clear();
+        self.amount_min.clear();
+        self.amount_max.clear();
+        self.currency.clear();
         self.note = text_editor::Content::new();
         let txt = doc["text"].as_str().unwrap_or("");
         self.source_content = text_editor::Content::with_text(txt);
     }
 
     fn to_review_json(&self, key: &str, hash: &str) -> R<Value> {
-        let signal = if self.signal.trim().is_empty() {
-            None
-        } else {
-            let v: f64 = self
-                .signal
-                .trim()
-                .parse()
-                .map_err(|_| "Signed score must be a number between -1 and 1".to_string())?;
-            if !v.is_finite() {
-                return Err("Signed score must be finite".into());
+        let parse_opt_f64 = |raw: &str, label: &str| -> R<Option<f64>> {
+            let trimmed = raw.trim();
+            if trimmed.is_empty() {
+                return Ok(None);
             }
-            Some(v)
+            let v: f64 = trimmed
+                .parse()
+                .map_err(|_| format!("{label} must be a number"))?;
+            if !v.is_finite() {
+                return Err(format!("{label} must be finite"));
+            }
+            Ok(Some(v))
+        };
+        let signal = parse_opt_f64(&self.signal, "Signed score")?;
+        let amount_min = parse_opt_f64(&self.amount_min, "Min amount")?;
+        let amount_max = parse_opt_f64(&self.amount_max, "Max amount")?;
+        let opt_str = |raw: &str| -> Option<String> {
+            let t = raw.trim();
+            (!t.is_empty()).then(|| t.to_string())
         };
         Ok(json!({
             "key": key,
@@ -143,6 +171,12 @@ impl ArchiveReviewFormState {
             "matter": self.matter.trim(),
             "signal": signal,
             "parent": self.parent.trim(),
+            "issuer_role": opt_str(&self.issuer_role),
+            "event_type": opt_str(&self.event_type),
+            "stage": opt_str(&self.stage),
+            "amount_min": amount_min,
+            "amount_max": amount_max,
+            "currency": opt_str(&self.currency),
         }))
     }
 }
@@ -1783,6 +1817,12 @@ impl DesktopApp {
                     ReviewField::Signal(v) => self.archive_review.signal = v,
                     ReviewField::Matter(v) => self.archive_review.matter = v,
                     ReviewField::Parent(v) => self.archive_review.parent = v,
+                    ReviewField::IssuerRole(v) => self.archive_review.issuer_role = v,
+                    ReviewField::EventType(v) => self.archive_review.event_type = v,
+                    ReviewField::Stage(v) => self.archive_review.stage = v,
+                    ReviewField::AmountMin(v) => self.archive_review.amount_min = v,
+                    ReviewField::AmountMax(v) => self.archive_review.amount_max = v,
+                    ReviewField::Currency(v) => self.archive_review.currency = v,
                     ReviewField::NoteAction(act) => self.archive_review.note.perform(act),
                 }
                 Task::none()

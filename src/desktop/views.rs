@@ -5475,6 +5475,7 @@ fn build_archive_document_inspector<'a>(
 ) -> (&'static str, String, Element<'a, Message>, Option<Element<'a, Message>>) {
     let url = val_str(&doc["url"]);
     let hash = val_str(&doc["hash"]);
+    let meta = &doc["metadata"];
     let reviews = doc["reviews"].as_array().map(|v| v.as_slice()).unwrap_or(&[]);
     let symbols: Vec<String> = doc["symbols"]
         .as_array()
@@ -5485,6 +5486,20 @@ fn build_archive_document_inspector<'a>(
         })
         .unwrap_or_default();
 
+    let mut meta_lines = vec![format!("SHA-256 {hash}")];
+    if !meta.is_null() {
+        let ev_date = meta["event_date"].as_str().unwrap_or("—");
+        let seen = fmt_dt(meta["first_seen_at"].as_i64().unwrap_or(0));
+        let pub_t = fmt_dt(meta["public_at"].as_i64().unwrap_or(0));
+        let ret_t = fmt_dt(meta["retrieved_at"].as_i64().unwrap_or(0));
+        meta_lines.push(format!(
+            "Filed {ev_date} · Seen {seen} · Public {pub_t} · Retrieved {ret_t}"
+        ));
+        if let Some(parent) = meta["amendment_parent"].as_str().filter(|s| !s.is_empty()) {
+            meta_lines.push(format!("Amendment parent {parent}"));
+        }
+    }
+
     let mut col = column![
         row![
             button(text("View on SEC.gov").size(12.5).font(FONT_SEMIBOLD))
@@ -5493,7 +5508,7 @@ fn build_archive_document_inspector<'a>(
                 .style(link_button_style(p)),
             space::horizontal(),
         ],
-        container(text(format!("SHA-256 {hash}")).size(11.5).font(FONT_MONO).color(p.ink_2))
+        container(text(meta_lines.join("\n")).size(11.5).font(FONT_MONO).color(p.ink_2))
             .width(Length::Fill)
             .padding([8, 12])
             .style(well_style(p, 10.0)),
@@ -5621,6 +5636,38 @@ fn build_archive_document_inspector<'a>(
             }),
             labeled_input(p, "Original key (amendment)", &ar.parent, "CIK/accession", |v| {
                 Message::UpdateArchiveReview(ReviewField::Parent(v))
+            }),
+        ]
+        .spacing(8)
+        .width(Length::Fill),
+    );
+
+    col = col.push(
+        row![
+            labeled_input(p, "Issuer role", &ar.issuer_role, "defendant / issuer", |v| {
+                Message::UpdateArchiveReview(ReviewField::IssuerRole(v))
+            }),
+            labeled_input(p, "Event type", &ar.event_type, "reserve / ruling / eps", |v| {
+                Message::UpdateArchiveReview(ReviewField::EventType(v))
+            }),
+            labeled_input(p, "Stage", &ar.stage, "allegation / settlement", |v| {
+                Message::UpdateArchiveReview(ReviewField::Stage(v))
+            }),
+        ]
+        .spacing(8)
+        .width(Length::Fill),
+    );
+
+    col = col.push(
+        row![
+            labeled_input(p, "Min amount", &ar.amount_min, "optional", |v| {
+                Message::UpdateArchiveReview(ReviewField::AmountMin(v))
+            }),
+            labeled_input(p, "Max amount", &ar.amount_max, "optional", |v| {
+                Message::UpdateArchiveReview(ReviewField::AmountMax(v))
+            }),
+            labeled_input(p, "Currency", &ar.currency, "USD", |v| {
+                Message::UpdateArchiveReview(ReviewField::Currency(v))
             }),
         ]
         .spacing(8)
@@ -5822,6 +5869,12 @@ pub enum ReviewField {
     Signal(String),
     Matter(String),
     Parent(String),
+    IssuerRole(String),
+    EventType(String),
+    Stage(String),
+    AmountMin(String),
+    AmountMax(String),
+    Currency(String),
     NoteAction(text_editor::Action),
 }
 

@@ -405,6 +405,7 @@ fn freeze(c: &mut Connection, book: &[Member], t: i64) -> R<()> {
         }
         row.validate(t)?;
         insert(&tx, "obs", &row.key(), &row)?;
+        archive_schema::save_row_features(&tx, &row, Some(&m.id()), "panel-freeze/v1")?;
         tx.execute(
             "INSERT INTO measurement VALUES(?1,?2,'pending',?3)",
             params![

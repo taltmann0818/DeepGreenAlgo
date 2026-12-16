@@ -1,8 +1,9 @@
 use crate::{
     archive_schema::*,
-    backtest::{self, BacktestDataset, EventVersion, IssuerMapping},
+    backtest::{self, BacktestDataset, EventVersion, IssuerMapping, SourceSpan},
     engine::R,
     now, ops,
+    signals::{SignalGenerationOutput, SignalStudyInput},
     store::*,
     App,
 };
@@ -49,8 +50,9 @@ pub fn document(c: &Connection, key: &str) -> R<Value> {
         .map(|s| serde_json::from_str::<Value>(&s.map_err(err)?).map_err(err))
         .collect::<R<Vec<_>>>()?;
     let members = book_at(c, now())?;
+    let metadata = document_meta(c, key)?;
     Ok(
-        json!({"hash":hash,"url":url,"text":String::from_utf8_lossy(&raw),"reviews":reviews,
+        json!({"hash":hash,"url":url,"metadata":metadata,"text":String::from_utf8_lossy(&raw),"reviews":reviews,
         "symbols":members.iter().filter(|m|key.starts_with(&m.cik)).map(|m|&m.ticker).collect::<Vec<_>>() }),
     )
 }
@@ -66,6 +68,29 @@ pub struct Review {
     matter: String,
     signal: Option<f64>,
     parent: String,
+    #[serde(default)]
+    issuer_role: Option<String>,
+    #[serde(default)]
+    event_type: Option<String>,
+    #[serde(default)]
+    stage: Option<String>,
+    #[serde(default)]
+    amount_min: Option<f64>,
+    #[serde(default)]
+    amount_max: Option<f64>,
+    #[serde(default)]
+    currency: Option<String>,
+    #[serde(default)]
+    comparator_hash: Option<String>,
+}
+fn clean_opt(s: Option<&str>, max: usize, label: &str) -> R<Option<String>> {
+    let Some(raw) = s.map(str::trim).filter(|v| !v.is_empty()) else {
+        return Ok(None);
+    };
+    if raw.len() > max {
+        return Err(format!("{label} exceeds {max} bytes"));
+    }
+    Ok(Some(raw.to_string()))
 }
 pub fn review(db: &mut Store, v: &Value, t: i64) -> R<String> {
     let r: Review = serde_json::from_value(v.clone()).map_err(err)?;
@@ -73,6 +98,25 @@ pub fn review(db: &mut Store, v: &Value, t: i64) -> R<String> {
         .into_iter()
         .find(|m| r.key.starts_with(&m.cik) && m.ticker == r.ticker)
         .ok_or("Map this issuer and share class in Settings first")?;
+    let issuer_role = clean_opt(r.issuer_role.as_deref(), 64, "Issuer role")?;
+    let event_type = clean_opt(r.event_type.as_deref(), 80, "Event type")?;
+    let stage = clean_opt(r.stage.as_deref(), 64, "Stage")?;
+    let currency = clean_opt(r.currency.as_deref(), 16, "Currency")?
+        .map(|c| {
+            let up = c.to_ascii_uppercase();
+            if !(3..=12).contains(&up.len()) || !up.bytes().all(|b| b.is_ascii_alphanumeric()) {
+                return Err("Currency must be a 3–12 character code such as USD".to_string());
+            }
+            Ok(up)
+        })
+        .transpose()?;
+    if r.amount_min.is_some_and(|x| !x.is_finite())
+        || r.amount_max.is_some_and(|x| !x.is_finite())
+        || matches!((r.amount_min, r.amount_max), (Some(lo), Some(hi)) if lo > hi)
+    {
+        return Err("Amount bounds must be finite with min <= max".into());
+    }
+    let explicit_cmp = clean_opt(r.comparator_hash.as_deref(), 128, "Comparator hash")?;
     if !matches!(
         r.label.as_str(),
         "changed" | "unchanged" | "ambiguous" | "rejected" | "withdrawn"
@@ -113,6 +157,7 @@ pub fn review(db: &mut Store, v: &Value, t: i64) -> R<String> {
     let start = text
         .find(&r.passage)
         .ok_or("Paste an exact passage from the archived source")?;
+    let end = start + r.passage.len();
     let filing: Value = serde_json::from_str(&body).map_err(err)?;
     let parent = r.parent.trim();
     let root = if parent.is_empty() { &r.key } else { parent };
@@ -154,14 +199,33 @@ pub fn review(db: &mut Store, v: &Value, t: i64) -> R<String> {
     } else {
         "verified"
     };
+    let normalized_passage: String = r.passage.split_whitespace().collect::<Vec<_>>().join(" ");
+    let comparator_hash = explicit_cmp.unwrap_or_else(|| {
+        ops::digest(format!("{root}:{}:{}:{normalized_passage}", r.matter.trim(), r.family).as_bytes())
+    });
+    let sec_id = member.id();
     let ev = EventVersion {
         event_id: event_id.clone(),
-        matter_id: (!r.matter.is_empty()).then(|| r.matter.clone()),
+        matter_id: (!r.matter.trim().is_empty()).then(|| r.matter.trim().to_string()),
         revision,
-        issuer_id: member.id(),
+        issuer_id: sec_id.clone(),
+        security_id: Some(sec_id),
         ticker: member.ticker,
         family: r.family.clone(),
         sector: Some(member.sector),
+        issuer_role,
+        event_type,
+        stage,
+        amount_min: r.amount_min,
+        amount_max: r.amount_max,
+        currency,
+        comparator_hash: Some(comparator_hash),
+        source_span: Some(SourceSpan {
+            key: r.key.clone(),
+            hash: hash.clone(),
+            start,
+            end,
+        }),
         event_at: usable,
         public_at: public,
         first_seen_at: seen,
@@ -175,17 +239,17 @@ pub fn review(db: &mut Store, v: &Value, t: i64) -> R<String> {
             _ => None,
         },
         evidence: format!(
-            "{} sha256:{hash} span {start}–{} · {}",
-            r.key,
-            start + r.passage.len(),
-            r.note
+            "{} sha256:{hash} span {start}–{end} · {}",
+            r.key, r.note
         ),
     };
     let mut detail = serde_json::to_value(&r).map_err(err)?;
     detail["start"] = json!(start);
+    detail["end"] = json!(end);
     detail["status"] = json!(status);
     detail["validated"] = json!(t);
     detail["revision"] = json!(revision);
+    detail["comparator_hash"] = json!(ev.comparator_hash);
     tx.execute(
         "INSERT INTO reviews VALUES(?1,?2,?3,?4,?5)",
         params![r.key, event_id, revision, t, detail.to_string()],
@@ -203,6 +267,10 @@ pub fn review(db: &mut Store, v: &Value, t: i64) -> R<String> {
         ],
     )
     .map_err(err)?;
+    upsert_event_record(&tx, &ev)?;
+    if !parent.is_empty() {
+        set_document_parent(&tx, &r.key, parent)?;
+    }
     audit(
         &tx,
         t,
@@ -248,6 +316,195 @@ pub fn still_active(c: &Connection, row: &crate::engine::Row, t: i64) -> R<bool>
     }))
 }
 
+pub fn save_signal_features(
+    c: &mut Connection,
+    study: &SignalStudyInput,
+    out: &SignalGenerationOutput,
+) -> R<()> {
+    let study_by_ticker: BTreeMap<&str, _> = study
+        .tickers
+        .iter()
+        .map(|t| (t.ticker.as_str(), t))
+        .collect();
+    let alpha_by_ticker: BTreeMap<&str, _> = out
+        .alpha
+        .assets
+        .iter()
+        .map(|a| (a.ticker.as_str(), a))
+        .collect();
+    let details_by_ticker: BTreeMap<&str, _> = out
+        .details
+        .iter()
+        .map(|d| (d.ticker.as_str(), d))
+        .collect();
+    let tx = c.transaction().map_err(err)?;
+    for row in &out.batch.rows {
+        let sec_id = security_id_at(&tx, &row.ticker, row.at)?;
+        save_row_features(&tx, row, Some(&sec_id), "signal-gen/0.3.0")?;
+
+        let th = study_by_ticker.get(row.ticker.as_str()).copied();
+        let alpha = alpha_by_ticker.get(row.ticker.as_str()).copied();
+        let detail = details_by_ticker.get(row.ticker.as_str()).copied();
+
+        let causal_bars: Vec<_> = th
+            .map(|item| {
+                item.bars
+                    .iter()
+                    .filter(|b| b.at <= row.at && b.close.is_finite() && b.close > 0.0)
+                    .collect()
+            })
+            .unwrap_or_default();
+        let last_bar_at = causal_bars
+            .last()
+            .map_or(row.event_at.min(row.at), |b| b.at)
+            .min(row.at);
+        let last_close = causal_bars
+            .last()
+            .map(|b| b.close)
+            .or_else(|| alpha.map(|a| a.close));
+        let adv20 = if causal_bars.is_empty() {
+            None
+        } else {
+            let tail = &causal_bars[causal_bars.len().saturating_sub(20)..];
+            let mean = tail
+                .iter()
+                .map(|b| b.amount.unwrap_or(b.close * b.volume))
+                .sum::<f64>()
+                / tail.len() as f64;
+            mean.is_finite().then_some(mean)
+        };
+        let mkt_cap = th.and_then(|item| {
+            item.market_cap.or_else(|| {
+                item.shares_outstanding
+                    .zip(last_close)
+                    .map(|(sh, px)| sh * px)
+            })
+        });
+        let realized_vol = alpha.map(|a| a.sigma_idio_daily * (252.0_f64).sqrt());
+        let sector = alpha
+            .map(|a| a.sector.clone())
+            .or_else(|| th.map(|item| item.sector.clone()));
+
+        upsert_feature(
+            &tx,
+            &sec_id,
+            &row.ticker,
+            row.at,
+            3,
+            "market",
+            "causal-bars/v1",
+            last_bar_at,
+            &json!({
+                "spot_close": last_close,
+                "mkt_cap_usd": mkt_cap,
+                "adv20": adv20,
+                "realized_vol": realized_vol,
+                "mkt_beta": alpha.map(|a| a.mkt_beta),
+                "sector": sector,
+            }),
+            &json!({
+                "spot_close": last_close.is_none(),
+                "mkt_cap_usd": mkt_cap.is_none(),
+                "adv20": adv20.is_none(),
+                "realized_vol": realized_vol.is_none(),
+                "mkt_beta": alpha.is_none(),
+                "sector": sector.is_none(),
+            }),
+        )?;
+
+        if let Some(d) = detail {
+            let ratio_score = |r: Option<f64>, s: Option<f64>| -> Option<f64> {
+                match (r, s) {
+                    (Some(rh), Some(sh)) if rh.is_finite() && sh.is_finite() => {
+                        Some(rh / sh.max(1e-4))
+                    }
+                    _ => None,
+                }
+            };
+            let ens_score = (d.ensemble_r_hat_h.is_finite() && d.ensemble_sigma_h.is_finite())
+                .then(|| d.ensemble_r_hat_h / d.ensemble_sigma_h.max(1e-4));
+            for (model_key, model_ver, r_hat, sigma, score) in [
+                (
+                    "chronos",
+                    "amazon/chronos-bolt-small",
+                    d.chronos_r_hat_h,
+                    d.chronos_sigma_h,
+                    ratio_score(d.chronos_r_hat_h, d.chronos_sigma_h),
+                ),
+                (
+                    "kronos",
+                    "NeoQuasar/Kronos-small",
+                    d.kronos_r_hat_h,
+                    d.kronos_sigma_h,
+                    ratio_score(d.kronos_r_hat_h, d.kronos_sigma_h),
+                ),
+                (
+                    "tft",
+                    crate::tft::MODEL,
+                    d.tft_r_hat_h,
+                    d.tft_sigma_h,
+                    ratio_score(d.tft_r_hat_h, d.tft_sigma_h),
+                ),
+                (
+                    "ensemble",
+                    "ensemble-v1",
+                    Some(d.ensemble_r_hat_h),
+                    Some(d.ensemble_sigma_h),
+                    ens_score,
+                ),
+            ] {
+                upsert_feature(
+                    &tx,
+                    &sec_id,
+                    &row.ticker,
+                    row.at,
+                    3,
+                    "forecast",
+                    model_ver,
+                    last_bar_at,
+                    &json!({
+                        "model_key": model_key,
+                        "score": score,
+                        "r_hat_h": r_hat,
+                        "sigma_h": sigma,
+                    }),
+                    &json!({
+                        "score": score.is_none(),
+                        "r_hat_h": r_hat.is_none(),
+                        "sigma_h": sigma.is_none(),
+                    }),
+                )?;
+            }
+        }
+        if let Some(a) = alpha {
+            let last_any = last_bar_at.max(row.event_at.min(row.at));
+            upsert_feature(
+                &tx,
+                &sec_id,
+                &row.ticker,
+                row.at,
+                3,
+                "alpha",
+                "mvo-bl/v1",
+                last_any,
+                &json!({
+                    "alpha_pure": a.alpha_pure,
+                    "alpha_daily": a.alpha_daily,
+                    "opt_weight": a.opt_weight,
+                    "option_signal": a.option_signal,
+                }),
+                &json!({
+                    "alpha_pure": !a.alpha_pure.is_finite(),
+                    "alpha_daily": !a.alpha_daily.is_finite(),
+                    "opt_weight": !a.opt_weight.is_finite(),
+                    "option_signal": !a.option_signal.is_finite(),
+                }),
+            )?;
+        }
+    }
+    tx.commit().map_err(err)
+}
+
 pub fn extend_replay(c: &Connection, ds: &mut BacktestDataset, t: i64) -> R<()> {
     ds.decisions.retain(|d| d.at <= t);
     ds.event_versions.retain(|e| {
@@ -259,28 +516,156 @@ pub fn extend_replay(c: &Connection, ds: &mut BacktestDataset, t: i64) -> R<()> 
         }) <= t
     });
     ds.outcomes.retain(|o| o.known <= t);
-    let mut books = c
-        .prepare("SELECT known,body FROM issuer_books WHERE known<=?1 ORDER BY known DESC")
+
+    let mut map_q = c
+        .prepare(
+            "SELECT security_id,cik,class,ticker,sector,size_group,aliases,subsidiaries,effective_from,effective_to,known_at,mapping_source
+             FROM issuer_map WHERE known_at<=?1 ORDER BY known_at,security_id",
+        )
         .map_err(err)?;
-    let mut end = None;
-    for row in books
-        .query_map([t], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)))
+    let mut from_issuer_map = false;
+    for row in map_q
+        .query_map([t], |r| {
+            Ok(IssuerMapping {
+                issuer_id: r.get(0)?,
+                security_id: Some(r.get(0)?),
+                cik: Some(r.get(1)?),
+                share_class: Some(r.get(2)?),
+                ticker: r.get(3)?,
+                sector: r.get::<_, String>(4).ok().filter(|s| !s.is_empty()),
+                size_group: r.get::<_, String>(5).ok().filter(|s| !s.is_empty()),
+                aliases: r.get::<_, String>(6).ok().filter(|s| !s.is_empty()),
+                subsidiaries: r.get::<_, String>(7).ok().filter(|s| !s.is_empty()),
+                effective_from: r.get(8)?,
+                effective_to: r.get::<_, Option<i64>>(9)?.filter(|&end| end <= t),
+                known_at: r.get(10)?,
+                mapping_source: Some(r.get(11)?),
+            })
+        })
         .map_err(err)?
     {
-        let (known, body) = row.map_err(err)?;
-        for m in serde_json::from_str::<Vec<Member>>(&body).map_err(err)? {
-            ds.issuer_map.push(IssuerMapping {
-                issuer_id: m.id(),
-                ticker: m.ticker,
-                known_at: known,
-                effective_from: known,
-                effective_to: end,
-                sector: Some(m.sector),
-            });
-        }
-        end = Some(known);
+        ds.issuer_map.push(row.map_err(err)?);
+        from_issuer_map = true;
     }
-    let panels: Vec<Value> = load(c, "SELECT body FROM panels ORDER BY at")?;
+    drop(map_q);
+
+    if !from_issuer_map {
+        let mut books = c
+            .prepare("SELECT known,body FROM issuer_books WHERE known<=?1 ORDER BY known DESC")
+            .map_err(err)?;
+        let mut end = None;
+        for row in books
+            .query_map([t], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)))
+            .map_err(err)?
+        {
+            let (known, body) = row.map_err(err)?;
+            for m in serde_json::from_str::<Vec<Member>>(&body).map_err(err)? {
+                ds.issuer_map.push(IssuerMapping {
+                    issuer_id: m.id(),
+                    security_id: Some(m.id()),
+                    cik: Some(m.cik),
+                    share_class: Some(m.class),
+                    ticker: m.ticker,
+                    known_at: known,
+                    effective_from: known,
+                    effective_to: end,
+                    sector: (!m.sector.is_empty()).then_some(m.sector),
+                    size_group: (!m.size.is_empty()).then_some(m.size),
+                    aliases: (!m.aliases.is_empty()).then_some(m.aliases),
+                    subsidiaries: (!m.subsidiaries.is_empty()).then_some(m.subsidiaries),
+                    mapping_source: None,
+                });
+            }
+            end = Some(known);
+        }
+    }
+
+    // Hydrate structured Section 3 event metadata when present.
+    let mut ev_q = c
+        .prepare(
+            "SELECT event_id,revision,security_id,issuer_role,event_type,stage,
+                    amount_min,amount_max,currency,comparator_hash,source_key,span_start,span_end
+             FROM events WHERE usable_at<=?1",
+        )
+        .map_err(err)?;
+    let mut ev_meta: BTreeMap<(String, i64), Value> = BTreeMap::new();
+    for row in ev_q
+        .query_map([t], |r| {
+            Ok((
+                (r.get::<_, String>(0)?, r.get::<_, i64>(1)?),
+                json!({
+                    "security_id": r.get::<_, String>(2)?,
+                    "issuer_role": r.get::<_, Option<String>>(3)?,
+                    "event_type": r.get::<_, Option<String>>(4)?,
+                    "stage": r.get::<_, Option<String>>(5)?,
+                    "amount_min": r.get::<_, Option<f64>>(6)?,
+                    "amount_max": r.get::<_, Option<f64>>(7)?,
+                    "currency": r.get::<_, Option<String>>(8)?,
+                    "comparator_hash": r.get::<_, Option<String>>(9)?,
+                    "source_key": r.get::<_, Option<String>>(10)?,
+                    "span_start": r.get::<_, Option<i64>>(11)?,
+                    "span_end": r.get::<_, Option<i64>>(12)?,
+                }),
+            ))
+        })
+        .map_err(err)?
+    {
+        let (k, v) = row.map_err(err)?;
+        ev_meta.insert(k, v);
+    }
+    drop(ev_q);
+    for ev in &mut ds.event_versions {
+        if let Some(meta) = ev_meta.get(&(ev.event_id.clone(), ev.revision)) {
+            if ev.security_id.is_none() {
+                ev.security_id = meta["security_id"].as_str().map(String::from);
+            }
+            if ev.issuer_role.is_none() {
+                ev.issuer_role = meta["issuer_role"].as_str().map(String::from);
+            }
+            if ev.event_type.is_none() {
+                ev.event_type = meta["event_type"].as_str().map(String::from);
+            }
+            if ev.stage.is_none() {
+                ev.stage = meta["stage"].as_str().map(String::from);
+            }
+            if ev.amount_min.is_none() {
+                ev.amount_min = meta["amount_min"].as_f64();
+            }
+            if ev.amount_max.is_none() {
+                ev.amount_max = meta["amount_max"].as_f64();
+            }
+            if ev.currency.is_none() {
+                ev.currency = meta["currency"].as_str().map(String::from);
+            }
+            if ev.comparator_hash.is_none() {
+                ev.comparator_hash = meta["comparator_hash"].as_str().map(String::from);
+            }
+            if ev.source_span.is_none() {
+                if let (Some(k), Some(st), Some(en)) = (
+                    meta["source_key"].as_str(),
+                    meta["span_start"].as_u64(),
+                    meta["span_end"].as_u64(),
+                ) {
+                    ev.source_span = Some(SourceSpan {
+                        key: k.into(),
+                        hash: String::new(),
+                        start: st as usize,
+                        end: en as usize,
+                    });
+                }
+            }
+        }
+    }
+
+    let mut panel_q = c
+        .prepare("SELECT body FROM panels WHERE at<=?1 ORDER BY at")
+        .map_err(err)?;
+    let panels = panel_q
+        .query_map([t], |r| r.get::<_, String>(0))
+        .map_err(err)?
+        .map(|s| serde_json::from_str::<Value>(&s.map_err(err)?).map_err(err))
+        .collect::<R<Vec<_>>>()?;
+    drop(panel_q);
     let mut frozen = BTreeMap::new();
     for panel in panels {
         let at = panel["at"].as_i64().ok_or("Missing decision time")?;
@@ -291,9 +676,127 @@ pub fn extend_replay(c: &Connection, ds: &mut BacktestDataset, t: i64) -> R<()> 
     for d in &mut ds.decisions {
         if let Some(m) = frozen.get(&(d.at, d.ticker.clone())) {
             d.issuer_id = Some(m.id());
-            d.sector = Some(m.sector.clone());
+            if !m.sector.is_empty() {
+                d.sector = Some(m.sector.clone());
+            }
         }
     }
+
+    // Replay normalized features strictly gated by decision_at <= t and last_input_at <= d.at.
+    struct FeatureRow {
+        security_id: String,
+        family: String,
+        last_input_at: i64,
+        values: Value,
+        missing: Value,
+    }
+    let mut feat_q = c
+        .prepare(
+            "SELECT security_id,ticker,decision_at,family,last_input_at,values_json,missing_json
+             FROM features WHERE decision_at<=?1 AND last_input_at<=?1
+             ORDER BY decision_at,ticker,family,model_version",
+        )
+        .map_err(err)?;
+    let mut feat_map: BTreeMap<(i64, String), Vec<FeatureRow>> = BTreeMap::new();
+    for row in feat_q
+        .query_map([t], |r| {
+            Ok((
+                r.get::<_, i64>(2)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(3)?,
+                r.get::<_, i64>(4)?,
+                r.get::<_, String>(5)?,
+                r.get::<_, String>(6)?,
+            ))
+        })
+        .map_err(err)?
+    {
+        let (dec_at, ticker, security_id, family, last_input_at, v_raw, m_raw) = row.map_err(err)?;
+        let values: Value = serde_json::from_str(&v_raw).map_err(err)?;
+        let missing: Value = serde_json::from_str(&m_raw).map_err(err)?;
+        feat_map
+            .entry((dec_at, ticker))
+            .or_default()
+            .push(FeatureRow {
+                security_id,
+                family,
+                last_input_at,
+                values,
+                missing,
+            });
+    }
+    drop(feat_q);
+    for d in &mut ds.decisions {
+        let Some(rows) = feat_map.get(&(d.at, d.ticker.clone())) else {
+            continue;
+        };
+        for f in rows {
+            if f.last_input_at > d.at {
+                continue;
+            }
+            if d.issuer_id.is_none() || d.issuer_id.as_deref() == Some(d.ticker.as_str()) {
+                d.issuer_id = Some(f.security_id.clone());
+            }
+            match f.family.as_str() {
+                "signals" if d.signals.is_none() => {
+                    let mut sigs = [None; 6];
+                    for (idx, name) in ["legal", "earnings", "footnotes", "insiders", "bdc", "forecast"]
+                        .iter()
+                        .enumerate()
+                    {
+                        if f.missing[*name] != true {
+                            sigs[idx] = f.values[*name].as_f64().filter(|x| x.is_finite());
+                        }
+                    }
+                    d.signals = Some(sigs);
+                }
+                "market" => {
+                    if d.spot_close.is_none() && f.missing["spot_close"] != true {
+                        d.spot_close = f.values["spot_close"].as_f64().filter(|x| x.is_finite());
+                    }
+                    if d.spot_at.is_none() && d.spot_close.is_some() {
+                        d.spot_at = Some(f.last_input_at);
+                    }
+                    if d.mkt_cap_usd.is_none() && f.missing["mkt_cap_usd"] != true {
+                        d.mkt_cap_usd = f.values["mkt_cap_usd"].as_f64().filter(|x| x.is_finite());
+                    }
+                    if d.adv20.is_none() && f.missing["adv20"] != true {
+                        d.adv20 = f.values["adv20"].as_f64().filter(|x| x.is_finite());
+                    }
+                    if d.realized_vol.is_none() && f.missing["realized_vol"] != true {
+                        d.realized_vol = f.values["realized_vol"].as_f64().filter(|x| x.is_finite());
+                    }
+                    if d.sector.is_none() && f.missing["sector"] != true {
+                        d.sector = f.values["sector"]
+                            .as_str()
+                            .filter(|s| !s.is_empty())
+                            .map(String::from);
+                    }
+                }
+                "forecast" => {
+                    if f.missing["score"] != true {
+                        if let (Some(k), Some(sc)) = (
+                            f.values["model_key"].as_str(),
+                            f.values["score"].as_f64().filter(|x| x.is_finite()),
+                        ) {
+                            d.models.entry(k.to_string()).or_insert(sc);
+                        }
+                    }
+                }
+                "alpha" => {
+                    if f.missing["alpha_pure"] != true {
+                        if let Some(ap) = f.values["alpha_pure"].as_f64().filter(|x| x.is_finite())
+                        {
+                            d.models.entry("alpha_pure".to_string()).or_insert(ap);
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
     ds.corporate_actions
         .extend(load::<backtest::CorporateAction>(
             c,
