@@ -99,6 +99,10 @@ On the Paper desk, **Model & schedule** controls scheduled briefs. While DeepGre
 
 To save one daily brief using the latest archived evidence and your configured Ollama model, run `./Start-Collection.command --daily-brief` on macOS or `DeepGreen.exe --env-file .env --daily-brief` on Windows. This command exits without starting the scheduler. Open **Local agent** to read the result.
 
+## Run Tempus v3.1
+
+The [T2-17 package](Models/Tempus_tft/v3.1/README.md) includes the weights, input requirements and validation limits. Use `--tft-v31-check Models/Tempus_tft` for a numerical check or `--tft-v31-run Models/Tempus_tft INPUT.json OUTPUT.json` for daily-bar inference. The file-based ensemble accepts `--generate-signals-v31 INPUT.json OUTPUT.json [MODELS_DIR]`. Existing commands and scheduled jobs keep v3.
+
 ## Run the original TFT
 
 The native runner embeds the [inference configuration](Models/Tempus_tft/onnx_bundle/config.yaml). It requires Rust 1.88 or later to build. The optional CPU ONNX Runtime library is loaded only for model execution. The archives include `libonnxruntime.dylib` for Mac or the runtime DLLs for Windows. For a source build, place the matching CPU runtime (1.22.1) beside the executable or point `DG_ORT_LIBRARY` to its absolute path. Keep the [original graph](Models/Tempus_tft/tft_20250628_122613_6d872b_fp8.onnx) in `Models/Tempus_tft`.

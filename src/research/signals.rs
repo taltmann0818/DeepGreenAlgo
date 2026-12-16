@@ -3,6 +3,8 @@
 //! beta/sector/SMB neutralization, Black-Litterman + constrained MVO optimization,
 //! Section 6 American option selection/pricing, and DeepGreen ledger batch emission.
 
+mod tempus_v31;
+
 use crate::{
     alpaca::{Api, Paper},
     alpha::{
@@ -107,6 +109,8 @@ pub struct SignalStudyInput {
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct SignalGenConfig {
+    #[serde(skip)]
+    pub tempus_v31: bool,
     pub local_reviews: BTreeSet<String>,
     pub horizon: usize,
     pub kronos_samples: usize,
@@ -125,6 +129,7 @@ pub struct SignalGenConfig {
 impl Default for SignalGenConfig {
     fn default() -> Self {
         Self {
+            tempus_v31: false,
             local_reviews: BTreeSet::new(),
             horizon: 3,
             kronos_samples: 2,
@@ -392,6 +397,18 @@ fn build_causal_tft_row(
     schema: &tft::Schema,
     scaler: &BTreeMap<String, FeatureScaleEntry>,
 ) -> R<tft::Prepared> {
+    let event = item.event.as_ref().filter(|e| e.event_at <= as_of);
+    build_tft_features(item, bars, schema, scaler, event, &SessionCalendar::default())
+}
+
+fn build_tft_features(
+    item: &TickerHistoryInput,
+    bars: &[&OhlcvBar],
+    schema: &tft::Schema,
+    scaler: &BTreeMap<String, FeatureScaleEntry>,
+    event: Option<&EventEvidenceInput>,
+    cal: &SessionCalendar,
+) -> R<tft::Prepared> {
     let n = bars.len();
     if n < tft::ENCODER {
         return Err(format!(
@@ -468,9 +485,6 @@ fn build_causal_tft_row(
             100.0 * (closes[t] - lo) / span
         }
     };
-
-    // Event context (strictly <= t)
-    let event = item.event.as_ref().filter(|e| e.event_at <= as_of);
 
     // Precompute raw encoder feature matrix [ENCODER][WIDTH]
     let width = tft::WIDTH;
@@ -660,7 +674,6 @@ fn build_causal_tft_row(
     }
 
     // Strictly causal decoder tensor (known calendar day_of_week for target horizon; zero future returns/unknowns)
-    let cal = SessionCalendar::default();
     let last_bar = bars[n - 1];
     let last_enc_norm = enc_cont[tft::ENCODER - 1].clone();
     let mut dec_cont = vec![vec![0.0_f32; width]; tft::DECODER];
@@ -1031,7 +1044,17 @@ pub fn generate_signals_with_progress(
     let tft_dir = tft::resolve_tft_dir(&models_root);
     let mut tft_preds: Vec<Option<(f64, f64)>> = vec![None; n_tickers];
     on_progress("tempus-tft", 0, n_tickers, "");
-    if let Ok(graph_bytes) = tft::model_bytes(&tft_dir) {
+    if cfg.tempus_v31 {
+        if live_options.is_some() || cfg.horizon != tft::DECODER {
+            return Err("Tempus v3.1 requires file input and a three-session horizon".into());
+        }
+        let predictions = tempus_v31::predict(input, &tft_dir)?;
+        for (slot, pred) in tft_preds.iter_mut().zip(predictions) {
+            *slot = Some((pred.log_return_h3, pred.sigma_h3));
+        }
+        models_used.push("tempus-v3.1-t2-17".into());
+        on_progress("tempus-tft", n_tickers, n_tickers, "");
+    } else if let Ok(graph_bytes) = tft::model_bytes(&tft_dir) {
         if tft::ort_available() {
             let prep_id = if scaler.is_empty() {
                 "deepgreen-causal-window-v1".to_string()
@@ -2388,6 +2411,10 @@ fn live_summary(output:&SignalGenerationOutput,indicative:bool)->Value {
 
 pub fn run(args: &[String]) -> R<bool> {
     match args.first().map(String::as_str) {
+        Some("--tft-v31-check" | "--tft-v31-run") => {
+            tempus_v31::run(args)?;
+            Ok(true)
+        }
         Some("--models-check") => {
             let explicit = args.get(1).map(Path::new);
             let res = models_check(explicit)?;
@@ -2406,13 +2433,17 @@ pub fn run(args: &[String]) -> R<bool> {
             println!("Wrote example 6-symbol SignalStudyInput to {}.", path.display());
             Ok(true)
         }
-        Some("--generate-signals") => {
+        Some("--generate-signals" | "--generate-signals-v31") => {
             let input_path = args.get(1).ok_or("Use --generate-signals INPUT.json OUTPUT.json [MODELS_DIR]")?;
             let output_path = args.get(2).ok_or("Use --generate-signals INPUT.json OUTPUT.json [MODELS_DIR]")?;
             let models_dir = args.get(3).map(Path::new);
             let bytes = fs::read(input_path).map_err(err)?;
             let study: SignalStudyInput = serde_json::from_slice(&bytes).map_err(err)?;
-            let result = generate_signals(&study, models_dir, &SignalGenConfig::default())?;
+            let cfg = SignalGenConfig {
+                tempus_v31: args[0] == "--generate-signals-v31",
+                ..Default::default()
+            };
+            let result = generate_signals(&study, models_dir, &cfg)?;
             let encoded = serde_json::to_vec_pretty(&result).map_err(err)?;
             fs::OpenOptions::new()
                 .write(true)

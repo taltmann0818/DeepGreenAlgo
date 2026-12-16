@@ -301,7 +301,7 @@ pub fn model_bytes(root: &Path) -> R<Vec<u8>> {
     Ok(bytes)
 }
 
-pub fn score_predictions(b: &Batch, schema: &Schema, bytes: &[u8]) -> R<Vec<TftPrediction>> {
+pub(crate) fn session(bytes: &[u8]) -> R<Session> {
     let lib = library()?;
     ort::init_from(&lib).map_err(err)?.commit();
     // On Linux/Windows, a dynamically loaded library can tear down its C++ globals
@@ -313,12 +313,16 @@ pub fn score_predictions(b: &Batch, schema: &Schema, bytes: &[u8]) -> R<Vec<TftP
             std::sync::OnceLock::new();
         let _ = PROCESS_ENV.set(ort::environment::Environment::current().map_err(err)?);
     }
-    let mut session = Session::builder()
+    Session::builder()
         .map_err(err)?
         .with_intra_threads(2)
         .map_err(err)?
         .commit_from_memory(bytes)
-        .map_err(err)?;
+        .map_err(err)
+}
+
+pub fn score_predictions(b: &Batch, schema: &Schema, bytes: &[u8]) -> R<Vec<TftPrediction>> {
+    let mut session = session(bytes)?;
     let n = b.rows.len();
     let mut enc = Vec::with_capacity(n * ENCODER * WIDTH);
     let mut dec = Vec::with_capacity(n * DECODER * WIDTH);

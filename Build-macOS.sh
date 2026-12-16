@@ -19,6 +19,7 @@ xcrun lipo "$exe" -verify_arch arm64
 "$exe" --self-test
 if [[ -n "${DG_ORT_LIBRARY:-}" || -f "$(dirname "$exe")/libonnxruntime.dylib" ]]; then
     "$exe" --tft-check Models/Tempus_tft
+    "$exe" --no-env --tft-v31-check Models/Tempus_tft
     if [[ -f Models/Kronos-small.safetensors && -f Models/chronos-bolt-small.safetensors ]]; then
         "$exe" --models-check Models >/dev/null
     fi
