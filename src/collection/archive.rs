@@ -683,6 +683,7 @@ pub fn extend_replay(c: &Connection, ds: &mut BacktestDataset, t: i64) -> R<()> 
     }
 
     // Replay normalized features strictly gated by decision_at <= t and last_input_at <= d.at.
+    #[derive(Clone)]
     struct FeatureRow {
         security_id: String,
         family: String,
@@ -698,6 +699,8 @@ pub fn extend_replay(c: &Connection, ds: &mut BacktestDataset, t: i64) -> R<()> 
         )
         .map_err(err)?;
     let mut feat_map: BTreeMap<(i64, String), Vec<FeatureRow>> = BTreeMap::new();
+    let mut baseline_by_sec: BTreeMap<String, Vec<FeatureRow>> = BTreeMap::new();
+    let mut baseline_by_ticker: BTreeMap<String, Vec<FeatureRow>> = BTreeMap::new();
     for row in feat_q
         .query_map([t], |r| {
             Ok((
@@ -715,84 +718,116 @@ pub fn extend_replay(c: &Connection, ds: &mut BacktestDataset, t: i64) -> R<()> 
         let (dec_at, ticker, security_id, family, last_input_at, v_raw, m_raw) = row.map_err(err)?;
         let values: Value = serde_json::from_str(&v_raw).map_err(err)?;
         let missing: Value = serde_json::from_str(&m_raw).map_err(err)?;
-        feat_map
-            .entry((dec_at, ticker))
-            .or_default()
-            .push(FeatureRow {
-                security_id,
-                family,
-                last_input_at,
-                values,
-                missing,
-            });
+        let item = FeatureRow {
+            security_id: security_id.clone(),
+            family: family.clone(),
+            last_input_at,
+            values,
+            missing,
+        };
+        if family.starts_with("baseline_") {
+            baseline_by_sec.entry(security_id).or_default().push(item.clone());
+            baseline_by_ticker.entry(ticker).or_default().push(item);
+        } else {
+            feat_map.entry((dec_at, ticker)).or_default().push(item);
+        }
     }
     drop(feat_q);
     for d in &mut ds.decisions {
-        let Some(rows) = feat_map.get(&(d.at, d.ticker.clone())) else {
-            continue;
-        };
-        for f in rows {
-            if f.last_input_at > d.at {
-                continue;
-            }
-            if d.issuer_id.is_none() || d.issuer_id.as_deref() == Some(d.ticker.as_str()) {
-                d.issuer_id = Some(f.security_id.clone());
-            }
-            match f.family.as_str() {
-                "signals" if d.signals.is_none() => {
-                    let mut sigs = [None; 6];
-                    for (idx, name) in ["legal", "earnings", "footnotes", "insiders", "bdc", "forecast"]
-                        .iter()
-                        .enumerate()
-                    {
-                        if f.missing[*name] != true {
-                            sigs[idx] = f.values[*name].as_f64().filter(|x| x.is_finite());
-                        }
-                    }
-                    d.signals = Some(sigs);
+        if let Some(rows) = feat_map.get(&(d.at, d.ticker.clone())) {
+            for f in rows {
+                if f.last_input_at > d.at {
+                    continue;
                 }
-                "market" => {
-                    if d.spot_close.is_none() && f.missing["spot_close"] != true {
-                        d.spot_close = f.values["spot_close"].as_f64().filter(|x| x.is_finite());
-                    }
-                    if d.spot_at.is_none() && d.spot_close.is_some() {
-                        d.spot_at = Some(f.last_input_at);
-                    }
-                    if d.mkt_cap_usd.is_none() && f.missing["mkt_cap_usd"] != true {
-                        d.mkt_cap_usd = f.values["mkt_cap_usd"].as_f64().filter(|x| x.is_finite());
-                    }
-                    if d.adv20.is_none() && f.missing["adv20"] != true {
-                        d.adv20 = f.values["adv20"].as_f64().filter(|x| x.is_finite());
-                    }
-                    if d.realized_vol.is_none() && f.missing["realized_vol"] != true {
-                        d.realized_vol = f.values["realized_vol"].as_f64().filter(|x| x.is_finite());
-                    }
-                    if d.sector.is_none() && f.missing["sector"] != true {
-                        d.sector = f.values["sector"]
-                            .as_str()
-                            .filter(|s| !s.is_empty())
-                            .map(String::from);
-                    }
+                if d.issuer_id.is_none() || d.issuer_id.as_deref() == Some(d.ticker.as_str()) {
+                    d.issuer_id = Some(f.security_id.clone());
                 }
-                "forecast" => {
-                    if f.missing["score"] != true {
-                        if let (Some(k), Some(sc)) = (
-                            f.values["model_key"].as_str(),
-                            f.values["score"].as_f64().filter(|x| x.is_finite()),
-                        ) {
-                            d.models.entry(k.to_string()).or_insert(sc);
-                        }
-                    }
-                }
-                "alpha" => {
-                    if f.missing["alpha_pure"] != true {
-                        if let Some(ap) = f.values["alpha_pure"].as_f64().filter(|x| x.is_finite())
+                match f.family.as_str() {
+                    "signals" if d.signals.is_none() => {
+                        let mut sigs = [None; 6];
+                        for (idx, name) in ["legal", "earnings", "footnotes", "insiders", "bdc", "forecast"]
+                            .iter()
+                            .enumerate()
                         {
-                            d.models.entry("alpha_pure".to_string()).or_insert(ap);
+                            if f.missing[*name] != true {
+                                sigs[idx] = f.values[*name].as_f64().filter(|x| x.is_finite());
+                            }
+                        }
+                        d.signals = Some(sigs);
+                    }
+                    "market" => {
+                        if d.spot_close.is_none() && f.missing["spot_close"] != true {
+                            d.spot_close = f.values["spot_close"].as_f64().filter(|x| x.is_finite());
+                        }
+                        if d.spot_at.is_none() && d.spot_close.is_some() {
+                            d.spot_at = Some(f.last_input_at);
+                        }
+                        if d.mkt_cap_usd.is_none() && f.missing["mkt_cap_usd"] != true {
+                            d.mkt_cap_usd = f.values["mkt_cap_usd"].as_f64().filter(|x| x.is_finite());
+                        }
+                        if d.adv20.is_none() && f.missing["adv20"] != true {
+                            d.adv20 = f.values["adv20"].as_f64().filter(|x| x.is_finite());
+                        }
+                        if d.realized_vol.is_none() && f.missing["realized_vol"] != true {
+                            d.realized_vol = f.values["realized_vol"].as_f64().filter(|x| x.is_finite());
+                        }
+                        if d.sector.is_none() && f.missing["sector"] != true {
+                            d.sector = f.values["sector"]
+                                .as_str()
+                                .filter(|s| !s.is_empty())
+                                .map(String::from);
                         }
                     }
+                    "forecast" => {
+                        if f.missing["score"] != true {
+                            if let (Some(k), Some(sc)) = (
+                                f.values["model_key"].as_str(),
+                                f.values["score"].as_f64().filter(|x| x.is_finite()),
+                            ) {
+                                d.models.entry(k.to_string()).or_insert(sc);
+                            }
+                        }
+                    }
+                    "alpha" => {
+                        if f.missing["alpha_pure"] != true {
+                            if let Some(ap) = f.values["alpha_pure"].as_f64().filter(|x| x.is_finite())
+                            {
+                                d.models.entry("alpha_pure".to_string()).or_insert(ap);
+                            }
+                        }
+                    }
+                    _ => {}
                 }
-                _ => {}
+            }
+        }
+        if d.issuer_id.is_none() {
+            if let Some(m) = ds.issuer_map.iter().rfind(|m| {
+                m.known_at <= d.at
+                    && m.effective_from <= d.at
+                    && m.effective_to.is_none_or(|end| d.at < end)
+                    && m.ticker == d.ticker
+            }) {
+                d.issuer_id = Some(m.security_id.as_deref().unwrap_or(&m.issuer_id).to_string());
+            }
+        }
+        let brows = d
+            .issuer_id
+            .as_deref()
+            .and_then(|sid| baseline_by_sec.get(sid))
+            .or_else(|| baseline_by_ticker.get(&d.ticker));
+        if let Some(brows) = brows {
+            for f in brows.iter().rev() {
+                if f.last_input_at <= d.at
+                    && d.at - f.last_input_at <= 172_800
+                    && f.missing["score"] != true
+                {
+                    if let (Some(k), Some(sc)) = (
+                        f.values["model_key"].as_str(),
+                        f.values["score"].as_f64().filter(|x| x.is_finite()),
+                    ) {
+                        d.models.entry(k.to_string()).or_insert(sc);
+                    }
+                }
             }
         }
     }

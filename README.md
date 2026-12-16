@@ -69,6 +69,7 @@ dg=./target/aarch64-apple-darwin/release/DeepGreen
 "$dg" --env-file .env --check-options indicative AAPL,F
 "$dg" --env-file .env --generate-signals-live AAPL,AMD,F,MSFT --summary --feed indicative
 "$dg" --screen-report
+"$dg" --baselines-report
 "$dg" --paper-health
 ```
 
@@ -143,7 +144,7 @@ DeepGreen includes a point-in-time historical replay engine implementing the res
 ./DeepGreen --backtest-verify examples/backtest.json --max-open-positions 3
 ```
 
-- **Read-only MCP and local agent**. Launch `./DeepGreen --mcp [--data PATH]` for a stdio JSON-RPC 2.0 MCP server exposing `run_backtest`, `verify_backtest_chronology`, `list_backtest_runs`, `get_backtest_run`, `price_option_scenario`, `get_research_summary` and `read_wandb_skill`. In **Local agent**, **Backtest audit** can use these tools through local Ollama. Pass `{}` to `read_wandb_skill` to list embedded documents, then request a page with `{"document":"wandb-autoresearch/SKILL.md","offset":0}`. Follow `next_offset` until null. Simulated historical fills live in isolated SQLite tables (`backtest_runs`, `backtest_trades`) and never enter Alpaca order or fill tables.
+- **Read-only MCP, causal baselines and prospective capture**. Launch `./DeepGreen --mcp [--data PATH]` for a stdio JSON-RPC 2.0 MCP server exposing `run_backtest`, `verify_backtest_chronology`, `list_backtest_runs`, `get_backtest_run`, `price_option_scenario`, `get_research_summary`, `run_baseline_audit`, `get_quote_capture_summary` and `read_wandb_skill` (plus `deepgreen://capture/summary`). In **Local agent**, **Backtest audit** can use these tools through local Ollama. Pass `{}` to `read_wandb_skill` to list embedded documents, then request a page with `{"document":"wandb-autoresearch/SKILL.md","offset":0}`. Follow `next_offset` until null. In **Filings**, **Run baselines** evaluates Section 4A/4B/4C baselines into isolated `features` without auto-verifying rows, and **Backtest** compares 3-session vs 10-session continuation alongside Zero, Gap-only, and Sector momentum baselines. `--screen-report` includes `prospective_capture` quantifying `$10` budget (`ask <= $0.09`) contracts strictly by feed (`opra` vs `indicative`). Simulated historical fills live in isolated SQLite tables (`backtest_runs`, `backtest_trades`) and never enter Alpaca order or fill tables.
 
 ## Research boundaries
 

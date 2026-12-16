@@ -123,6 +123,24 @@ pub fn tool_definitions() -> Value {
                     "as_of": { "type": "integer" }
                 }
             }
+        },
+        {
+            "name": "get_quote_capture_summary",
+            "description": "Read prospective quote capture quantification strictly separated by feed (OPRA vs indicative), including timestamp freshness, IEX skew, quality rejections, and how many contracts fit the $10 budget (ask <= $0.09).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {}
+            }
+        },
+        {
+            "name": "run_baseline_audit",
+            "description": "Read-only Section 4A/4B/4C evaluation of Litigation, Financial Statement Footnotes, and Earnings SUE baselines across archived SEC documents up to as_of. Never verifies filings or touches Alpaca Paper.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "as_of": { "type": "integer" }
+                }
+            }
         }
     ])
 }
@@ -217,6 +235,7 @@ pub fn compact_report(report: &BacktestReport) -> Value {
         "quarantined_events": report.quarantined_events,
         "underlying_research": report.underlying_research,
         "model_comparison": report.model_comparison,
+        "horizon_10_comparison": report.horizon_10_comparison,
         "capped_ledger": trim_ledger(&report.capped_ledger),
         "uncapped_ledger": trim_ledger(&report.uncapped_ledger),
         "walk_forward": report.walk_forward,
@@ -282,6 +301,16 @@ pub fn call_tool(app: &App, name: &str, args: &Value) -> R<Value> {
                 "boundary": "Read-only research summary. No broker or order tools exposed."
             }))
         }
+        "get_quote_capture_summary" => {
+            let db = app.db()?;
+            crate::screen::report(&db.conn)
+        }
+        "run_baseline_audit" => {
+            let t = args["as_of"].as_i64().unwrap_or(app.time()?);
+            let db = app.db()?;
+            let rep = crate::baselines::evaluate_workspace(&db.conn, t)?;
+            serde_json::to_value(rep).map_err(err)
+        }
         _ => Err(format!("Unknown read-only MCP tool: {name}")),
     }
 }
@@ -305,6 +334,16 @@ fn read_resource(app: &App, uri: &str) -> R<Value> {
         }
         "deepgreen://research/summary" => {
             let res = call_tool(app, "get_research_summary", &json!({}))?;
+            Ok(json!({
+                "contents": [{
+                    "uri": uri,
+                    "mimeType": "application/json",
+                    "text": serde_json::to_string_pretty(&res).map_err(err)?
+                }]
+            }))
+        }
+        "deepgreen://capture/summary" => {
+            let res = call_tool(app, "get_quote_capture_summary", &json!({}))?;
             Ok(json!({
                 "contents": [{
                     "uri": uri,
@@ -379,6 +418,11 @@ pub fn handle_jsonrpc(app: &App, req: &Value) -> Option<Value> {
                     "mimeType": "application/json"
                 },
                 {
+                    "uri": "deepgreen://capture/summary",
+                    "name": "Prospective Quote Capture & $10 Affordability Summary",
+                    "mimeType": "application/json"
+                },
+                {
                     "uri": "deepgreen://implementation-notes/boundaries",
                     "name": "DeepGreen Research Boundaries",
                     "mimeType": "text/plain"
@@ -443,7 +487,35 @@ mod tests {
         assert!(names.contains(&"read_wandb_skill"));
         assert!(names.contains(&"verify_backtest_chronology"));
         assert!(names.contains(&"price_option_scenario"));
+        assert!(names.contains(&"get_quote_capture_summary"));
+        assert!(names.contains(&"run_baseline_audit"));
         assert!(!names.iter().any(|n| n.contains("order") || n.contains("buy") || n.contains("sell")));
+
+        let cap_res = handle_jsonrpc(
+            &app,
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 10,
+                "method": "tools/call",
+                "params": { "name": "get_quote_capture_summary", "arguments": {} }
+            }),
+        )
+        .unwrap();
+        assert_eq!(cap_res["result"]["isError"], false);
+        assert_eq!(cap_res["result"]["structuredContent"]["prospective_capture"]["max_ask_cents"], 9);
+
+        let base_res = handle_jsonrpc(
+            &app,
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 11,
+                "method": "tools/call",
+                "params": { "name": "run_baseline_audit", "arguments": {} }
+            }),
+        )
+        .unwrap();
+        assert_eq!(base_res["result"]["isError"], false);
+        assert_eq!(base_res["result"]["structuredContent"]["documents_scanned"], 0);
 
         let price_res = handle_jsonrpc(
             &app,

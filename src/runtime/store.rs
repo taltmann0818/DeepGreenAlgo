@@ -751,6 +751,15 @@ impl Store {
         });
         let briefs: Vec<Value> =
             load(&self.conn, "SELECT v FROM briefs ORDER BY id DESC LIMIT 14")?;
+        let prospective_capture = crate::market::cached_capture_report(&self.conn)?;
+        let baseline_features: i64 = self
+            .conn
+            .query_row(
+                "SELECT count(*) FROM features WHERE family LIKE 'baseline_%'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap_or(0);
         Ok(json!({
             "at":t,
             "demo":self.demo,
@@ -764,6 +773,8 @@ impl Store {
             "research":research(&data,t),
             "filings":self.filings()?,
             "archive":crate::archive_schema::status(&self.conn)?,
+            "prospective_capture":prospective_capture,
+            "baseline_features":baseline_features,
             "briefs":briefs,
             "log":self.logs()?,
             "config":config,

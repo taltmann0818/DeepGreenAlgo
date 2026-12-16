@@ -94,6 +94,9 @@ pub fn init(c: &Connection) -> R<()> {
         PRIMARY KEY(security_id, decision_at, horizon, family, model_version)
     );
     CREATE INDEX IF NOT EXISTS features_decision ON features(decision_at, ticker);
+    CREATE TABLE IF NOT EXISTS company_facts(cik TEXT PRIMARY KEY, retrieved INTEGER NOT NULL, body TEXT NOT NULL);
+    CREATE TABLE IF NOT EXISTS company_facts_versions(cik TEXT NOT NULL, retrieved INTEGER NOT NULL, body TEXT NOT NULL, PRIMARY KEY(cik, retrieved));
+    CREATE INDEX IF NOT EXISTS company_facts_ver_idx ON company_facts_versions(cik, retrieved DESC);
     CREATE INDEX IF NOT EXISTS filing_order ON filings(t DESC,k DESC);
     ").map_err(err)
 }
@@ -599,6 +602,42 @@ pub fn upsert_feature(
     )
     .map_err(err)?;
     Ok(())
+}
+
+pub fn upsert_company_facts(c: &Connection, cik: &str, retrieved: i64, body: &Value) -> R<()> {
+    let norm = format!("{cik:0>10}");
+    let raw = body.to_string();
+    c.execute(
+        "INSERT OR REPLACE INTO company_facts(cik, retrieved, body) VALUES(?1, ?2, ?3)",
+        params![norm, retrieved, raw],
+    )
+    .map_err(err)?;
+    c.execute(
+        "INSERT OR REPLACE INTO company_facts_versions(cik, retrieved, body) VALUES(?1, ?2, ?3)",
+        params![norm, retrieved, raw],
+    )
+    .map_err(err)?;
+    Ok(())
+}
+
+pub fn company_facts_at(c: &Connection, cik: &str, as_of: i64) -> Option<Value> {
+    let norm = format!("{cik:0>10}");
+    let body: Option<String> = c
+        .query_row(
+            "SELECT body FROM company_facts_versions WHERE cik=?1 AND retrieved<=?2 ORDER BY retrieved DESC LIMIT 1",
+            params![norm, as_of],
+            |r| r.get(0),
+        )
+        .ok()
+        .or_else(|| {
+            c.query_row(
+                "SELECT body FROM company_facts WHERE cik=?1 AND retrieved<=?2",
+                params![norm, as_of],
+                |r| r.get(0),
+            )
+            .ok()
+        });
+    body.and_then(|s| serde_json::from_str(&s).ok())
 }
 
 pub fn security_id_at(c: &Connection, ticker: &str, t: i64) -> R<String> {

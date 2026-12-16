@@ -304,6 +304,9 @@ pub fn poll(app: &App) -> R<String> {
         }
     }
     let docs = if cfg.archive { drain(app, &cfg)? } else { 0 };
+    if cfg.archive {
+        let _ = refresh_company_facts(app, &cfg);
+    }
     if failures > 0 {
         return Err(format!(
             "{failures} source failures. Check coverage. Saved {n} filings and {docs} documents."
@@ -311,6 +314,68 @@ pub fn poll(app: &App) -> R<String> {
     }
     put(&app.db()?.conn, "last_sec", &now())?;
     Ok(format!("{n} new filings · {docs} archived submissions"))
+}
+
+fn refresh_company_facts(app: &App, cfg: &Settings) -> R<usize> {
+    let t_now = now();
+    let cutoff = t_now - 7 * 86400;
+    let retry_cutoff = t_now - 86400;
+    let mut candidates: Vec<(i64, String)> = Vec::new();
+    {
+        let db = app.db()?;
+        let uniq: BTreeSet<String> = cfg.ciks.iter().map(|c| format!("{c:0>10}")).collect();
+        for norm in uniq {
+            let prev: Option<i64> = db
+                .conn
+                .query_row(
+                    "SELECT retrieved FROM company_facts WHERE cik=?1",
+                    [&norm],
+                    |r| r.get(0),
+                )
+                .ok();
+            if prev.is_some_and(|t| t >= cutoff) {
+                continue;
+            }
+            let src = format!("Facts {norm}");
+            let last_attempt: Option<i64> = db
+                .conn
+                .query_row(
+                    "SELECT attempt FROM coverage WHERE source=?1",
+                    [&src],
+                    |r| r.get(0),
+                )
+                .ok();
+            if last_attempt.is_some_and(|a| a >= retry_cutoff) {
+                continue;
+            }
+            candidates.push((last_attempt.unwrap_or(0), norm));
+        }
+    }
+    candidates.sort();
+    candidates.truncate(5);
+
+    let mut updated = 0usize;
+    for (_, cik) in candidates {
+        if !app.db()?.config()?.archive {
+            break;
+        }
+        let src = format!("Facts {cik}");
+        let res = sec_bytes(
+            &format!("https://data.sec.gov/api/xbrl/companyfacts/CIK{cik}.json"),
+            cfg,
+        )
+        .and_then(|raw| {
+            let body = serde_json::from_slice::<Value>(&raw).map_err(err)?;
+            crate::archive_schema::upsert_company_facts(&app.db()?.conn, &cik, now(), &body)
+        });
+        let _ = mark(&app.db()?.conn, &src, now(), res.as_ref().err().map(String::as_str));
+        match res {
+            Ok(()) => updated += 1,
+            Err(e) if e.contains("429") || e.contains("403") => break,
+            Err(_) => {}
+        }
+    }
+    Ok(updated)
 }
 
 #[cfg(test)]
