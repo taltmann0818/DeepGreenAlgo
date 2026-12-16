@@ -2839,7 +2839,7 @@ fn backtest_tab<'a>(app: &'a DesktopApp, p: GlassPalette) -> Element<'a, Message
     head_actions.push(
         capsule_btn(
             p,
-            "Verify chronology",
+            "Verify sample",
             BtnKind::Default,
             (!app.bt_busy).then_some(Message::VerifyBacktest),
             false,
@@ -2856,7 +2856,7 @@ fn backtest_tab<'a>(app: &'a DesktopApp, p: GlassPalette) -> Element<'a, Message
     let head = page_head(
         p,
         "Historical backtest",
-        "Point-in-time replay, dual $500-capped vs uncapped ledgers, and Section 8 validation.".into(),
+        "Compare capped and uncapped simulations without changing Paper settings.".into(),
         head_actions,
     );
 
@@ -2877,10 +2877,26 @@ fn backtest_tab<'a>(app: &'a DesktopApp, p: GlassPalette) -> Element<'a, Message
     .spacing(4)
     .width(Length::FillPortion(1));
 
+    let preview = match bt.to_config() {
+        Ok(cfg) => {
+            let cash = cfg.starting_cash_cents;
+            let budget = cfg.capped_entry_budget(cash, cash);
+            let premium = (budget - cfg.reserve_cents).min(cash - cfg.fee_cents_per_contract);
+            if premium < 100 {
+                format!("Opening budget {} · No standard contract fits after the reserve and cash checks.", fmt_cents(budget))
+            } else {
+                format!(
+                    "Capped ledger at start · {} per entry · {} available for premium · Max ask {} per share",
+                    fmt_cents(budget), fmt_cents(premium), fmt_cents(premium / 100),
+                )
+            }
+        }
+        Err(message) => message,
+    };
     let bt_form_card = padded_card(
         p,
         "Replay parameters & controls",
-        "Point-in-time frozen decisions, standard 100-share options, and Section 8 validation.",
+        preview,
         Some(
             tag_pill(
                 p,
@@ -2894,13 +2910,19 @@ fn backtest_tab<'a>(app: &'a DesktopApp, p: GlassPalette) -> Element<'a, Message
                 row![
                     labeled_input(p, "Cap ($)", &bt.cap_dollars, "500", |s| Message::UpdateBtForm(BtFormField::Cap(s))),
                     labeled_input(p, "Start cash ($)", &bt.starting_cash_dollars, "500", |s| Message::UpdateBtForm(BtFormField::StartCash(s))),
-                    labeled_input(p, "Hold sessions", &bt.hold_sessions, "3", |s| Message::UpdateBtForm(BtFormField::HoldSessions(s))),
-                    labeled_input(p, "Delay (sec)", &bt.approval_delay_secs, "0", |s| Message::UpdateBtForm(BtFormField::DelaySecs(s))),
-                    labeled_input(p, "Spread mult", &bt.spread_multiplier, "1.0", |s| Message::UpdateBtForm(BtFormField::SpreadMult(s))),
+                    labeled_input(p, "Entry budget (%)", &bt.budget_percent, "0.1–100", |s| Message::UpdateBtForm(BtFormField::BudgetPercent(s))),
+                    labeled_input(p, "Reserve ($)", &bt.reserve_dollars, "0–1,000", |s| Message::UpdateBtForm(BtFormField::ReserveDollars(s))),
+                    labeled_input(p, "Max positions", &bt.max_open_positions, "1–50", |s| Message::UpdateBtForm(BtFormField::MaxPositions(s))),
                 ]
                 .spacing(10),
                 row![
+                    labeled_input(p, "Hold sessions", &bt.hold_sessions, "3", |s| Message::UpdateBtForm(BtFormField::HoldSessions(s))),
+                    labeled_input(p, "Delay (sec)", &bt.approval_delay_secs, "0", |s| Message::UpdateBtForm(BtFormField::DelaySecs(s))),
+                    labeled_input(p, "Spread mult", &bt.spread_multiplier, "1.0", |s| Message::UpdateBtForm(BtFormField::SpreadMult(s))),
                     labeled_input(p, "Fee / ctr ($)", &bt.fee_dollars, "0.65", |s| Message::UpdateBtForm(BtFormField::FeeDollars(s))),
+                ]
+                .spacing(10),
+                row![
                     labeled_input(p, "Random ctrls", &bt.random_controls, "1000", |s| Message::UpdateBtForm(BtFormField::RandomCtrls(s))),
                     labeled_input(p, "Bootstrap", &bt.bootstrap_iters, "1000", |s| Message::UpdateBtForm(BtFormField::Bootstrap(s))),
                     labeled_input(p, "Data cost ($)", &bt.research_expense_dollars, "0", |s| Message::UpdateBtForm(BtFormField::ResearchCost(s))),
@@ -3020,6 +3042,69 @@ fn backtest_tab<'a>(app: &'a DesktopApp, p: GlassPalette) -> Element<'a, Message
     page.into()
 }
 
+fn equity_series(
+    ledger: &crate::backtest::PortfolioLedgerSummary,
+    markers: &mut Vec<glass::TradeMarker>,
+) -> Vec<EquitySample> {
+    let points: Vec<_> = ledger
+        .equity_curve
+        .iter()
+        .map(|pt| EquitySample {
+            at: pt.at,
+            ret_pct: (pt.equity_cents - ledger.starting_cash_cents) as f64
+                / ledger.starting_cash_cents.max(1) as f64
+                * 100.0,
+        })
+        .collect();
+    for (trade_index, trade) in ledger.trades.iter().enumerate() {
+        let mut mark = |at, buy| {
+            markers.push(glass::TradeMarker {
+                at,
+                ret_pct: glass::return_at(&points, at).unwrap_or_default(),
+                buy,
+                capped: ledger.capped,
+                trade_index,
+            });
+        };
+        mark(trade.entry_at, true);
+        // An end-of-window mark or an expiration settlement is not a sale.
+        if let Some(at) = trade.exit_at.filter(|_| trade.exit_reason != "expiration") {
+            mark(at, false);
+        }
+    }
+    points
+}
+
+fn fill_description(marker: &glass::TradeMarker, trade: &crate::backtest::SimTrade) -> String {
+    let ledger = if marker.capped { "Capped" } else { "Uncapped" };
+    let (side, price, extra) = if marker.buy {
+        (
+            "Buy",
+            trade.entry_ask_cents,
+            format!("Premium {}", fmt_cents(trade.entry_debit_cents)),
+        )
+    } else {
+        (
+            "Sell",
+            trade.exit_bid_cents,
+            format!(
+                "Net {} · {}",
+                fmt_cents(trade.net_pnl_cents),
+                trade.exit_reason.replace('_', " ")
+            ),
+        )
+    };
+    format!(
+        "{} · {ledger} #{} · {side} {} × {}\n{} @ {} · {extra}",
+        fmt_dt(marker.at),
+        trade.seq,
+        trade.contracts,
+        trade.ticker,
+        trade.option_symbol,
+        fmt_cents(price),
+    )
+}
+
 fn backtest_report_sections<'a>(
     app: &'a DesktopApp,
     r: &'a BacktestReport,
@@ -3111,29 +3196,24 @@ fn backtest_report_sections<'a>(
     col = col.push(kpis);
 
     // Dual Ledger & Interactive Equity Curve + Funnel
-    let c_pts: Vec<EquitySample> = c
-        .equity_curve
-        .iter()
-        .map(|pt| EquitySample {
-            at: pt.at,
-            ret_pct: ((pt.equity_cents - c.starting_cash_cents) as f64
-                / c.starting_cash_cents.max(1) as f64)
-                * 100.0,
-        })
-        .collect();
-    let u_pts: Vec<EquitySample> = u
-        .equity_curve
-        .iter()
-        .map(|pt| EquitySample {
-            at: pt.at,
-            ret_pct: ((pt.equity_cents - u.starting_cash_cents) as f64
-                / u.starting_cash_cents.max(1) as f64)
-                * 100.0,
-        })
-        .collect();
-
-    let hover_txt = match app.eq_hover {
-        Some((at, cp, up)) => {
+    let mut markers = Vec::new();
+    let c_pts = equity_series(c, &mut markers);
+    let u_pts = equity_series(u, &mut markers);
+    let mut details = column![].spacing(3);
+    let hover_txt = match &app.eq_hover {
+        Some(hover) => {
+            for marker in &hover.trades {
+                let ledger = if marker.capped { c } else { u };
+                if let Some(trade) = ledger.trades.get(marker.trade_index) {
+                    details = details.push(
+                        text(fill_description(marker, trade))
+                            .size(12)
+                            .font(FONT_MONO)
+                            .color(if marker.buy { p.pos } else { p.neg }),
+                    );
+                }
+            }
+            let (at, cp, up) = (hover.at, hover.capped, hover.uncapped);
             let c_str = cp
                 .map(|v| format!("  ·  Capped {}{v:.2}%", if v >= 0.0 { "+" } else { "" }))
                 .unwrap_or_default();
@@ -3142,11 +3222,11 @@ fn backtest_report_sections<'a>(
                 .unwrap_or_default();
             format!("{}{c_str}{u_str}", fmt_dt(at))
         }
-        None => "Hover curve to inspect session return".into(),
+        None => "Hover the curve for returns or a triangle for trade details".into(),
     };
 
     let mut ledger_body = column![].width(Length::Fill);
-    if c_pts.len() >= 2 || u_pts.len() >= 2 {
+    if c_pts.len() >= 2 || u_pts.len() >= 2 || !markers.is_empty() {
         let chart_block = container(
             column![
                 row![
@@ -3160,18 +3240,22 @@ fn backtest_report_sections<'a>(
                     ))
                     .size(12)
                     .color(p.pos),
-                    text("● Uncapped").size(12).color(p.blue),
+                    text("● Uncapped    ").size(12).color(p.blue),
+                    text("▲ Buy    ").size(12).color(p.pos),
+                    text("▼ Sell").size(12).color(p.neg),
                 ]
                 .align_y(Alignment::Center),
                 text(hover_txt).size(12).font(FONT_MONO).color(p.ink_2),
                 canvas(EquityCurveChart {
                     capped: c_pts,
                     uncapped: u_pts,
+                    markers,
                     palette: p,
                     on_hover: Box::new(Message::EquityHover),
                 })
                 .width(Length::Fill)
-                .height(168),
+                .height(190),
+                details,
             ]
             .spacing(6),
         )
@@ -3182,6 +3266,13 @@ fn backtest_report_sections<'a>(
 
     let ledger_rows = vec![
         ("Starting cash", fmt_cents(c.starting_cash_cents), fmt_cents(u.starting_cash_cents)),
+        ("Entry budget", format!("{:.2}%", r.config.budget_pct * 100.0), "Available cash".into()),
+        ("Reserve per entry", fmt_cents(r.config.reserve_cents), fmt_cents(r.config.reserve_cents)),
+        (
+            "Peak open positions",
+            c.equity_curve.iter().map(|pt| pt.open_positions).max().unwrap_or(0).to_string(),
+            u.equity_curve.iter().map(|pt| pt.open_positions).max().unwrap_or(0).to_string(),
+        ),
         ("Ending equity", fmt_cents(c.ending_equity_cents), fmt_cents(u.ending_equity_cents)),
         ("Gross P&L", fmt_cents(c.gross_pnl_cents), fmt_cents(u.gross_pnl_cents)),
         ("Total fees", fmt_cents(c.total_fees_cents), fmt_cents(u.total_fees_cents)),
@@ -3225,7 +3316,7 @@ fn backtest_report_sections<'a>(
     let ledger_card = padded_card(
         p,
         "Dual ledger & equity curve",
-        format!("{} · Simulated research only (never enters Alpaca tables)", r.dataset_name),
+        format!("{} · Up to {} open per ledger · Simulated research only", r.dataset_name, r.config.max_open_positions),
         None,
         ledger_body.into(),
     );
@@ -5666,6 +5757,9 @@ pub fn toast_pill<'a>(msg: &'a str, bad: bool, p: GlassPalette) -> Element<'a, M
 pub enum BtFormField {
     Cap(String),
     StartCash(String),
+    BudgetPercent(String),
+    ReserveDollars(String),
+    MaxPositions(String),
     HoldSessions(String),
     DelaySecs(String),
     SpreadMult(String),
@@ -5729,4 +5823,49 @@ pub enum ReviewField {
     Matter(String),
     Parent(String),
     NoteAction(text_editor::Action),
+}
+
+#[cfg(test)]
+mod equity_series_tests {
+    use super::*;
+    use crate::backtest::{run_backtest, BacktestConfig, BacktestDataset};
+
+    #[test]
+    fn chart_marks_fills_and_skips_settlements_and_open_marks() {
+        let ds = BacktestDataset::example();
+        let cfg = BacktestConfig {
+            max_open_positions: 3,
+            random_controls: 0,
+            bootstrap_iters: 0,
+            ..Default::default()
+        };
+        let report = run_backtest(&ds, &cfg).unwrap();
+        assert!(report.chronology.passed);
+        let mut ledger = report.uncapped_ledger;
+        ledger.trades.truncate(3);
+        ledger.trades[1].exit_at = None;
+        ledger.trades[1].status = "open_mtm".into();
+        ledger.trades[2].exit_reason = "expiration".into();
+        let mut markers = Vec::new();
+        let points = equity_series(&ledger, &mut markers);
+        assert_eq!(markers.iter().filter(|m| m.buy).count(), 3);
+        assert_eq!(markers.iter().filter(|m| !m.buy).count(), 1);
+        for m in markers {
+            let trade = &ledger.trades[m.trade_index];
+            assert_eq!(
+                m.at,
+                if m.buy {
+                    trade.entry_at
+                } else {
+                    trade.exit_at.unwrap()
+                }
+            );
+            assert!(points
+                .iter()
+                .any(|p| p.at == m.at && p.ret_pct == m.ret_pct));
+            let text = fill_description(&m, trade);
+            assert!(text.contains(&trade.option_symbol));
+            assert!(text.contains(if m.buy { "Premium" } else { "Net" }));
+        }
+    }
 }

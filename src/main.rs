@@ -609,7 +609,9 @@ pub(crate) fn dispatch(app: &Arc<App>, v: &Value) -> R<Value> {
                 _ => return Err("Use source 'sample', 'workspace', or 'dataset'".into()),
             };
             let cutoff = v["cutoff"].as_i64();
-            let chk = backtest::verify_chronology(&ds, &backtest::BacktestConfig::default(), cutoff)?;
+            let cfg = serde_json::from_value(v.get("config").cloned().unwrap_or_else(|| json!({})))
+                .map_err(err)?;
+            let chk = backtest::verify_chronology(&ds, &cfg, cutoff)?;
             return Ok(json!({
                 "message": if chk.passed {
                     "Chronology prefix-invariance PASSED"
@@ -798,7 +800,7 @@ fn run() -> R<()> {
         println!("DeepGreen --paper-check [--data PATH]");
         println!("DeepGreen --paper-health | --watch-paper | --screen-report [--data PATH]");
         println!("DeepGreen --check-options opra|indicative SYM1,SYM2,...");
-        println!("DeepGreen [--env-file PATH | --no-env] [--init-env | --check-env | --headless | --self-test | --mcp] [--data PATH]\nDeepGreen --azure-check | --azure-init-schema | --azure-sync [--data PATH]\nDeepGreen --check-universe UNIVERSE|SYM1,SYM2,...\nDeepGreen --check-collection CIK SYMBOL\nDeepGreen --models-check [MODELS_DIR]\nDeepGreen --generate-signals-example OUTPUT.json\nDeepGreen --generate-signals INPUT.json OUTPUT.json [MODELS_DIR]\nDeepGreen --generate-signals-live SYM1,SYM2,... OUTPUT.json|--summary [--feed opra|indicative]\nDeepGreen --enrich-backtest BACKTEST.json STUDY.json OUTPUT.json\nDeepGreen --price put|call SPOT STRIKE DAYS IV RATE\nDeepGreen --from-tft INPUT.json OUTPUT.json\nDeepGreen --tft-check MODEL_DIR\nDeepGreen --tft-example OUTPUT.json\nDeepGreen --tft-run MODEL_DIR INPUT.json OUTPUT.json\nDeepGreen --backtest-example OUTPUT.json\nDeepGreen --backtest INPUT.json OUTPUT.json [--cap-cents N] [--controls N] [--delay-secs N] [--spread-mult F] [--research-cost-cents N] [--hold-sessions N]\nDeepGreen --backtest-verify INPUT.json [--cutoff UNIX_SECS]\n{}", sources::USAGE);
+        println!("DeepGreen [--env-file PATH | --no-env] [--init-env | --check-env | --headless | --self-test | --mcp] [--data PATH]\nDeepGreen --azure-check | --azure-init-schema | --azure-sync [--data PATH]\nDeepGreen --check-universe UNIVERSE|SYM1,SYM2,...\nDeepGreen --check-collection CIK SYMBOL\nDeepGreen --models-check [MODELS_DIR]\nDeepGreen --generate-signals-example OUTPUT.json\nDeepGreen --generate-signals INPUT.json OUTPUT.json [MODELS_DIR]\nDeepGreen --generate-signals-live SYM1,SYM2,... OUTPUT.json|--summary [--feed opra|indicative]\nDeepGreen --enrich-backtest BACKTEST.json STUDY.json OUTPUT.json\nDeepGreen --price put|call SPOT STRIKE DAYS IV RATE\nDeepGreen --from-tft INPUT.json OUTPUT.json\nDeepGreen --tft-check MODEL_DIR\nDeepGreen --tft-example OUTPUT.json\nDeepGreen --tft-run MODEL_DIR INPUT.json OUTPUT.json\nDeepGreen --backtest-example OUTPUT.json\nDeepGreen --backtest INPUT.json OUTPUT.json [--cap-cents N] [--starting-cash-cents N] [--controls N] [--delay-secs N] [--spread-mult F] [--research-cost-cents N] [--hold-sessions N] [--max-open-positions N]\nDeepGreen --backtest-verify INPUT.json [--cutoff UNIX_SECS] [--max-open-positions N]\n{}", sources::USAGE);
         return Ok(());
     }
     if health::cli(&args)? || environment::configure(&mut args)? {

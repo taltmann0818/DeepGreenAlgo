@@ -3,7 +3,7 @@
 pub(crate) mod glass;
 mod views;
 
-use crate::backtest::BacktestReport;
+use crate::backtest::{BacktestConfig, BacktestReport};
 use self::glass::{
     AppearanceMode, BtnKind, GlassPalette, Spring, VelocityTracker, glass_scrollable_style,
     project, rubberband,
@@ -169,6 +169,9 @@ pub struct ConfirmState {
 pub struct BtFormState {
     pub cap_dollars: String,
     pub starting_cash_dollars: String,
+    pub budget_percent: String,
+    pub reserve_dollars: String,
+    pub max_open_positions: String,
     pub hold_sessions: String,
     pub approval_delay_secs: String,
     pub spread_multiplier: String,
@@ -184,6 +187,9 @@ impl Default for BtFormState {
         Self {
             cap_dollars: "500".into(),
             starting_cash_dollars: "500".into(),
+            budget_percent: "2".into(),
+            reserve_dollars: "1.00".into(),
+            max_open_positions: "1".into(),
             hold_sessions: "3".into(),
             approval_delay_secs: "0".into(),
             spread_multiplier: "1.0".into(),
@@ -197,7 +203,7 @@ impl Default for BtFormState {
 }
 
 impl BtFormState {
-    fn to_config_json(&self) -> R<Value> {
+    fn to_config(&self) -> R<BacktestConfig> {
         let parse_f = |label: &str, s: &str| -> R<f64> {
             let v: f64 = s
                 .trim()
@@ -226,18 +232,36 @@ impl BtFormState {
             Ok((v * 100.0).round() as i64)
         };
 
-        Ok(json!({
-            "cap_cents": dollars_to_cents("Cap ($)", &self.cap_dollars)?,
-            "starting_cash_cents": dollars_to_cents("Start cash ($)", &self.starting_cash_dollars)?,
-            "hold_sessions": parse_u("Hold sessions", &self.hold_sessions)?,
-            "approval_delay_secs": parse_i("Delay (sec)", &self.approval_delay_secs)?,
-            "spread_multiplier": parse_f("Spread mult", &self.spread_multiplier)?,
-            "fee_cents_per_contract": dollars_to_cents("Fee / ctr ($)", &self.fee_dollars)?,
-            "random_controls": parse_u("Random ctrls", &self.random_controls)?,
-            "bootstrap_iters": parse_u("Bootstrap", &self.bootstrap_iters)?,
-            "research_expense_cents": dollars_to_cents("Data cost ($)", &self.research_expense_dollars)?,
-            "feed_filter": self.feed_filter,
-        }))
+        let max_open = parse_u("Max positions", &self.max_open_positions)?;
+        if !(1..=50).contains(&max_open) {
+            return Err("Max positions must be between 1 and 50".into());
+        }
+        let budget_percent = parse_f("Entry budget (%)", &self.budget_percent)?;
+        if !(0.1..=100.0).contains(&budget_percent) {
+            return Err("Entry budget must be between 0.1% and 100%".into());
+        }
+        let reserve = parse_f("Reserve ($)", &self.reserve_dollars)?;
+        if !(0.0..=1000.0).contains(&reserve) || (reserve * 100.0).round() / 100.0 != reserve {
+            return Err("Reserve must be $0 to $1,000 in whole cents".into());
+        }
+        let cfg = BacktestConfig {
+            budget_pct: budget_percent / 100.0,
+            reserve_cents: (reserve * 100.0).round() as i64,
+            max_open_positions: max_open,
+            cap_cents: dollars_to_cents("Cap ($)", &self.cap_dollars)?,
+            starting_cash_cents: dollars_to_cents("Start cash ($)", &self.starting_cash_dollars)?,
+            hold_sessions: parse_u("Hold sessions", &self.hold_sessions)?,
+            approval_delay_secs: parse_i("Delay (sec)", &self.approval_delay_secs)?,
+            spread_multiplier: parse_f("Spread mult", &self.spread_multiplier)?,
+            fee_cents_per_contract: dollars_to_cents("Fee / ctr ($)", &self.fee_dollars)?,
+            random_controls: parse_u("Random ctrls", &self.random_controls)?,
+            bootstrap_iters: parse_u("Bootstrap", &self.bootstrap_iters)?,
+            research_expense_cents: dollars_to_cents("Data cost ($)", &self.research_expense_dollars)?,
+            feed_filter: self.feed_filter.clone(),
+            ..BacktestConfig::default()
+        };
+        cfg.validate()?;
+        Ok(cfg)
     }
 }
 
@@ -587,7 +611,7 @@ pub enum Message {
     RunBacktest(String),
     VerifyBacktest,
     LoadBacktest(String),
-    EquityHover(Option<(i64, Option<f64>, Option<f64>)>),
+    EquityHover(Option<glass::EquityHover>),
     SetBtLedger(BtLedgerChoice),
     InspectTrade(usize),
 
@@ -660,7 +684,7 @@ pub struct DesktopApp {
     pub bt_busy: bool,
     pub bt_ledger: BtLedgerChoice,
     pub bt_scenario: Option<ScenarioOutput>,
-    pub eq_hover: Option<(i64, Option<f64>, Option<f64>)>,
+    pub eq_hover: Option<glass::EquityHover>,
 
     pub note_content: text_editor::Content,
     pub brief_kind: &'static str,
@@ -898,6 +922,7 @@ impl DesktopApp {
         }
         let dir = if next > self.tab { 1.0 } else { -1.0 };
         self.tab = next;
+        self.eq_hover = None;
         if self.reduced_motion {
             self.view_slide_x.snap(0.0);
         } else {
@@ -1356,7 +1381,7 @@ impl DesktopApp {
             }
             Message::BacktestFilePicked(None) => Task::none(),
             Message::BacktestFilePicked(Some(path)) => {
-                let cfg = match self.bt_form.to_config_json() {
+                let cfg = match self.bt_form.to_config() {
                     Ok(c) => c,
                     Err(e) => {
                         self.show_toast(e, true);
@@ -1868,6 +1893,9 @@ impl DesktopApp {
                 match field {
                     BtFormField::Cap(v) => self.bt_form.cap_dollars = v,
                     BtFormField::StartCash(v) => self.bt_form.starting_cash_dollars = v,
+                    BtFormField::BudgetPercent(v) => self.bt_form.budget_percent = v,
+                    BtFormField::ReserveDollars(v) => self.bt_form.reserve_dollars = v,
+                    BtFormField::MaxPositions(v) => self.bt_form.max_open_positions = v,
                     BtFormField::HoldSessions(v) => self.bt_form.hold_sessions = v,
                     BtFormField::DelaySecs(v) => self.bt_form.approval_delay_secs = v,
                     BtFormField::SpreadMult(v) => self.bt_form.spread_multiplier = v,
@@ -1880,7 +1908,7 @@ impl DesktopApp {
                 Task::none()
             }
             Message::RunBacktest(source) => {
-                let cfg = match self.bt_form.to_config_json() {
+                let cfg = match self.bt_form.to_config() {
                     Ok(c) => c,
                     Err(e) => {
                         self.show_toast(e, true);
@@ -1901,11 +1929,18 @@ impl DesktopApp {
                 )
             }
             Message::VerifyBacktest => {
+                let cfg = match self.bt_form.to_config() {
+                    Ok(cfg) => cfg,
+                    Err(e) => {
+                        self.show_toast(e, true);
+                        return Task::none();
+                    }
+                };
                 self.bt_busy = true;
                 let app = self.current_app();
                 spawn_dispatch(
                     app,
-                    json!({ "action": "backtest_verify", "source": "sample" }),
+                    json!({ "action": "backtest_verify", "source": "sample", "config": cfg }),
                     Message::VerifyBacktestDone,
                 )
             }
@@ -2538,6 +2573,67 @@ pub fn run(normal: Arc<App>, demo_app: Arc<App>) -> R<()> {
     .antialiasing(true)
     .run()
     .map_err(|e| format!("Desktop UI error: {e}"))
+}
+
+#[cfg(test)]
+mod backtest_form_tests {
+    use super::*;
+    use crate::backtest::{run_backtest, BacktestDataset};
+
+    #[test]
+    fn budget_and_reserve_are_validated_in_display_units() {
+        let mut form = BtFormState::default();
+        let cfg = form.to_config().unwrap();
+        assert_eq!(cfg.budget_pct, BacktestConfig::default().budget_pct);
+        assert_eq!(cfg.reserve_cents, BacktestConfig::default().reserve_cents);
+        assert_eq!(cfg.capped_entry_budget(50_000, 50_000), 1_000);
+        for invalid in ["", "0", "0.09", "100.1", "NaN"] {
+            form.budget_percent = invalid.into();
+            assert!(form.to_config().is_err());
+        }
+        form.budget_percent = "0.1".into();
+        assert_eq!(form.to_config().unwrap().budget_pct, 0.001);
+        form.budget_percent = "100".into();
+        for invalid in ["", "-0.01", "0.005", "1000.01", "inf"] {
+            form.reserve_dollars = invalid.into();
+            assert!(form.to_config().is_err());
+        }
+        form.reserve_dollars = "1000".into();
+        assert_eq!(form.to_config().unwrap().reserve_cents, 100_000);
+        form.reserve_dollars = "0".into();
+        let cfg = form.to_config().unwrap();
+        assert_eq!(cfg.reserve_cents, 0);
+        assert_eq!(cfg.capped_entry_budget(50_000, 50_000), 50_000);
+    }
+
+    #[test]
+    fn changing_the_reserve_unlocks_more_sample_positions_at_500_dollars() {
+        let ds = BacktestDataset::example();
+        let mut form = BtFormState {
+            max_open_positions: "3".into(),
+            random_controls: "0".into(),
+            bootstrap_iters: "0".into(),
+            ..Default::default()
+        };
+        let replay = |form: &BtFormState| {
+            let cfg = form.to_config().unwrap();
+            assert_eq!((cfg.cap_cents, cfg.starting_cash_cents), (50_000, 50_000));
+            let report = run_backtest(&ds, &cfg).unwrap();
+            assert!(report.chronology.passed);
+            report.capped_ledger
+        };
+        let baseline = replay(&form);
+        form.budget_percent = "9.9".into();
+        form.reserve_dollars = "0.51".into();
+        let tight = replay(&form);
+        // At $49.50 per entry, a $49 contract fits with exactly $0.50 left.
+        form.reserve_dollars = "0.50".into();
+        let expanded = replay(&form);
+        assert!(expanded.trade_count > baseline.trade_count);
+        assert!(expanded.trade_count > tight.trade_count);
+        assert_eq!(expanded.equity_curve[0].open_positions, 3);
+        assert!(expanded.equity_curve.iter().all(|pt| pt.cash_cents >= 0));
+    }
 }
 
 #[cfg(test)]

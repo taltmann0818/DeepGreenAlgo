@@ -35,7 +35,7 @@ pub fn tool_definitions() -> Value {
                     },
                     "config": {
                         "type": "object",
-                        "description": "Optional BacktestConfig overrides (cap_cents, hold_sessions, random_controls, bootstrap_iters, approval_delay_secs, spread_multiplier, research_expense_cents, fee_cents_per_contract, feed_filter)."
+                        "description": "Optional BacktestConfig overrides (cap_cents, budget_pct as a fraction such as 0.02 for 2%, reserve_cents, max_open_positions, hold_sessions, random_controls, bootstrap_iters, approval_delay_secs, spread_multiplier, research_expense_cents, fee_cents_per_contract, feed_filter)."
                     }
                 }
             }

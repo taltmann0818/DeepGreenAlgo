@@ -132,12 +132,15 @@ Use new output filenames. The check runs the real graph on synthetic tensors. Th
 DeepGreen includes a point-in-time historical replay engine implementing the research and validation workflow in [section 8](DeepGreen_Implementation_Notes.md#8-validation-and-rollout):
 
 - **Dashboard**: Open the **Backtest** tab to run the built-in 16-session sample study, workspace SQLite archive, or uploaded JSON datasets, inspect capped ($500) vs. uncapped ledgers, conversion funnels, walk-forward purged CV folds, matched random controls, date-block bootstrap confidence intervals, concentration/ex-top-5 sensitivity, and the CRR American option IV/scenario calculator.
-- **CLI**:
+- **Max positions** sets the simultaneous holding limit for each research ledger from 1 (default) to 50. Pending approvals reserve slots. Distinct issuers can enter and exit together. A sale or entry attempt blocks another entry for that issuer for the rest of the UTC day. Paper settings are independent.
+- **Entry budget (%)** sets the capped limit per entry from 0.1% to 100% of the least of equity, cash and the capital cap. **Reserve ($)** sets aside $0–$1,000 per entry within that limit. The preview shows the opening budget and maximum ask per share for a standard contract. With $500 and the default 2% and $1 reserve, the maximum ask is $0.09. To test multiple sample positions with the same $500, try 9.9%, a $0.50 reserve and 3 max positions. This allows a $0.49 opening ask. Check **Peak open positions** and the rejection counts after the run.
+- **Equity curve** shows green ▲ buys and red ▼ sells. Hover a triangle to inspect all overlapping fills, including the contract, ledger, time, price and premium or net result. Open marks and expiration settlements have no sell triangle.
+- **CLI**
 
 ```bash
 ./DeepGreen --backtest-example my-study.json
-./DeepGreen --backtest examples/backtest.json backtest-report.json
-./DeepGreen --backtest-verify examples/backtest.json
+./DeepGreen --backtest examples/backtest.json backtest-report.json --max-open-positions 3
+./DeepGreen --backtest-verify examples/backtest.json --max-open-positions 3
 ```
 
 - **Read-only MCP and local agent**. Launch `./DeepGreen --mcp [--data PATH]` for a stdio JSON-RPC 2.0 MCP server exposing `run_backtest`, `verify_backtest_chronology`, `list_backtest_runs`, `get_backtest_run`, `price_option_scenario`, `get_research_summary` and `read_wandb_skill`. In **Local agent**, **Backtest audit** can use these tools through local Ollama. Pass `{}` to `read_wandb_skill` to list embedded documents, then request a page with `{"document":"wandb-autoresearch/SKILL.md","offset":0}`. Follow `next_offset` until null. Simulated historical fills live in isolated SQLite tables (`backtest_runs`, `backtest_trades`) and never enter Alpaca order or fill tables.

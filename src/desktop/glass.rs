@@ -1326,16 +1326,95 @@ pub struct EquitySample {
     pub ret_pct: f64,
 }
 
+#[derive(Debug, Clone, Copy)]
+pub struct TradeMarker {
+    pub at: i64,
+    pub ret_pct: f64,
+    pub buy: bool,
+    pub capped: bool,
+    pub trade_index: usize,
+}
+
+#[derive(Debug, Clone)]
+pub struct EquityHover {
+    pub at: i64,
+    pub capped: Option<f64>,
+    pub uncapped: Option<f64>,
+    pub trades: Vec<TradeMarker>,
+}
+
 pub struct EquityCurveChart<'a, Message> {
     pub capped: Vec<EquitySample>,
     pub uncapped: Vec<EquitySample>,
+    pub markers: Vec<TradeMarker>,
     pub palette: GlassPalette,
-    pub on_hover: Box<dyn Fn(Option<(i64, Option<f64>, Option<f64>)>) -> Message + 'a>,
+    pub on_hover: Box<dyn Fn(Option<EquityHover>) -> Message + 'a>,
 }
 
 #[derive(Default)]
 pub struct EquityHoverState {
     hover_x: Option<f32>,
+}
+
+const PLOT_PAD: f32 = 18.0;
+
+struct EquityPlot {
+    first: i64,
+    span: i64,
+    low: f64,
+    range: f64,
+    width: f32,
+    height: f32,
+}
+
+impl EquityPlot {
+    fn x(&self, at: i64) -> f32 {
+        PLOT_PAD + (at - self.first) as f32 / self.span as f32 * self.width
+    }
+
+    fn y(&self, ret: f64) -> f32 {
+        PLOT_PAD + (1.0 - (ret - self.low) / self.range) as f32 * self.height
+    }
+
+    fn center(&self, marker: &TradeMarker) -> Point {
+        let offset = if marker.buy { 9.0 } else { -9.0 };
+        Point::new(self.x(marker.at), self.y(marker.ret_pct) + offset)
+    }
+
+    fn hits(&self, markers: &[TradeMarker], cursor: Point) -> Vec<TradeMarker> {
+        markers
+            .iter()
+            .copied()
+            .filter(|m| self.center(m).distance(cursor) <= 8.0)
+            .collect()
+    }
+}
+
+pub fn return_at(samples: &[EquitySample], at: i64) -> Option<f64> {
+    let n = samples.partition_point(|s| s.at <= at);
+    samples[..n].last().map(|s| s.ret_pct)
+}
+
+impl<Message> EquityCurveChart<'_, Message> {
+    fn plot(&self, bounds: Rectangle) -> Option<EquityPlot> {
+        let samples = self.capped.iter().chain(&self.uncapped);
+        let times = samples
+            .clone()
+            .map(|s| s.at)
+            .chain(self.markers.iter().map(|m| m.at));
+        let first = times.clone().min()?;
+        let last = times.max()?;
+        let low = samples.clone().map(|s| s.ret_pct).fold(0.0_f64, f64::min);
+        let high = samples.map(|s| s.ret_pct).fold(0.5_f64, f64::max);
+        Some(EquityPlot {
+            first,
+            span: (last - first).max(1),
+            low,
+            range: high - low,
+            width: (bounds.width - 2.0 * PLOT_PAD).max(1.0),
+            height: (bounds.height - 2.0 * PLOT_PAD).max(1.0),
+        })
+    }
 }
 
 impl<Message> canvas::Program<Message> for EquityCurveChart<'_, Message> {
@@ -1348,52 +1427,35 @@ impl<Message> canvas::Program<Message> for EquityCurveChart<'_, Message> {
         bounds: Rectangle,
         cursor: mouse::Cursor,
     ) -> Option<canvas::Action<Message>> {
-        let min_t = self
-            .capped
-            .iter()
-            .chain(self.uncapped.iter())
-            .map(|p| p.at)
-            .min()?;
-        let max_t = self
-            .capped
-            .iter()
-            .chain(self.uncapped.iter())
-            .map(|p| p.at)
-            .max()?;
-        let pad = 16.0;
-        let span_x = (bounds.width - pad * 2.0).max(1.0);
-
-        match event {
-            canvas::Event::Mouse(mouse::Event::CursorMoved { .. }) => {
-                if let Some(local) = cursor.position_in(bounds) {
-                    let fx = ((local.x - pad) / span_x).clamp(0.0, 1.0);
-                    state.hover_x = Some(pad + fx * span_x);
-                    let target_at = min_t + ((fx as f64) * ((max_t - min_t).max(1) as f64)).round() as i64;
-                    let nearest = |arr: &[EquitySample]| -> Option<f64> {
-                        arr.iter()
-                            .min_by_key(|p| (p.at - target_at).abs())
-                            .map(|p| p.ret_pct)
-                    };
-                    return Some(
-                        canvas::Action::publish((self.on_hover)(Some((
-                            target_at,
-                            nearest(&self.capped),
-                            nearest(&self.uncapped),
-                        ))))
-                        .and_capture(),
-                    );
-                } else if state.hover_x.take().is_some() {
-                    return Some(canvas::Action::publish((self.on_hover)(None)));
-                }
-            }
-            canvas::Event::Mouse(mouse::Event::CursorLeft) => {
-                if state.hover_x.take().is_some() {
-                    return Some(canvas::Action::publish((self.on_hover)(None)));
-                }
-            }
-            _ => {}
-        }
-        None
+        let local = match event {
+            canvas::Event::Mouse(mouse::Event::CursorMoved { .. }) => cursor.position_in(bounds),
+            canvas::Event::Mouse(mouse::Event::CursorLeft) => None,
+            _ => return None,
+        };
+        let Some(local) = local else {
+            state.hover_x.take()?;
+            return Some(canvas::Action::publish((self.on_hover)(None)));
+        };
+        let plot = self.plot(bounds)?;
+        let mut trades = plot.hits(&self.markers, local);
+        trades.sort_by(|a, b| {
+            plot.center(a)
+                .distance(local)
+                .total_cmp(&plot.center(b).distance(local))
+        });
+        let fraction = ((local.x - PLOT_PAD) / plot.width).clamp(0.0, 1.0);
+        let at = trades.first().map_or_else(
+            || plot.first + (fraction as f64 * plot.span as f64).round() as i64,
+            |m| m.at,
+        );
+        state.hover_x = Some(plot.x(at));
+        let hover = EquityHover {
+            at,
+            capped: return_at(&self.capped, at),
+            uncapped: return_at(&self.uncapped, at),
+            trades,
+        };
+        Some(canvas::Action::publish((self.on_hover)(Some(hover))).and_capture())
     }
 
     fn mouse_interaction(
@@ -1419,31 +1481,14 @@ impl<Message> canvas::Program<Message> for EquityCurveChart<'_, Message> {
     ) -> Vec<canvas::Geometry> {
         let mut frame = Frame::new(renderer, bounds.size());
         let p = &self.palette;
-        let pad = 16.0;
+        let pad = PLOT_PAD;
         let w = bounds.width;
         let h = bounds.height;
-
-        let all: Vec<&EquitySample> = self.capped.iter().chain(self.uncapped.iter()).collect();
-        if all.len() < 2 {
+        let Some(plot) = self.plot(bounds) else {
             return vec![frame.into_geometry()];
-        }
-        let min_t = all.iter().map(|s| s.at).min().unwrap_or(0);
-        let max_t = all.iter().map(|s| s.at).max().unwrap_or(1);
-        let min_r = all
-            .iter()
-            .map(|s| s.ret_pct)
-            .fold(0.0_f64, |a, b| a.min(b));
-        let max_r = all
-            .iter()
-            .map(|s| s.ret_pct)
-            .fold(0.5_f64, |a, b| a.max(b));
-
-        let x_of = |t: i64| -> f32 {
-            pad + ((t - min_t) as f32 / (max_t - min_t).max(1) as f32) * (w - pad * 2.0).max(1.0)
         };
-        let y_of = |r: f64| -> f32 {
-            h - pad - ((r - min_r) / (max_r - min_r).max(0.01)) as f32 * (h - pad * 2.0).max(1.0)
-        };
+        let x_of = |t| plot.x(t);
+        let y_of = |r| plot.y(r);
 
         // 0% reference baseline
         let y0 = y_of(0.0);
@@ -1520,6 +1565,21 @@ impl<Message> canvas::Program<Message> for EquityCurveChart<'_, Message> {
                     .with_width(1.2)
                     .with_color(Color { a: 0.75, ..p.muted }),
             );
+        }
+
+        // Keep triangle tips clear of the return lines. Coincident fills
+        // share a glyph and all appear in the hover readout.
+        for marker in &self.markers {
+            let center = plot.center(marker);
+            let direction = if marker.buy { 1.0 } else { -1.0 };
+            let triangle = Path::new(|b| {
+                b.move_to(Point::new(center.x, center.y - direction * 6.0));
+                b.line_to(Point::new(center.x - 6.0, center.y + direction * 5.0));
+                b.line_to(Point::new(center.x + 6.0, center.y + direction * 5.0));
+                b.close();
+            });
+            frame.stroke(&triangle, Stroke::default().with_width(2.5).with_color(p.bg_base));
+            frame.fill(&triangle, if marker.buy { p.pos } else { p.neg });
         }
 
         vec![frame.into_geometry()]
@@ -2252,4 +2312,98 @@ pub fn capsule_btn<'a, Message: Clone + 'a>(
         b = b.on_press(m);
     }
     b
+}
+
+#[cfg(test)]
+mod equity_chart_tests {
+    use super::*;
+
+    #[test]
+    fn chart_hover_snaps_to_fill_and_clears_on_leave() {
+        use canvas::Program;
+        let chart = EquityCurveChart {
+            capped: vec![
+                EquitySample {
+                    at: 10,
+                    ret_pct: 0.0,
+                },
+                EquitySample {
+                    at: 110,
+                    ret_pct: 1.0,
+                },
+            ],
+            uncapped: vec![],
+            markers: vec![TradeMarker {
+                at: 110,
+                ret_pct: 1.0,
+                capped: true,
+                trade_index: 0,
+                buy: false,
+            }],
+            palette: GlassPalette::light(),
+            on_hover: Box::new(|hover| hover),
+        };
+        let bounds = Rectangle::new(Point::new(30.0, 40.0), Size::new(400.0, 180.0));
+        let mut state = EquityHoverState::default();
+        let position = Point::new(30.0 + 400.0 - PLOT_PAD - 5.0, 40.0 + PLOT_PAD - 9.0);
+        let moved = canvas::Event::Mouse(mouse::Event::CursorMoved { position });
+        let hover = chart
+            .update(
+                &mut state,
+                &moved,
+                bounds,
+                mouse::Cursor::Available(position),
+            )
+            .unwrap()
+            .into_inner()
+            .0
+            .unwrap()
+            .unwrap();
+        assert_eq!(hover.at, 110);
+        assert_eq!(hover.capped, Some(1.0));
+        assert_eq!(hover.trades.len(), 1);
+        let left = canvas::Event::Mouse(mouse::Event::CursorLeft);
+        let cleared = chart
+            .update(&mut state, &left, bounds, mouse::Cursor::Unavailable)
+            .unwrap()
+            .into_inner()
+            .0;
+        assert!(matches!(cleared, Some(None)));
+        assert!(state.hover_x.is_none());
+    }
+
+    #[test]
+    fn triangle_hit_testing_separates_sides_and_keeps_overlapping_fills() {
+        let plot = EquityPlot {
+            first: 10,
+            span: 100,
+            low: -1.0,
+            range: 2.0,
+            width: 400.0,
+            height: 150.0,
+        };
+        let buy = TradeMarker {
+            at: 60,
+            ret_pct: 0.0,
+            buy: true,
+            capped: true,
+            trade_index: 0,
+        };
+        let sell = TradeMarker { buy: false, ..buy };
+        let markers = [
+            buy,
+            TradeMarker {
+                capped: false,
+                ..buy
+            },
+            sell,
+        ];
+        assert!(plot.center(&buy).y > plot.y(0.0));
+        assert!(plot.center(&sell).y < plot.y(0.0));
+        assert_eq!(plot.hits(&markers, plot.center(&buy)).len(), 2);
+        assert_eq!(plot.hits(&markers, plot.center(&sell)).len(), 1);
+        assert!(plot
+            .hits(&markers, Point::new(plot.x(60), plot.y(0.0)))
+            .is_empty());
+    }
 }

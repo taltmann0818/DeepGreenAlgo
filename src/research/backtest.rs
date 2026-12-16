@@ -89,6 +89,11 @@ impl Default for BacktestConfig {
 }
 
 impl BacktestConfig {
+    pub fn capped_entry_budget(&self, cash_cents: i64, equity_cents: i64) -> i64 {
+        let capital = cash_cents.min(equity_cents).min(self.cap_cents);
+        (capital as f64 * self.budget_pct).floor() as i64
+    }
+
     pub fn validate(&self) -> R<()> {
         if !(100..=1_000_000_000).contains(&self.starting_cash_cents)
             || !(100..=1_000_000_000).contains(&self.cap_cents)
@@ -1880,20 +1885,19 @@ fn select_contract_for_decision(
         .map(|s| (s, d.spot_at.unwrap_or(d.at)))
         .or(latest_spot);
 
-    // Build unified candidate list from option_quotes at decision time, or attached candidate
-    if !option_quotes.is_empty() {
-        // Keep latest quote per symbol at or before d.at within freshness window
-        let mut latest_by_sym: BTreeMap<&str, &HistoricalOptionQuote> = BTreeMap::new();
-        for q in option_quotes {
-            if q.available() <= d.at && d.at - q.at <= cfg.quote_freshness_secs {
-                match latest_by_sym.get(q.symbol.as_str()) {
-                    Some(prev) if prev.at >= q.at => {}
-                    _ => {
-                        latest_by_sym.insert(q.symbol.as_str(), q);
-                    }
+    // Future archive rows must not disable a decision's attached quote.
+    let mut latest_by_sym: BTreeMap<&str, &HistoricalOptionQuote> = BTreeMap::new();
+    for q in option_quotes {
+        if q.available() <= d.at && d.at - q.at <= cfg.quote_freshness_secs {
+            match latest_by_sym.get(q.symbol.as_str()) {
+                Some(prev) if prev.at >= q.at => {}
+                _ => {
+                    latest_by_sym.insert(q.symbol.as_str(), q);
                 }
             }
         }
+    }
+    if !latest_by_sym.is_empty() {
         for q in latest_by_sym.values() {
             if q.received_at.is_some()
                 && (spot_info.is_none_or(|(_, at)| at.abs_diff(q.at) > 2)
@@ -2122,10 +2126,11 @@ fn simulate_ledger(
     let mut cash = start_cash;
     let mut high_water = start_cash;
     let mut daily_pnl: i64 = 0;
-    let mut daily_date = String::new();
-    let mut last_trade_at: i64 = 0;
-    let mut attempted_buy_days: BTreeSet<NaiveDate> = BTreeSet::new();
-    let mut attempted_sell_days: BTreeSet<NaiveDate> = BTreeSet::new();
+    let mut daily_date = None;
+    let mut active_issuers_today = BTreeSet::new();
+    let mut missed_exits_today = BTreeSet::new();
+    let mut pending: BTreeMap<i64, Vec<(&ResolvedDecision, SelectedOption, i64)>> =
+        BTreeMap::new();
 
     let mut stock_by_issuer: BTreeMap<String, Vec<&HistoricalStockQuote>> = BTreeMap::new();
     for q in &dataset.stock_quotes {
@@ -2209,11 +2214,14 @@ fn simulate_ledger(
     let mut eq_samples: usize = 0;
     let mut seq = 0usize;
 
-    for &t in &all_events_ts {
-        let cur_day = day(t).to_string();
+    while let Some(t) = all_events_ts.pop_first() {
+        let prior_trades = trades.len();
+        let cur_day = Some(day(t));
         if cur_day != daily_date {
             daily_date = cur_day;
             daily_pnl = 0;
+            active_issuers_today.clear();
+            missed_exits_today.clear();
         }
 
         // 1. Manage open positions (exits, corporate actions, expiration)
@@ -2230,6 +2238,7 @@ fn simulate_ledger(
             // Corporate action mid-hold exit
             let corp_hit = dataset.corporate_actions.iter().find(|a| {
                 (a.issuer_or_ticker == pos.issuer_id || a.issuer_or_ticker == pos.ticker)
+                    && a.known_at.unwrap_or(a.effective_at) <= t
                     && a.effective_at > pos.entry_at
                     && a.effective_at <= t
                     && matches!(a.kind.as_str(), "delisting" | "merger")
@@ -2246,7 +2255,7 @@ fn simulate_ledger(
                     premium_loss += -net;
                 }
                 funnel.corporate_action_exits += 1;
-                last_trade_at = last_trade_at.max(t);
+                active_issuers_today.insert(pos.issuer_id.clone());
                 trades.push(SimTrade {
                     seq: pos.seq,
                     ticker: pos.ticker,
@@ -2310,7 +2319,7 @@ fn simulate_ledger(
                 } else {
                     funnel.expired_worthless += 1;
                 }
-                last_trade_at = last_trade_at.max(t);
+                active_issuers_today.insert(pos.issuer_id.clone());
                 trades.push(SimTrade {
                     seq: pos.seq,
                     ticker: pos.ticker,
@@ -2348,10 +2357,9 @@ fn simulate_ledger(
                 continue;
             }
 
-            // Target exit window check (max 1 exit attempt per UTC day)
-            let today_utc = day(t);
-            if t >= pos.target_exit_at && !attempted_sell_days.contains(&today_utc) {
-                attempted_sell_days.insert(today_utc);
+            // Each holding can use its own first executable bid, even if an
+            // unrelated quote arrived earlier in the same session.
+            if t >= pos.target_exit_at {
                 let quote = opt_by_sym.get(&pos.symbol).and_then(|qs| {
                     qs.iter()
                         .rev()
@@ -2380,7 +2388,7 @@ fn simulate_ledger(
                             if net < 0 {
                                 premium_loss += -net;
                             }
-                            last_trade_at = last_trade_at.max(t);
+                            active_issuers_today.insert(pos.issuer_id.clone());
                             let partial = sell_qty < pos.contracts;
                             if partial {
                                 funnel.partial_fills += 1;
@@ -2429,7 +2437,9 @@ fn simulate_ledger(
                         }
                     }
                 }
-                funnel.unfilled_exits += 1;
+                if missed_exits_today.insert(pos.seq) {
+                    funnel.unfilled_exits += 1;
+                }
             }
             remaining.push(pos);
         }
@@ -2446,7 +2456,7 @@ fn simulate_ledger(
                 high_water = high_water.max(cur_equity);
             }
             let budget_cents = if capped {
-                ((cur_equity.min(cash).min(cfg.cap_cents) as f64) * cfg.budget_pct).floor() as i64
+                cfg.capped_entry_budget(cash, cur_equity)
             } else {
                 cash
             };
@@ -2460,7 +2470,7 @@ fn simulate_ledger(
                     record_rej("Review evidence");
                     continue;
                 }
-                if t - d.event_at > 172_800 {
+                if d.event_at > t || t - d.event_at > 172_800 {
                     record_rej("Old observation");
                     continue;
                 }
@@ -2517,28 +2527,30 @@ fn simulate_ledger(
                 eb.total_cmp(&ea).then_with(|| a.0.ticker.cmp(&b.0.ticker))
             });
 
-            let today_utc = day(t);
+            let mut occupied = open_positions.len() + pending.values().map(Vec::len).sum::<usize>();
             for (d, sel) in eligible_candidates {
-                if open_positions.len() >= cfg.max_open_positions {
-                    record_rej("Position or order");
+                if occupied >= cfg.max_open_positions {
+                    record_rej("Position limit");
                     continue;
                 }
                 if (capped && daily_pnl <= cfg.daily_loss_limit_cents)
-                    || (open_positions.is_empty() && cash * 100 <= high_water * cfg.cash_floor_pct)
+                    || cur_equity * 100 <= high_water * cfg.cash_floor_pct
                 {
                     record_rej("Risk pause");
                     continue;
                 }
-                if d.at <= last_trade_at {
-                    record_rej("Old observation");
+                if open_positions.iter().any(|p| p.symbol == sel.symbol)
+                    || pending.values().flatten().any(|(_, p, _)| p.symbol == sel.symbol)
+                {
+                    record_rej("Already held or pending");
                     continue;
                 }
-                if attempted_buy_days.contains(&today_utc) || attempted_sell_days.contains(&today_utc) {
-                    record_rej("Same-day attempt");
+                if !active_issuers_today.insert(d.issuer_id.clone()) {
+                    record_rej("Same-day issuer attempt");
                     continue;
                 }
                 funnel.risk_eligible += 1;
-                attempted_buy_days.insert(today_utc);
+                occupied += 1;
                 funnel.attempted_entries += 1;
 
                 let exec_at = t + cfg.approval_delay_secs;
@@ -2553,6 +2565,18 @@ fn simulate_ledger(
                     contracts: 1,
                 });
 
+                // Reserve a slot now. A delayed order must not change cash or
+                // equity, or inspect a refreshed quote, until its execution time.
+                if exec_at > t && exec_at <= eval_cutoff {
+                    all_events_ts.insert(exec_at);
+                }
+                pending.entry(exec_at).or_default().push((d, sel, budget_cents));
+            }
+        }
+
+        if let Some(orders) = pending.remove(&t) {
+            let exec_at = t;
+            for (d, sel, budget_cents) in orders {
                 // Check refreshed quote at execution time (handles approval delay & spread stress)
                 let exec_quote = opt_by_sym.get(&sel.symbol).and_then(|qs| {
                     qs.iter().rev().find(|q| {
@@ -2584,7 +2608,7 @@ fn simulate_ledger(
                 let qty = 1i64;
                 let entry_debit = exec_ask * sel.multiplier * qty;
                 let entry_fee = cfg.fee_cents_per_contract * qty;
-                if entry_debit + entry_fee > cash {
+                if entry_debit + entry_fee.max(cfg.reserve_cents) > cash {
                     record_rej("Cost limit");
                     continue;
                 }
@@ -2592,7 +2616,7 @@ fn simulate_ledger(
                 cash -= entry_debit + entry_fee;
                 total_fees += entry_fee;
                 total_premium += entry_debit;
-                last_trade_at = last_trade_at.max(exec_at);
+                active_issuers_today.insert(d.issuer_id.clone());
                 funnel.filled_entries += 1;
                 seq += 1;
 
@@ -2620,7 +2644,7 @@ fn simulate_ledger(
                     feed: sel.feed,
                     sector: d.sector.clone(),
                     matter_ids: d.matter_ids.clone(),
-                    decision_at: t,
+                    decision_at: d.at,
                     entry_at: exec_at,
                     target_exit_at,
                     early_close_adjusted,
@@ -2636,7 +2660,7 @@ fn simulate_ledger(
         }
 
         // Record mark-to-market equity point on decision timestamps or trade events
-        if by_ts.contains_key(&t) || !open_positions.is_empty() {
+        if by_ts.contains_key(&t) || !open_positions.is_empty() || trades.len() != prior_trades {
             let mtm: i64 = open_positions
                 .iter()
                 .map(|p| p.last_bid_cents * p.multiplier * p.contracts)
@@ -3309,44 +3333,41 @@ pub fn verify_chronology(
     };
 
     let (pref_dec, _) = build_resolved_timeline(&prefix_ds, cutoff);
-    let (full_dec, _) = build_resolved_timeline(dataset, i64::MAX);
-    let full_dec_pref: Vec<_> = full_dec.into_iter().filter(|d| d.at <= cutoff).collect();
-
-    let pref_sim = simulate_ledger(&pref_dec, &prefix_ds, &calendar, cfg, true, cutoff);
-    // Simulate full dataset with eval_cutoff = i64::MAX, then compare all decisions/intents with decision_at <= cutoff
-    // Note: if approval_delay pushes exec_at past cutoff for a decision at cutoff, exclude boundary intents whose exec_at > cutoff
-    let (full_all, _) = build_resolved_timeline(dataset, i64::MAX);
-    let full_sim = simulate_ledger(&full_all, dataset, &calendar, cfg, true, i64::MAX);
-
-    let pref_intents: Vec<_> = pref_sim
-        .intents
-        .iter()
-        .filter(|i| i.exec_at <= cutoff)
-        .collect();
-    let full_intents: Vec<_> = full_sim
-        .intents
-        .iter()
-        .filter(|i| i.decision_at <= cutoff && i.exec_at <= cutoff)
-        .collect();
-
-    let pref_blob = json!({"decisions": pref_dec, "intents": pref_intents});
-    let full_blob = json!({"decisions": full_dec_pref, "intents": full_intents});
+    let full_dec_pref = &all_decisions[..all_decisions.partition_point(|d| d.at <= cutoff)];
+    let mut pref_blob = json!({"decisions": pref_dec});
+    let mut full_blob = json!({"decisions": full_dec_pref});
+    let mut mismatches = vec![];
+    let mut checked_intents = 0;
+    // Check both ledgers. A cash or fill timing leak can change the equity
+    // curve even if the same orders qualify on both sides of the cutoff.
+    for (label, capped) in [("capped", true), ("uncapped", false)] {
+        let prefix = simulate_ledger(&pref_dec, &prefix_ds, &calendar, cfg, capped, cutoff);
+        let full = simulate_ledger(&all_decisions, dataset, &calendar, cfg, capped, i64::MAX);
+        let snapshot = |sim: &LedgerSimOut| {
+            let intents = &sim.intents;
+            let equity = &sim.summary.equity_curve;
+            json!({
+                "intents": &intents[..intents.partition_point(|i| i.decision_at <= cutoff)],
+                "equity": &equity[..equity.partition_point(|p| p.at <= cutoff)],
+            })
+        };
+        checked_intents += prefix.intents.len();
+        pref_blob[label] = snapshot(&prefix);
+        full_blob[label] = snapshot(&full);
+        for field in ["intents", "equity"] {
+            if pref_blob[label][field] != full_blob[label][field] {
+                mismatches.push(format!("{label} {field} differed through cutoff"));
+            }
+        }
+    }
     let prefix_hash = digest(pref_blob.to_string().as_bytes());
     let full_prefix_hash = digest(full_blob.to_string().as_bytes());
 
-    let mut mismatches = vec![];
     if pref_dec.len() != full_dec_pref.len() {
         mismatches.push(format!(
             "Decision count mismatch: prefix={} vs full_prefix={}",
             pref_dec.len(),
             full_dec_pref.len()
-        ));
-    }
-    if pref_intents.len() != full_intents.len() {
-        mismatches.push(format!(
-            "Intent count mismatch: prefix={} vs full_prefix={}",
-            pref_intents.len(),
-            full_intents.len()
         ));
     }
     if prefix_hash != full_prefix_hash {
@@ -3361,7 +3382,7 @@ pub fn verify_chronology(
             }
         }
         if mismatches.is_empty() {
-            mismatches.push("Intent serialization differed between prefix and full dataset".into());
+            mismatches.push("Prefix serialization differed between runs".into());
         }
     }
 
@@ -3371,7 +3392,7 @@ pub fn verify_chronology(
         prefix_hash,
         full_prefix_hash,
         checked_decisions: pref_dec.len(),
-        checked_intents: pref_intents.len(),
+        checked_intents,
         mismatches,
     })
 }
@@ -3504,16 +3525,21 @@ pub fn run_backtest(dataset: &BacktestDataset, cfg: &BacktestConfig) -> R<Backte
         ));
     }
 
-    let created_at = crate::now();
-    let id_seed = format!(
-        "{}|{}|{}|{}|{}",
-        dataset.name,
-        created_at,
+    // Saved runs are keyed by ID. A fast sweep can finish several
+    // configurations for the same dataset in a single second.
+    let created = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_err(err)?;
+    let created_at = created.as_secs() as i64;
+    let id_seed = serde_json::to_vec(&(
+        &dataset.name,
+        created.as_nanos(),
         eval_cutoff,
-        cfg.seed,
-        decisions.len()
-    );
-    let id = format!("bt-{}", &digest(id_seed.as_bytes())[..16]);
+        cfg,
+        decisions.len(),
+    ))
+    .map_err(err)?;
+    let id = format!("bt-{}", &digest(&id_seed)[..16]);
 
     Ok(BacktestReport {
         id,
@@ -3579,12 +3605,18 @@ pub fn run_cli(args: &[String]) -> R<()> {
         }
         Some("--backtest-verify") => {
             let Some(input) = args.get(1) else {
-                return Err("Use --backtest-verify INPUT.json [--cutoff UNIX_SECS]".into());
+                return Err("Use --backtest-verify INPUT.json [--cutoff UNIX_SECS] [--max-open-positions N]".into());
             };
             let mut cutoff = None;
+            let mut cfg = BacktestConfig::default();
             let mut rest = &args[2..];
             while let Some((flag, tail)) = rest.split_first() {
                 match flag.as_str() {
+                    "--max-open-positions" => {
+                        let v = tail.first().ok_or("--max-open-positions requires a count")?;
+                        cfg.max_open_positions = v.parse().map_err(err)?;
+                        rest = &tail[1..];
+                    }
                     "--cutoff" => {
                         let v = tail.first().ok_or("--cutoff requires Unix seconds")?;
                         cutoff = Some(v.parse::<i64>().map_err(err)?);
@@ -3598,7 +3630,7 @@ pub fn run_cli(args: &[String]) -> R<()> {
             }
             let bytes = fs::read(input).map_err(err)?;
             let ds = load_dataset_or_batch(&bytes, input)?;
-            let chk = verify_chronology(&ds, &BacktestConfig::default(), cutoff)?;
+            let chk = verify_chronology(&ds, &cfg, cutoff)?;
             println!("{}", serde_json::to_string_pretty(&chk).map_err(err)?);
             if !chk.passed {
                 return Err("Chronology prefix-invariance failed".into());
@@ -3607,7 +3639,7 @@ pub fn run_cli(args: &[String]) -> R<()> {
         }
         Some("--backtest") => {
             if args.len() < 3 {
-                return Err("Use --backtest INPUT.json OUTPUT.json [--cap-cents N] [--controls N] [--delay-secs N] [--spread-mult F] [--research-cost-cents N] [--hold-sessions N]".into());
+                return Err("Use --backtest INPUT.json OUTPUT.json [--cap-cents N] [--starting-cash-cents N] [--controls N] [--delay-secs N] [--spread-mult F] [--research-cost-cents N] [--hold-sessions N] [--max-open-positions N]".into());
             }
             let input = &args[1];
             let output = &args[2];
@@ -3617,10 +3649,12 @@ pub fn run_cli(args: &[String]) -> R<()> {
                 let val = tail.first().ok_or_else(|| format!("{flag} needs a value"))?;
                 match flag.as_str() {
                     "--cap-cents" => cfg.cap_cents = val.parse().map_err(err)?,
+                    "--starting-cash-cents" => cfg.starting_cash_cents = val.parse().map_err(err)?,
                     "--controls" => cfg.random_controls = val.parse().map_err(err)?,
                     "--delay-secs" => cfg.approval_delay_secs = val.parse().map_err(err)?,
                     "--spread-mult" => cfg.spread_multiplier = val.parse().map_err(err)?,
                     "--research-cost-cents" => cfg.research_expense_cents = val.parse().map_err(err)?,
+                    "--max-open-positions" => cfg.max_open_positions = val.parse().map_err(err)?,
                     "--hold-sessions" => cfg.hold_sessions = val.parse().map_err(err)?,
                     _ => return Err(format!("Unknown backtest option {flag}").into()),
                 }
@@ -3725,6 +3759,121 @@ mod tests {
         assert_eq!(report.random_controls.iterations, 50);
         assert_eq!(report.bootstrap.len(), 4);
         assert_eq!(report.sensitivity.len(), 4);
+    }
+
+    #[test]
+    fn simultaneous_entries_and_exits_respect_capacity_and_reconcile_cash() {
+        let mut ds = BacktestDataset::example();
+        let start = ds.decisions[0].at;
+        ds.decisions.retain(|d| d.at == start);
+        let cfg = BacktestConfig {
+            starting_cash_cents: 500_000,
+            cap_cents: 500_000,
+            max_open_positions: 3,
+            random_controls: 0,
+            bootstrap_iters: 0,
+            ..Default::default()
+        };
+        let target = SessionCalendar::default()
+            .target_exit(start, 3)
+            .unwrap()
+            .target_utc;
+        // One contract gets its first executable bid after its peers already sold.
+        for q in &mut ds.option_quotes {
+            if q.underlying == "CRST" && q.at == target {
+                q.at += 30;
+            }
+        }
+        let report = run_backtest(&ds, &cfg).unwrap();
+        assert!(report.chronology.passed);
+        for ledger in [&report.capped_ledger, &report.uncapped_ledger] {
+            assert_eq!(ledger.funnel.filled_entries, 3);
+            assert_eq!(ledger.equity_curve[0].open_positions, 3);
+            assert!(ledger.funnel.rejections_by_reason["Position limit"] > 0);
+            assert_eq!(
+                ledger
+                    .trades
+                    .iter()
+                    .filter(|t| t.exit_at == Some(target))
+                    .count(),
+                2
+            );
+            let last = ledger.equity_curve.last().unwrap();
+            assert_eq!(last.at, target + 30);
+            assert_eq!(last.open_positions, 0);
+            assert_eq!(ledger.ending_equity_cents, ledger.ending_cash_cents);
+            assert_eq!(
+                ledger.net_pnl_cents,
+                ledger.trades.iter().map(|t| t.net_pnl_cents).sum::<i64>()
+            );
+        }
+    }
+
+    #[test]
+    fn delayed_entries_change_equity_only_when_filled() {
+        let ds = BacktestDataset::example();
+        let start = ds.decisions[0].at;
+        let cfg = BacktestConfig {
+            approval_delay_secs: 60,
+            max_open_positions: 3,
+            ..Default::default()
+        };
+        let (decisions, _) = build_resolved_timeline(&ds, start);
+        let replay = |cutoff| {
+            simulate_ledger(
+                &decisions,
+                &ds,
+                &SessionCalendar::default(),
+                &cfg,
+                true,
+                cutoff,
+            )
+            .summary
+        };
+        let before = replay(start + 59);
+        assert_eq!(before.trade_count, 0);
+        assert_eq!(before.ending_cash_cents, cfg.starting_cash_cents);
+        let filled = replay(start + 60);
+        assert_eq!(filled.equity_curve[0].open_positions, 0);
+        assert_eq!(filled.equity_curve[0].cash_cents, cfg.starting_cash_cents);
+        assert_eq!(filled.equity_curve[1].open_positions, 1);
+        assert_eq!(filled.trades[0].decision_at, start);
+        assert_eq!(filled.trades[0].entry_at, start + 60);
+        assert!(
+            verify_chronology(&ds, &cfg, Some(start + 59))
+                .unwrap()
+                .passed
+        );
+    }
+
+    #[test]
+    fn later_archive_quotes_do_not_suppress_attached_entries() {
+        let mut ds = BacktestDataset::example();
+        let start = ds.decisions[0].at;
+        let q = ds.option_quotes.remove(0);
+        ds.decisions[0].option = Some(HistoricalContractCandidate {
+            symbol: Some(q.symbol),
+            expiry: q.expiry,
+            strike: q.strike,
+            right: q.right,
+            bid: q.bid,
+            ask: q.ask,
+            delta: q.delta.unwrap(),
+            size: q.ask_size,
+            oi: q.oi,
+            oi_date: q.oi_date,
+            standard: q.standard,
+            feed: q.feed,
+            quote_at: start,
+            spot_at: start,
+            base_net: q.base_net.unwrap(),
+            stress_net: q.stress_net.unwrap(),
+            iv: q.iv,
+            multiplier: q.multiplier,
+        });
+        let check = verify_chronology(&ds, &BacktestConfig::default(), Some(start)).unwrap();
+        assert!(check.passed);
+        assert_eq!(check.checked_intents, 2);
     }
 
     #[test]

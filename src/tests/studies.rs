@@ -99,6 +99,29 @@ fn backtest_persists_in_isolated_tables_and_never_touches_alpaca_ledger() {
 }
 
 #[test]
+fn backtest_position_variants_remain_separately_retrievable() {
+    let ds = backtest::BacktestDataset::example();
+    let mut cfg = backtest::BacktestConfig {
+        random_controls: 0,
+        bootstrap_iters: 0,
+        ..Default::default()
+    };
+    let single = backtest::run_backtest(&ds, &cfg).unwrap();
+    cfg.max_open_positions = 3;
+    let multiple = backtest::run_backtest(&ds, &cfg).unwrap();
+    assert!(single.chronology.passed && multiple.chronology.passed);
+    let app = desk(DEMO_START);
+    let mut db = app.db().unwrap();
+    db.save_backtest_run(&single, DEMO_START).unwrap();
+    db.save_backtest_run(&multiple, DEMO_START).unwrap();
+    assert_eq!(db.list_backtest_runs(10).unwrap().len(), 2);
+    for report in [single, multiple] {
+        let saved = db.get_backtest_run(&report.id).unwrap().unwrap();
+        assert_eq!(saved.config.max_open_positions, report.config.max_open_positions);
+    }
+}
+
+#[test]
 fn backtest_chronology_handles_announced_future_effective_corporate_actions() {
     let mut ds = backtest::BacktestDataset::example();
     // Action announced BEFORE cutoff (session 4) effective AFTER cutoff (session 7)
