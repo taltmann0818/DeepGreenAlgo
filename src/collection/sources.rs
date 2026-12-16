@@ -131,6 +131,14 @@ fn request(args: &[String], lookup: impl Fn(&str) -> Option<&'static str>) -> R<
 }
 
 pub(crate) fn download(config: &str) -> R<Value> {
+    download_json(config, false)
+}
+
+pub(super) fn download_rows(config: &str) -> R<Value> {
+    download_json(config, true)
+}
+
+fn download_json(config: &str, rows: bool) -> R<Value> {
     let mut cmd = ops::system_curl()?;
     // FRED requires the API key in its query. Pipe the entire request,
     // including headers and URL, through stdin rather than process arguments.
@@ -175,9 +183,9 @@ pub(crate) fn download(config: &str) -> R<Value> {
     if !out.status.success() || out.stdout.len() < 3 {
         return Err("Download failed. Check connectivity, limits and curl.".into());
     }
-    response(&out.stdout)
+    response(&out.stdout, rows)
 }
-fn response(bytes: &[u8]) -> R<Value> {
+fn response(bytes: &[u8], rows: bool) -> R<Value> {
     let (body, status) = bytes.split_at(bytes.len().saturating_sub(3));
     if status != b"200" {
         if status.len() == 3 && status.iter().all(u8::is_ascii_digit) {
@@ -189,6 +197,12 @@ fn response(bytes: &[u8]) -> R<Value> {
         return Err("Missing HTTP status".into());
     }
     let v: Value = serde_json::from_slice(body).map_err(|_| "Expected a JSON response")?;
+    if rows {
+        return v
+            .is_array()
+            .then_some(v)
+            .ok_or_else(|| "Expected a JSON array".into());
+    }
     if !v.is_object()
         || !v["error"].is_null()
         || !v["errors"].is_null()
@@ -204,7 +218,7 @@ fn response(bytes: &[u8]) -> R<Value> {
 fn valid_symbol(s: &str) -> bool {
     symbol(s) && s.starts_with(|c: char| c.is_ascii_uppercase()) && !s.contains("..")
 }
-fn query(args: &[String]) -> R<Value> {
+pub(super) fn query(args: &[String]) -> R<Value> {
     match args {
         [src, ticker] if src == "stock" && valid_symbol(ticker) => Paper.send(
             &format!("/v2/stocks/quotes/latest?symbols={ticker}&feed=iex"),
@@ -340,10 +354,10 @@ mod tests {
             "garbage200",
             "",
         ] {
-            assert!(!response(bad.as_bytes())
+            assert!(!response(bad.as_bytes(), false)
                 .unwrap_err()
                 .contains("confidential"));
         }
-        assert!(response(br#"{"results":[]}200"#).is_ok());
+        assert!(response(br#"{"results":[]}200"#, false).is_ok());
     }
 }

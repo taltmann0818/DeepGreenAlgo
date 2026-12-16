@@ -258,6 +258,9 @@ impl Store {
  CREATE TABLE IF NOT EXISTS log(id INTEGER PRIMARY KEY,t INTEGER NOT NULL,kind TEXT NOT NULL,detail TEXT NOT NULL);
  CREATE TABLE IF NOT EXISTS filings(k TEXT PRIMARY KEY,t INTEGER NOT NULL,v TEXT NOT NULL);
  CREATE TABLE IF NOT EXISTS briefs(id INTEGER PRIMARY KEY,t INTEGER NOT NULL,v TEXT NOT NULL);
+ CREATE TABLE IF NOT EXISTS archived_briefs(
+     brief_id INTEGER PRIMARY KEY REFERENCES briefs(id), archived_at INTEGER NOT NULL
+ );
  CREATE TABLE IF NOT EXISTS backtest_runs(id TEXT PRIMARY KEY,created_at INTEGER NOT NULL,name TEXT NOT NULL,config_json TEXT NOT NULL,summary_json TEXT NOT NULL,report_json TEXT NOT NULL);
  CREATE TABLE IF NOT EXISTS backtest_trades(run_id TEXT NOT NULL,ledger TEXT NOT NULL,seq INTEGER NOT NULL,detail_json TEXT NOT NULL,PRIMARY KEY(run_id,ledger,seq));
  CREATE TABLE IF NOT EXISTS event_archive(event_id TEXT NOT NULL,revision INTEGER NOT NULL,issuer_id TEXT NOT NULL,usable_at INTEGER NOT NULL,status TEXT NOT NULL,body_json TEXT NOT NULL,PRIMARY KEY(event_id,revision));
@@ -269,6 +272,59 @@ impl Store {
         crate::archive_schema::init(&conn)?;
         Ok(Self { conn, demo })
     }
+    // Keep visibility separate from the original report, including exported plans
+    // and the incremental telemetry watermark. Old reports start active.
+    fn brief_rows(&self, archived: bool, limit: i64, offset: i64) -> R<Vec<Value>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT b.id,b.v FROM briefs b LEFT JOIN archived_briefs a ON a.brief_id=b.id
+             WHERE (a.brief_id IS NOT NULL)=?1 ORDER BY b.id DESC LIMIT ?2 OFFSET ?3"
+        ).map_err(err)?;
+        let rows = stmt.query_map(params![archived,limit,offset], |row| {
+            Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?))
+        }).map_err(err)?;
+        rows.map(|row| {
+            let (id, body) = row.map_err(err)?;
+            let mut report: Value = serde_json::from_str(&body).map_err(err)?;
+            report["id"] = json!(id);
+            Ok(report)
+        }).collect()
+    }
+
+    pub fn brief_page(&self, archived: bool, requested: i64) -> R<Value> {
+        const PAGE: i64 = 10;
+        let (total, newest): (i64, i64) = self.conn.query_row(
+            "SELECT count(*),coalesce(max(b.id),0) FROM briefs b
+             LEFT JOIN archived_briefs a ON a.brief_id=b.id WHERE (a.brief_id IS NOT NULL)=?1",
+            [archived], |r| Ok((r.get(0)?,r.get(1)?))
+        ).map_err(err)?;
+        let offset = requested.max(0).min((total - 1).max(0)) / PAGE * PAGE;
+        Ok(json!({"archived":archived,"offset":offset,"requested":requested,"total":total,
+            "newest":newest,"limit":PAGE,"rows":self.brief_rows(archived, PAGE, offset)?}))
+    }
+
+    pub fn set_brief_archived(&self, id: i64, archived: bool, t: i64) -> R<String> {
+        let changed = if archived {
+            self.conn.execute(
+                "INSERT OR IGNORE INTO archived_briefs SELECT id,?2 FROM briefs WHERE id=?1",
+                params![id,t])
+        } else {
+            self.conn.execute("DELETE FROM archived_briefs WHERE brief_id=?1", [id])
+        }.map_err(err)?;
+        if changed == 0 {
+            return Err("Report missing or already moved".into());
+        }
+        Ok(if archived { "Report archived" } else { "Report restored" }.into())
+    }
+
+    pub fn archive_briefs_through(&self, newest: i64, t: i64) -> R<String> {
+        // A review completed while the confirmation was visible stays active.
+        let n = self.conn.execute(
+            "INSERT OR IGNORE INTO archived_briefs SELECT id,?2 FROM briefs WHERE id<=?1",
+            params![newest,t]
+        ).map_err(err)?;
+        Ok(format!("Archived {n} reports"))
+    }
+
     pub fn config(&self) -> R<Settings> {
         let mut c: Settings = get(&self.conn, "config", Settings::initial())?;
         c.auto_verify_events = false;
@@ -749,8 +805,7 @@ impl Store {
                 .unwrap()
                 .total_cmp(&a["score"].as_f64().unwrap())
         });
-        let briefs: Vec<Value> =
-            load(&self.conn, "SELECT v FROM briefs ORDER BY id DESC LIMIT 14")?;
+        let briefs = self.brief_rows(false, 5, 0)?;
         let prospective_capture = crate::market::cached_capture_report(&self.conn)?;
         let baseline_features: i64 = self
             .conn

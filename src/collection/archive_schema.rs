@@ -73,6 +73,14 @@ pub fn init(c: &Connection) -> R<()> {
     );
     CREATE INDEX IF NOT EXISTS events_usable ON events(issuer_id, usable_at DESC, revision DESC);
     CREATE TABLE IF NOT EXISTS paper_reviews(k TEXT PRIMARY KEY, ticker TEXT NOT NULL, at INTEGER NOT NULL, body TEXT NOT NULL);
+    CREATE TABLE IF NOT EXISTS credit_snapshots(
+        id INTEGER PRIMARY KEY,
+        source TEXT NOT NULL,
+        known_at INTEGER NOT NULL,
+        status TEXT NOT NULL,
+        body TEXT
+    );
+    CREATE INDEX IF NOT EXISTS credit_asof ON credit_snapshots(source, known_at DESC, id DESC);
     CREATE TABLE IF NOT EXISTS coverage(source TEXT PRIMARY KEY,attempt INTEGER NOT NULL,success INTEGER,error TEXT);
     CREATE TABLE IF NOT EXISTS panels(at INTEGER PRIMARY KEY, session TEXT UNIQUE NOT NULL, body TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS samples(kind TEXT NOT NULL,symbol TEXT NOT NULL,observed INTEGER NOT NULL,received INTEGER NOT NULL,feed TEXT NOT NULL,raw TEXT NOT NULL,normalized TEXT,PRIMARY KEY(kind,symbol,feed,received,observed));

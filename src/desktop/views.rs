@@ -3909,14 +3909,14 @@ fn monitoring_card<'a>(app: &'a DesktopApp, p: GlassPalette) -> Element<'a, Mess
     let cadence = if app.demo {
         "Sample reviews run on demand. The Paper desk keeps its own schedule.".into()
     } else if !scheduled {
-        "Enable scheduled briefs in Settings to review quotes, positions and filings while DeepGreen runs.".into()
+        "Enable scheduled briefs in Settings to review issuer signals, credit markets and paper activity while DeepGreen runs.".into()
     } else {
         let next = if due <= s["at"].as_i64().unwrap_or(0) {
             "Due when the agent is free".to_string()
         } else {
             format!("Next window · {}", fmt_dt(due))
         };
-        format!("{next}\nWeekdays from 13:00 UTC · quotes, positions and filings.\nSaturday from 15:00 UTC · signal coverage and missing outcomes.")
+        format!("{next}\nWeekdays from 13:00 UTC · issuer signals, credit markets and paper activity.\nSaturday from 15:00 UTC · signal coverage and missing outcomes.")
     };
     let follow = if after_signals {
         let interval = cfg["signal_interval_mins"]
@@ -3943,6 +3943,12 @@ fn monitoring_card<'a>(app: &'a DesktopApp, p: GlassPalette) -> Element<'a, Mess
             .color(p.muted),
     ]
     .spacing(10);
+    if !app.demo {
+        let cadence = if s["credit_collection"] == true { "every 6 hours" } else { "manual collection" };
+        let fresh = s["credit_markets"]["fresh_feeds"].as_u64().unwrap_or(0);
+        body = body.push(text(format!("Credit markets · {fresh} of 4 feeds fresh · {cadence}"))
+            .size(12).color(p.muted));
+    }
     if !last.is_null() {
         body = body
             .push(rule_divider(p))
@@ -3986,6 +3992,130 @@ fn monitoring_card<'a>(app: &'a DesktopApp, p: GlassPalette) -> Element<'a, Mess
         ),
         container(body).padding([16, 20]).into(),
     )
+}
+
+fn report_card<'a>(p: GlassPalette, b: &'a Value, archived: bool) -> Element<'a, Message> {
+    let kind = agent_job(&b["kind"]);
+    let mut sub = format!(
+        "{} · {} · {}",
+        fmt_dt(b["at"].as_i64().unwrap_or(0)),
+        val_str(&b["model"]),
+        b["trigger"].as_str().unwrap_or("Earlier report")
+    );
+    if let Some(tools) = b["mcp_tools"].as_array().filter(|a| !a.is_empty()) {
+        sub.push_str(&format!(
+            " · {}",
+            tools
+                .iter()
+                .filter_map(Value::as_str)
+                .collect::<Vec<_>>()
+                .join(", ")
+        ));
+    }
+    let rep = &b["report"];
+    let mut details = column![].spacing(6);
+    if let Some(check) = b.get("preflight") {
+        let hash = b["proposal_sha256"]
+            .as_str()
+            .unwrap_or("")
+            .chars()
+            .take(12)
+            .collect::<String>();
+        let mut result = format!(
+            "{} · {} · SHA-256 {hash}",
+            val_str(&check["source"]),
+            val_str(&check["status"])
+        );
+        if let Some(n) = check["decisions"].as_u64() {
+            result.push_str(&format!(
+                "\n{n} decisions · {} quarantined · {} capped / {} uncapped fills",
+                check["quarantined"], check["capped_fills"], check["uncapped_fills"]
+            ));
+        }
+        details = details
+            .push(text(result).size(12).font(FONT_SEMIBOLD).color(p.ink_2))
+            .push(
+                text("Existing data only · no candidate trained or uploaded")
+                    .size(12)
+                    .color(p.muted),
+            )
+            .push(capsule_btn(
+                p,
+                "Export plan…",
+                BtnKind::Default,
+                Some(Message::ExportPlan(b.clone())),
+                true,
+            ))
+            .push(rule_divider(p));
+    }
+    for (label, key) in [
+        ("Summary", "summary"),
+        ("Risk", "risk"),
+        ("Next test", "next_test"),
+    ] {
+        details = details
+            .push(text(label).size(13).font(FONT_BOLD).color(p.ink))
+            .push(text(val_str(&rep[key])).size(13).color(p.ink_2));
+    }
+    padded_card(
+        p, kind, sub,
+        Some(capsule_btn(
+            p, if archived { "Restore" } else { "Archive" }, BtnKind::Default,
+            b["id"].as_i64().map(|id| Message::MoveReport { id, archived: !archived }), true,
+        ).into()),
+        container(details).padding([16, 20]).into(),
+    )
+}
+
+fn report_history<'a>(
+    p: GlassPalette,
+    archived: bool,
+    page: &'a Value,
+) -> (&'static str, String, Element<'a, Message>, Option<Element<'a, Message>>) {
+    let total = page["total"].as_i64().unwrap_or(0);
+    let offset = page["offset"].as_i64().unwrap_or(0);
+    let limit = page["limit"].as_i64().unwrap_or(0);
+    let rows = page["rows"].as_array().map(Vec::as_slice).unwrap_or_default();
+    let end = offset + rows.len() as i64;
+    let mut body = column![].spacing(14).width(Length::Fill);
+    if rows.is_empty() {
+        let label = if page.is_null() {
+            "Loading reports…"
+        } else if archived {
+            "Archived reports will appear here."
+        } else {
+            "No active reports."
+        };
+        body = body.push(text(label).size(13).color(p.muted));
+    }
+    for b in rows {
+        body = body.push(report_card(p, b, archived));
+    }
+    let mut controls = row![
+        seg_chip(p, "Active", !archived, Message::ShowReports { archived: false, offset: 0 }),
+        seg_chip(p, "Archived", archived, Message::ShowReports { archived: true, offset: 0 }),
+        space::horizontal(),
+    ].spacing(6).align_y(Alignment::Center);
+    if !archived && total > 0 {
+        controls = controls.push(capsule_btn(
+            p, "Archive all…", BtnKind::Default,
+            page["newest"].as_i64().map(|through| Message::ConfirmArchiveReports { through, total }), true,
+        ));
+    }
+    let mut foot = column![controls].spacing(10);
+    if total > limit {
+        foot = foot.push(row![
+            capsule_btn(p, "Newer", BtnKind::Default,
+                (offset > 0).then_some(Message::ShowReports { archived, offset: offset - limit }), true),
+            space::horizontal(),
+            text(format!("{}–{end} of {total}",offset+1)).size(12).color(p.ink_2),
+            space::horizontal(),
+            capsule_btn(p, "Older", BtnKind::Default,
+                (end < total).then_some(Message::ShowReports { archived, offset: end }), true),
+        ].align_y(Alignment::Center));
+    }
+    let title = if archived { "Archived reports" } else { "Active reports" };
+    ("Local agent", format!("{title} · {total}"), body.into(), Some(foot.into()))
 }
 
 fn agent_tab<'a>(app: &'a DesktopApp, p: GlassPalette) -> Element<'a, Message> {
@@ -4054,7 +4184,7 @@ fn agent_tab<'a>(app: &'a DesktopApp, p: GlassPalette) -> Element<'a, Message> {
     let (run, hint) = match kind {
         "research" => (
             "Run weekend review",
-            "Check all six signal families for missing outcomes and fragile results.",
+            "Review issuer outcomes and credit market coverage.",
         ),
         "backtest" => (
             "Run backtest audit",
@@ -4062,7 +4192,7 @@ fn agent_tab<'a>(app: &'a DesktopApp, p: GlassPalette) -> Element<'a, Message> {
         ),
         _ => (
             "Run daily brief",
-            "Review stale quotes, open positions and new filings.",
+            "Review all signal families, credit markets, quotes, filings and paper activity.",
         ),
     };
     let count = app.note_content.text().chars().count();
@@ -4207,97 +4337,25 @@ fn agent_tab<'a>(app: &'a DesktopApp, p: GlassPalette) -> Element<'a, Message> {
     let mut left_col = column![
         prompt_card,
         proposal,
-        text("Recent reports")
-            .size(18)
-            .font(FONT_SEMIBOLD)
-            .color(p.ink)
+        row![
+            text("Recent reports").size(18).font(FONT_SEMIBOLD).color(p.ink),
+            space::horizontal(),
+            capsule_btn(p, "View all", BtnKind::Default,
+                Some(Message::ShowReports { archived: false, offset: 0 }), true),
+        ].align_y(Alignment::Center).spacing(8)
     ]
     .spacing(16)
     .width(Length::FillPortion(3));
     if let Some(briefs) = s["briefs"].as_array() {
         if briefs.is_empty() {
             left_col = left_col.push(
-                text("Completed reviews and experiment plans will appear here.")
+                text("No active reports. Choose View all to browse the archive.")
                     .size(13)
                     .color(p.muted),
             );
         }
         for b in briefs {
-            let kind = agent_job(&b["kind"]);
-            let mut sub = format!(
-                "{} · {}",
-                fmt_dt(b["at"].as_i64().unwrap_or(0)),
-                val_str(&b["model"])
-            );
-            if let Some(tools) = b["mcp_tools"].as_array().filter(|a| !a.is_empty()) {
-                sub.push_str(&format!(
-                    " · {}",
-                    tools
-                        .iter()
-                        .filter_map(Value::as_str)
-                        .collect::<Vec<_>>()
-                        .join(", ")
-                ));
-            }
-            let rep = &b["report"];
-            let mut details = column![].spacing(6);
-            if let Some(check) = b.get("preflight") {
-                let hash = b["proposal_sha256"]
-                    .as_str()
-                    .unwrap_or("")
-                    .chars()
-                    .take(12)
-                    .collect::<String>();
-                let mut result = format!(
-                    "{} · {} · SHA-256 {hash}",
-                    val_str(&check["source"]),
-                    val_str(&check["status"])
-                );
-                if let Some(n) = check["decisions"].as_u64() {
-                    result.push_str(&format!(
-                        "\n{n} decisions · {} quarantined · {} capped / {} uncapped fills",
-                        check["quarantined"], check["capped_fills"], check["uncapped_fills"]
-                    ));
-                }
-                details = details
-                    .push(text(result).size(12).font(FONT_SEMIBOLD).color(p.ink_2))
-                    .push(
-                        text("Existing data only · no candidate trained or uploaded")
-                            .size(12)
-                            .color(p.muted),
-                    )
-                    .push(capsule_btn(
-                        p,
-                        "Export plan…",
-                        BtnKind::Default,
-                        Some(Message::ExportPlan(b.clone())),
-                        true,
-                    ))
-                    .push(rule_divider(p));
-            }
-            for (label, key) in [
-                ("Summary", "summary"),
-                ("Risk", "risk"),
-                ("Next test", "next_test"),
-            ] {
-                details = details
-                    .push(text(label).size(13).font(FONT_BOLD).color(p.ink))
-                    .push(text(val_str(&rep[key])).size(13).color(p.ink_2));
-            }
-            left_col = left_col.push(padded_card(
-                p,
-                kind,
-                sub,
-                Some(
-                    tag_pill(
-                        p,
-                        b["trigger"].as_str().unwrap_or("Earlier report"),
-                        TagTone::Neutral,
-                    )
-                    .into(),
-                ),
-                container(details).padding([16, 20]).into(),
-            ));
+            left_col = left_col.push(report_card(p, b, false));
         }
     }
     let skills = padded_card(p, "W&B skills", "Embedded in DeepGreen", None,
@@ -4910,6 +4968,7 @@ fn settings_tab<'a>(app: &'a DesktopApp, p: GlassPalette) -> Element<'a, Message
 pub fn inspector_sheet<'a>(app: &'a DesktopApp, p: GlassPalette) -> Option<Element<'a, Message>> {
     let kind = app.inspector.as_ref()?;
     let (eyebrow, heading, body, foot) = match kind {
+        InspectorKind::Reports { archived, page, .. } => report_history(p, *archived, page),
         InspectorKind::Signal(key) => build_signal_inspector(app, p, key)?,
         InspectorKind::Alpha(ticker) => build_alpha_inspector(app, p, ticker)?,
         InspectorKind::Trade(seq) => build_trade_inspector(app, p, *seq)?,
@@ -4950,6 +5009,7 @@ pub fn inspector_sheet<'a>(app: &'a DesktopApp, p: GlassPalette) -> Option<Eleme
         drag_head,
         rule_divider(p),
         scrollable(container(body).width(Length::Fill).padding([18, 20]))
+            .id(iced::widget::Id::new("inspector-scroll"))
             .height(Length::Fill)
             .style(glass_scrollable_style(p)),
     ]

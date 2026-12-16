@@ -50,6 +50,7 @@ pub enum BtLedgerChoice {
 
 #[derive(Debug, Clone)]
 pub enum InspectorKind {
+    Reports { archived: bool, offset: i64, page: Value },
     Signal(String),
     Alpha(String),
     Trade(usize),
@@ -183,6 +184,7 @@ impl ArchiveReviewFormState {
 
 #[derive(Debug, Clone)]
 pub enum ConfirmAction {
+    ArchiveReports(i64),
     Order(crate::alpaca::Approval),
     AutopilotStart,
     Risk { config: Value, before: Risk, after: Risk },
@@ -654,6 +656,9 @@ pub enum Message {
 
     NoteAction(text_editor::Action),
     SelectBrief(&'static str),
+    ShowReports { archived: bool, offset: i64 },
+    MoveReport { id: i64, archived: bool },
+    ConfirmArchiveReports { through: i64, total: i64 },
     PickProposal,
     ProposalPicked {
         for_demo: bool,
@@ -1022,7 +1027,12 @@ impl DesktopApp {
             Message::RefreshPoll => {
                 let for_demo = self.demo;
                 let app = self.current_app();
-                spawn_dispatch(app, json!({ "action": "state" }), move |result| {
+                let request = match &self.inspector {
+                    Some(InspectorKind::Reports { archived, offset, .. }) =>
+                        json!({"action":"state","report_archive":archived,"offset":offset}),
+                    _ => json!({"action":"state"}),
+                };
+                spawn_dispatch(app, request, move |result| {
                     Message::StateLoaded { for_demo, result }
                 })
             }
@@ -1164,7 +1174,14 @@ impl DesktopApp {
                     return Task::none();
                 }
                 match result {
-                    Ok(snap) => {
+                    Ok(mut snap) => {
+                        if let Some(InspectorKind::Reports { archived, offset, page }) = &mut self.inspector {
+                            let next = &mut snap["report_page"];
+                            if next["archived"] == *archived && next["requested"] == *offset {
+                                *offset = next["offset"].as_i64().unwrap_or(0);
+                                *page = next.take();
+                            }
+                        }
                         self.connection_error = None;
                         self.snapshot = snap;
                         if !self.settings_dirty {
@@ -1194,13 +1211,7 @@ impl DesktopApp {
                         let m = v["message"].as_str().unwrap_or("Completed").to_string();
                         self.show_toast(m, false);
                         if refresh {
-                            let app = self.current_app();
-                            return spawn_dispatch(app, json!({ "action": "state" }), move |res| {
-                                Message::StateLoaded {
-                                    for_demo,
-                                    result: res,
-                                }
-                            });
+                            return self.update(Message::RefreshPoll);
                         }
                     }
                     Err(e) => self.show_toast(e, true),
@@ -2057,6 +2068,33 @@ impl DesktopApp {
                 self.brief_kind = kind;
                 Task::none()
             }
+            Message::ShowReports { archived, offset } => {
+                self.open_sheet(InspectorKind::Reports { archived, offset, page: Value::Null });
+                Task::batch([
+                    self.update(Message::RefreshPoll),
+                    operation::snap_to(WidgetId::new("inspector-scroll"), operation::RelativeOffset::START),
+                ])
+            }
+            Message::MoveReport { id, archived } => {
+                let for_demo = self.demo;
+                spawn_dispatch(
+                    self.current_app(),
+                    json!({"action":"move_report","id":id,"archived":archived}),
+                    move |result| Message::ActionDone { for_demo, result, refresh:true },
+                )
+            }
+            Message::ConfirmArchiveReports { through, total } => {
+                self.open_confirm(ConfirmState {
+                    eyebrow: "Local agent".into(),
+                    title: "Archive all active reports?".into(),
+                    message: "This clears Recent reports. You can restore individual reports from View all → Archived.".into(),
+                    summary: vec![("Active reports".into(),total.to_string())],
+                    confirm_label: "Archive all".into(),
+                    confirm_kind: BtnKind::Primary,
+                    action: ConfirmAction::ArchiveReports(through),
+                });
+                Task::none()
+            }
             Message::PickProposal => {
                 let for_demo = self.demo;
                 Task::perform(pick_proposal(), move |result| Message::ProposalPicked {
@@ -2258,6 +2296,7 @@ impl DesktopApp {
                 let for_demo = self.demo;
                 let app = self.current_app();
                 let payload = match c.action {
+                    ConfirmAction::ArchiveReports(through) => json!({"action":"archive_reports","through":through}),
                     ConfirmAction::Order(preview) => json!({ "action": preview.action, "key": preview.key, "approval":preview }),
                     ConfirmAction::Risk { config, before, after } => {
                         self.settings_dirty = false;
@@ -2691,6 +2730,57 @@ mod backtest_form_tests {
 #[cfg(test)]
 mod agent_view_tests {
     use super::*;
+
+    #[test]
+    fn report_history_paginates_archives_and_restores_without_rewriting_briefs() {
+        let desk = Arc::new(crate::tests::desk(DEMO_START));
+        let add = |i| {
+            let b = json!({"at":DEMO_START,"kind":"daily","model":"local",
+                "report":{"summary":format!("Brief {i}"),"risk":"Risk","next_test":"Check"}});
+            desk.db().unwrap().conn.execute("INSERT INTO briefs(t,v) VALUES(?1,?2)",
+                rusqlite::params![DEMO_START,b.to_string()]).unwrap();
+        };
+        for i in 1..=22 { add(i); }
+        let state = || dispatch(&desk, &json!({"action":"state"})).unwrap();
+        let page = |archived, offset| dispatch(&desk, &json!({
+            "action":"state","report_archive":archived,"offset":offset
+        })).unwrap();
+        assert_eq!(state()["briefs"].as_array().unwrap().len(), 5);
+        assert_eq!(state()["briefs"][4]["id"],18);
+        assert_eq!(page(false,20)["report_page"]["rows"][1]["id"],1);
+        let (mut ui, _) = DesktopApp::boot(
+            desk.clone(), Arc::new(App::new(PathBuf::new(),true).unwrap())
+        );
+        let _ = ui.update(Message::SelectTab(6));
+        let _ = ui.update(Message::ShowReports { archived:false, offset:20 });
+        let _ = ui.update(Message::StateLoaded { for_demo:false, result:Ok(page(false,20)) });
+        assert!(views::inspector_sheet(&ui,ui.palette()).is_some());
+        let _ = ui.update(Message::ConfirmArchiveReports { through:22, total:22 });
+        let _ = ui.update(Message::ConfirmResolve(false));
+        assert_eq!(page(false,0)["report_page"]["total"],22);
+        let move_report = |id,archived| dispatch(&desk,
+            &json!({"action":"move_report","id":id,"archived":archived}));
+        move_report(22,true).unwrap();
+        assert_eq!(state()["briefs"][0]["id"],21);
+        assert_eq!(state()["briefs"][4]["id"],17);
+        move_report(21,true).unwrap();
+        assert_eq!(page(false,20)["report_page"]["offset"],10);
+        assert!(move_report(999,true).is_err());
+        move_report(22,false).unwrap();
+        let cutoff = page(false,0)["report_page"]["newest"].clone();
+        add(23);
+        dispatch(&desk,&json!({"action":"archive_reports","through":cutoff})).unwrap();
+        assert_eq!(state()["briefs"].as_array().unwrap().len(),1);
+        assert_eq!(state()["briefs"][0]["id"],23);
+        move_report(23,true).unwrap();
+        assert!(state()["briefs"].as_array().unwrap().is_empty());
+        assert_eq!(page(true,0)["report_page"]["total"],23);
+        move_report(1,false).unwrap();
+        assert_eq!(state()["briefs"][0]["report"]["summary"],"Brief 1");
+        assert_eq!(desk.db().unwrap().conn.query_row(
+            "SELECT count(*) FROM briefs WHERE json_extract(v,'$.id') IS NULL", [],
+            |r| r.get::<_,i64>(0)).unwrap(),23);
+    }
 
     #[test]
     fn evidence_switches_round_trip_independently_of_order_permission() {

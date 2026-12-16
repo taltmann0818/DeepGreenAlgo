@@ -8,7 +8,7 @@ mod runtime;
 #[cfg(test)]
 mod tests;
 
-use collection::{archive, archive_schema, ingest, market, sources, universe};
+use collection::{archive, archive_schema, credit, ingest, market, sources, universe};
 use execution::{alpaca, equity, evidence, health, notifications, risk, screen};
 use models::{chronos, forecast, kronos, safetensors, tft};
 use research::{alpha, backtest, baselines, calendar, engine, pricing, signals};
@@ -32,8 +32,10 @@ pub fn now() -> i64 {
         .unwrap()
         .as_secs() as i64
 }
+const CREDIT_COLLECTOR: usize = 3;
 #[derive(Clone, Copy)]
 enum CollectionJob {
+    Credit,
     Stocks,
     Options,
     Backup { automatic: bool },
@@ -43,7 +45,7 @@ pub struct App {
     demo: bool,
     root: PathBuf,
     started_at: i64,
-    collectors: [AtomicBool; 3],
+    collectors: [AtomicBool; 4],
     sec_busy: AtomicBool,
     paper_busy: AtomicBool,
     llm_busy: AtomicBool,
@@ -233,6 +235,7 @@ impl App {
     }
     fn collect(self: &Arc<Self>, job: CollectionJob, interval: i64, t: i64) -> R<()> {
         let (index, name) = match job {
+            CollectionJob::Credit => (CREDIT_COLLECTOR, "Credit markets"),
             CollectionJob::Stocks => (0, "Stock quotes"),
             CollectionJob::Options => (1, "Option chains"),
             CollectionJob::Backup { .. } => (2, "Backup"),
@@ -251,6 +254,7 @@ impl App {
         thread::spawn(move || {
             let result = app.db().and_then(|db| put(&db.conn, &key, &t));
             let result = result.and_then(|_| match job {
+                CollectionJob::Credit => credit::collect(&app),
                 CollectionJob::Stocks => market::stocks(&app),
                 CollectionJob::Options => market::options(&app),
                 CollectionJob::Backup { automatic } => archive::backup(&app, automatic),
@@ -406,6 +410,9 @@ fn app_clone_config(a: &App) -> R<Settings> {
 fn schedule_pass(app: &Arc<App>) -> R<()> {
     let t = now();
     let cfg = app.db()?.config()?;
+    if environment::get(environment::CREDIT) == Some("1") {
+        app.collect(CollectionJob::Credit, 6 * 3600, t)?;
+    }
     if cfg.edgar && !app.sec_busy.load(Ordering::Acquire) {
         let last = get(&app.db()?.conn, "last_attempt", 0i64)?;
         if t - last >= if cfg.archive { 600 } else { 1800 } {
@@ -453,7 +460,12 @@ fn schedule_pass(app: &Arc<App>) -> R<()> {
             put(&app.db()?.conn, &key, &true)?;
         }
         let k = format!("auto-{key}");
-        if cfg.agent && !get(&app.db()?.conn, &k, false)? && !app.llm_busy.load(Ordering::Acquire) {
+        // A due refresh and a daily review often coincide on startup. Retry the
+        // review on the next pass after collection, including partial failures.
+        if cfg.agent && !get(&app.db()?.conn, &k, false)?
+            && !app.collectors[CREDIT_COLLECTOR].load(Ordering::Acquire)
+            && !app.llm_busy.load(Ordering::Acquire)
+        {
             app.start_from(kind, String::new(), "Scheduled")?;
             put(&app.db()?.conn, &k, &true)?;
         }
@@ -489,8 +501,13 @@ pub(crate) fn dispatch(app: &Arc<App>, v: &Value) -> R<Value> {
         "state" => {
             let db = app.db()?;
             let mut view = db.snapshot(t)?;
+            if let Some(archived) = v["report_archive"].as_bool() {
+                view["report_page"] = db.brief_page(archived, v["offset"].as_i64().unwrap_or(0))?;
+            }
             if !app.demo {
                 view["sources"] = environment::status();
+                view["credit_markets"] = credit::summary(&db.conn, t)?;
+                view["credit_collection"] = json!(environment::get(environment::CREDIT) == Some("1"));
             }
             view["paper_keys"] = json!(!app.demo && alpaca::enabled());
             view["automation_enabled"] = json!(!app.demo && alpaca::automation_enabled());
@@ -517,6 +534,15 @@ pub(crate) fn dispatch(app: &Arc<App>, v: &Value) -> R<Value> {
                 json!(app.root)
             };
             return Ok(view);
+        }
+        "move_report" => {
+            let id = v["id"].as_i64().filter(|id| *id > 0).ok_or("Missing report ID")?;
+            let archived = v["archived"].as_bool().ok_or("Missing archive status")?;
+            app.db()?.set_brief_archived(id, archived, t)?
+        }
+        "archive_reports" => {
+            let id = v["through"].as_i64().filter(|id| *id > 0).ok_or("Missing archive cutoff")?;
+            app.db()?.archive_briefs_through(id, t)?
         }
         "export" => {
             let db = app.db()?;
@@ -808,6 +834,7 @@ fn run() -> R<()> {
     let mut args: Vec<_> = std::env::args().skip(1).collect();
     args.retain(|a| !a.starts_with("-psn_"));
     if args.first().is_some_and(|a| a == "--help") {
+        println!("DeepGreen --collect-credit | --daily-brief [--data PATH]");
         println!("DeepGreen --paper-check [--data PATH]");
         println!("DeepGreen --paper-health | --watch-paper | --screen-report | --baselines-report [--data PATH]");
         println!("DeepGreen --check-options opra|indicative SYM1,SYM2,...");
@@ -816,6 +843,23 @@ fn run() -> R<()> {
     }
     if health::cli(&args)? || environment::configure(&mut args)? {
         return Ok(());
+    }
+    if args.first().is_some_and(|a| matches!(a.as_str(), "--collect-credit" | "--daily-brief")) {
+        let root = match &args[1..] {
+            [] => default_root()?,
+            [flag, path] if flag == "--data" && !path.is_empty() && !path.starts_with("--") => PathBuf::from(path),
+            _ => return Err(format!("Use {} [--data PATH]", args[0])),
+        };
+        ops::ensure_dirs(&root)?;
+        let app = App::new(root, false)?;
+        if args[0] == "--daily-brief" {
+            println!("{}", ops::brief(&app, "daily", "", "Manual")?);
+            return Ok(());
+        }
+        let result = credit::collect(&app);
+        let summary = credit::summary(&app.db()?.conn, now())?;
+        println!("{}", serde_json::to_string_pretty(&summary).map_err(err)?);
+        return result.map(|_| ());
     }
     if args.first().is_some_and(|a|a=="--paper-check") {
         let root = match &args[1..] {

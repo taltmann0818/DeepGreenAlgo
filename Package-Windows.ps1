@@ -113,6 +113,7 @@ try {
     Copy-Item -Path (Join-Path $PSScriptRoot 'examples\*.json') -Destination (Join-Path $stage 'examples') -Force
 
     $research = @(
+        'Research\tft_credit_markets_experiment.md',
         'Research\tft_architecture_rl_experiment.md',
         'Research\deepgreen_rl_posttraining_experiment_proposal.md',
         'Research\wandb_backtest.py',

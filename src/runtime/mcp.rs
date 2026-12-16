@@ -125,6 +125,15 @@ pub fn tool_definitions() -> Value {
             }
         },
         {
+            "name": "get_credit_summary",
+            "description": "Read archived credit spreads, corporate bond breadth and Treasury futures positioning known by a Unix cutoff. Market context only.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {"as_of": {"type":"integer"}},
+                "additionalProperties": false
+            }
+        },
+        {
             "name": "get_quote_capture_summary",
             "description": "Read prospective quote capture quantification strictly separated by feed (OPRA vs indicative), including timestamp freshness, IEX skew, quality rejections, and how many contracts fit the $10 budget (ask <= $0.09).",
             "inputSchema": {
@@ -300,6 +309,13 @@ pub fn call_tool(app: &App, name: &str, args: &Value) -> R<Value> {
                 "latest_backtest": latest_backtest,
                 "boundary": "Read-only research summary. No broker or order tools exposed."
             }))
+        }
+        "get_credit_summary" => {
+            let t = match args.get("as_of") {
+                Some(v) => v.as_i64().ok_or("Expected Unix seconds")?,
+                None => app.time()?,
+            };
+            crate::credit::summary(&app.db()?.conn, t)
         }
         "get_quote_capture_summary" => {
             let db = app.db()?;
@@ -487,6 +503,9 @@ mod tests {
         assert!(names.contains(&"read_wandb_skill"));
         assert!(names.contains(&"verify_backtest_chronology"));
         assert!(names.contains(&"price_option_scenario"));
+        assert!(names.contains(&"get_credit_summary"));
+        assert!(call_tool(&app, "get_credit_summary", &json!({"as_of":"bad"})).is_err());
+        assert_eq!(call_tool(&app, "get_credit_summary", &json!({})).unwrap()["fresh_feeds"], 0);
         assert!(names.contains(&"get_quote_capture_summary"));
         assert!(names.contains(&"run_baseline_audit"));
         assert!(!names.iter().any(|n| n.contains("order") || n.contains("buy") || n.contains("sell")));

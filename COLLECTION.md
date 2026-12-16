@@ -15,6 +15,40 @@
 
 On Windows, run `.\target\release\DeepGreen.exe --env-file .env` with both paper switches set to 0 or use the Monitor launcher. For a single index page use `DeepGreen --env-file .env --fetch massive-filings AAPL index.json` or supply a CIK in place of the symbol.
 
+## Credit markets
+
+To populate one workspace now, run the following from the checkout after building or from the Mac package. Use the same data directory for later reviews. Omit `--data` throughout for the default workspace. The command saves evidence, prints coverage and exits without starting a scheduler.
+
+```bash
+./Start-Collection.command --check-env
+./Start-Collection.command --collect-credit --data "$HOME/DeepGreenStudy"
+```
+
+On Windows use `DeepGreen.exe --env-file .env --collect-credit` with the desired workspace. For automatic refreshes set `DG_CREDIT_COLLECTION=1` in the private environment file and restart the desktop or headless process. The collector runs at most once every six hours on that schedule, independently of paper automation. Enable scheduled briefs under **Local agent** to have Ollama review the archive. The monitoring card shows the number of fresh feeds.
+
+| Evidence | Setup and meaning |
+|---|---|
+| [FRED corporate](https://fred.stlouisfed.org/series/BAMLC0A0CM) and [high-yield](https://fred.stlouisfed.org/series/BAMLH0A0HYM2) | Set `DG_FRED_API_KEY`. ICE BofA option-adjusted spreads arrive in percent. The collector converts to basis points, skips missing dots and reports HY minus IG only for the same observation date. Review the ICE notices before retaining, training on or sharing data. |
+| [FINRA Corporate Debt Market Breadth](https://api.finra.org/metadata/group/fixedIncomeMarket/name/corporateMarketBreadth) | Set both `DG_FINRA_CLIENT_ID` and `DG_FINRA_CLIENT_SECRET` for [FINRA Query API](https://developer.finra.org/docs) client credentials. The collector requests the past two weeks, keeps only the all-securities aggregate and reports net advances divided by advances plus declines. Volume stays in provider units. FINRA owns the data. Review the [fixed income terms](https://developer.finra.org/specific-terms-fixed-income-data) before use. |
+| [CFTC financial futures](https://publicreporting.cftc.gov/Commitments-of-Traders/TFF-Futures-Only/gpe5-46if) | Public futures-only report for 10-year Treasury notes, contract 043602. Leveraged funds net longs divided by open interest describe rates positioning. This feed cannot measure issuer default risk or CDS prices. Use actual receipts because [publication schedules](https://www.cftc.gov/MarketReports/CommitmentsofTraders/ReleaseSchedule/index.htm) change. |
+
+For an independent comparison in a research environment with [OpenBB and openbb-cftc](https://docs.openbb.co/odp/python/reference/cftc/cot), use the following query. Match contract, report date, long, short and open interest against the native result. The Rust collector calls the underlying CFTC service directly. The combined options report overlaps the futures-only series and must stay separate.
+
+```python
+from openbb import obb
+
+reports = obb.cftc.cot(
+    provider="cftc", code="CFTC_043602", report_type="financial",
+    futures_only=True, measure="all", limit=4,
+)
+```
+
+On 16 December 2026, a separate `openbb-cftc` 2.0.0 provider check matched the native collector on contract, report date, open interest and both position counts for the 8 December report.
+
+SQLite `credit_snapshots` stores normalized observations and attempts by source and local Unix receipt time. Read the archive with MCP `get_credit_summary` and optional integer `as_of`. The tool has no download capability. A change compares the latest two available dates within the age limit. A failed or unconfigured refresh leaves the last valid value available until its observation is over five UTC calendar days old for spreads and breadth or fourteen for futures. Stale values are withheld. Check `last_attempt` as well as `fresh_feeds`. Partial collection can succeed when one source is down.
+
+Daily, after-signal and weekend briefs use the credit family as market context. It cannot verify a filing, qualify a trade or add a common score to the six issuer columns. The [TFT study](Research/tft_credit_markets_experiment.md) proposes a separate refit.
+
 ## Configure the cohort
 
 Under **Settings**, leave **Signal watchlist** at `UNIVERSE` and **Resolve CIKs from the signal watchlist** checked. Enter your SEC contact if needed. Enable **Monitor SEC submissions**, **Archive complete filings** and the desired feeds. Save. No manual CIKs, forecast run or paper orders are required.

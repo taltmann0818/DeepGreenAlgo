@@ -2,6 +2,7 @@
 
 pub(crate) mod archive;
 pub(crate) mod archive_schema;
+pub(crate) mod credit;
 pub(crate) mod ingest;
 pub(crate) mod market;
 pub(crate) mod sources;

@@ -474,7 +474,7 @@ cp -f "$icns_out" "$app_dir/Contents/Resources/AppIcon.icns"
 cp -f .env.example "$app_dir/Contents/Resources/.env.example"
 cp -f .env.example "$stage/.env.example"
 cp -f Research/WANDB_SKILLS_LICENSE.txt "$app_dir/Contents/Resources/notices/"
-cp -f Research/tft_architecture_rl_experiment.md Research/deepgreen_rl_posttraining_experiment_proposal.md \
+cp -f Research/tft_credit_markets_experiment.md Research/tft_architecture_rl_experiment.md Research/deepgreen_rl_posttraining_experiment_proposal.md \
     Research/wandb_backtest.py Research/WANDB_SKILLS_LICENSE.txt "$stage/Research/"
 cp -f examples/*.json "$app_dir/Contents/Resources/examples/"
 cp -f examples/*.json "$stage/examples/"

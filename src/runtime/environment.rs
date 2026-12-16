@@ -15,6 +15,8 @@ const LIMIT: u64 = 64 * 1024;
 pub const PAPER: [&str; 2] = ["DG_ALPACA_PAPER_KEY", "DG_ALPACA_PAPER_SECRET"];
 pub const DATA: [&str; 2] = ["DG_ALPACA_DATA_KEY", "DG_ALPACA_DATA_SECRET"];
 pub const SEC: &str = "DG_SEC_USER_AGENT";
+pub const FINRA: [&str; 2] = ["DG_FINRA_CLIENT_ID", "DG_FINRA_CLIENT_SECRET"];
+pub const CREDIT: &str = "DG_CREDIT_COLLECTION";
 pub const FRED: &str = "DG_FRED_API_KEY";
 pub const COURT: &str = "DG_COURTLISTENER_TOKEN";
 pub const MASSIVE: &str = "DG_MASSIVE_API_KEY";
@@ -37,6 +39,9 @@ const KEYS: &[&[&str]] = &[
     &["DG_ORT_LIBRARY"],
     &["DG_MODELS_DIR"],
     &[SEC, "SEC_USER_AGENT"],
+    &[CREDIT],
+    &[FINRA[0]],
+    &[FINRA[1]],
     &[FRED, "FRED_API_KEY"],
     &[COURT, "COURTLISTENER_API_TOKEN", "COURTLISTENER_TOKEN"],
     &[
@@ -150,7 +155,7 @@ fn parse(text: &str) -> R<Values> {
 
 fn resolve(mut file: Values, process: Values) -> R<Values> {
     // A partially exported pair must never complete itself from a different account.
-    for keys in [&PAPER[..], &DATA[..], &AZURE_CONN[..]] {
+    for keys in [&PAPER[..], &DATA[..], &FINRA[..], &AZURE_CONN[..]] {
         if keys.iter().any(|k| process.contains_key(k)) {
             for k in keys {
                 file.remove(k);
@@ -159,7 +164,7 @@ fn resolve(mut file: Values, process: Values) -> R<Values> {
     }
     file.extend(process);
     file.retain(|_, v| !v.is_empty());
-    for [key, secret] in [PAPER, DATA] {
+    for [key, secret] in [PAPER, DATA, FINRA] {
         if file.contains_key(key) != file.contains_key(secret) {
             return Err(format!(
                 "Provide both {key} and {secret} from one source, or leave both empty."
@@ -190,7 +195,7 @@ fn resolve(mut file: Values, process: Values) -> R<Values> {
             }
         }
     }
-    for name in ["DG_PAPER_ORDERS", "DG_PAPER_AUTOMATION", AZURE_ENABLED] {
+    for name in ["DG_PAPER_ORDERS", "DG_PAPER_AUTOMATION", AZURE_ENABLED, CREDIT] {
         if file
             .get(name)
             .is_some_and(|v| !matches!(v.as_str(), "0" | "1"))
@@ -345,6 +350,7 @@ pub fn configure(args: &mut Vec<String>) -> R<bool> {
             ("Alpaca market data", pair(true).is_some()),
             ("SEC user agent override", get(SEC).is_some()),
             ("FRED", get(FRED).is_some()),
+            ("FINRA", get(FINRA[0]).is_some()),
             ("CourtListener", get(COURT).is_some()),
             ("Massive / Polygon", get(MASSIVE).is_some()),
             ("Tradier", get(TRADIER).is_some()),
@@ -354,6 +360,7 @@ pub fn configure(args: &mut Vec<String>) -> R<bool> {
         ] {
             println!("{source}  {}", if set { "set" } else { "unset" });
         }
+        println!("Credit collection switch  {}", get(CREDIT).unwrap_or("0"));
         println!(
             "Paper orders switch  {}  |  Automation switch  {}  |  Azure SQL switch  {}",
             get("DG_PAPER_ORDERS").unwrap_or("0"),
@@ -372,6 +379,8 @@ pub fn contains_secret(text: &str) -> bool {
         DATA[0],
         DATA[1],
         FRED,
+        FINRA[0],
+        FINRA[1],
         COURT,
         MASSIVE,
         TRADIER,
@@ -391,6 +400,8 @@ pub fn redact_secrets(text: &str) -> String {
         DATA[0],
         DATA[1],
         FRED,
+        FINRA[0],
+        FINRA[1],
         COURT,
         MASSIVE,
         TRADIER,
@@ -417,7 +428,7 @@ mod tests {
         assert!(!defaults.contains_key(WANDB));
         assert_eq!(defaults.remove("WANDB_PROJECT").unwrap(), "DeepGreen");
         assert_eq!(defaults.remove("WANDB_ENTITY").unwrap(), "taltmann0818-wake-forest-university");
-        assert_eq!(defaults.len(), 3);
+        assert_eq!(defaults.len(), 4);
         assert!(defaults.values().all(|v| v == "0"));
     }
     #[test]
@@ -453,6 +464,9 @@ mod tests {
     #[test]
     fn invalid_data_is_never_echoed() {
         for value in [
+            "DG_FINRA_CLIENT_ID=private",
+            "DG_FINRA_CLIENT_SECRET=private",
+            "DG_CREDIT_COLLECTION=private",
             "DG_FRED_API_KEY='private",
             "DG_TRADIER_TOKEN=\"private\" tail",
             "DG_X=private",
