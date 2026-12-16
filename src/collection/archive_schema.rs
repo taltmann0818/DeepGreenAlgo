@@ -94,6 +94,7 @@ pub fn init(c: &Connection) -> R<()> {
         PRIMARY KEY(security_id, decision_at, horizon, family, model_version)
     );
     CREATE INDEX IF NOT EXISTS features_decision ON features(decision_at, ticker);
+    CREATE TABLE IF NOT EXISTS company_facts(cik TEXT PRIMARY KEY, retrieved INTEGER NOT NULL, body TEXT NOT NULL);
     CREATE INDEX IF NOT EXISTS filing_order ON filings(t DESC,k DESC);
     ").map_err(err)
 }
@@ -596,6 +597,16 @@ pub fn upsert_feature(
             values.to_string(),
             missing.to_string(),
         ],
+    )
+    .map_err(err)?;
+    Ok(())
+}
+
+pub fn upsert_company_facts(c: &Connection, cik: &str, retrieved: i64, body: &Value) -> R<()> {
+    let norm = format!("{cik:0>10}");
+    c.execute(
+        "INSERT OR REPLACE INTO company_facts(cik, retrieved, body) VALUES(?1, ?2, ?3)",
+        params![norm, retrieved, body.to_string()],
     )
     .map_err(err)?;
     Ok(())

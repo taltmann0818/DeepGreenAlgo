@@ -679,6 +679,7 @@ pub enum Message {
     UpdateArchiveReview(ReviewField),
     SubmitArchiveReview(String),
     RunBackup,
+    RunBaselines,
 
     SaveSettings,
     UpdateSettingsForm(SettingsField),
@@ -1877,6 +1878,17 @@ impl DesktopApp {
                 let for_demo = self.demo;
                 let app = self.current_app();
                 spawn_dispatch(app, json!({ "action": "backup" }), move |result| {
+                    Message::ActionDone {
+                        for_demo,
+                        result,
+                        refresh: true,
+                    }
+                })
+            }
+            Message::RunBaselines => {
+                let for_demo = self.demo;
+                let app = self.current_app();
+                spawn_dispatch(app, json!({ "action": "run_baselines" }), move |result| {
                     Message::ActionDone {
                         for_demo,
                         result,

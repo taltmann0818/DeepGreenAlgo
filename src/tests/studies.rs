@@ -429,3 +429,234 @@ fn section3_features_persist_and_replay_without_lookahead() {
         );
     }
 }
+
+#[test]
+fn february_baselines_and_prospective_capture_replay_without_auto_verifying_or_touching_paper() {
+    use chrono::{DateTime, Duration, NaiveDate};
+    use rusqlite::params;
+
+    let t1 = 1_796_134_500_i64;
+    let t2 = t1 + 86_400;
+    let mut app = App::new(PathBuf::new(), true).unwrap();
+    app.demo = false;
+    let mut db = Store::open(std::path::Path::new(":memory:"), false).unwrap();
+    let cfg = Settings {
+        issuer_book: "320193 | AAPL | Technology | Large | common".into(),
+        ..Settings::initial()
+    };
+    archive_schema::save_settings(&mut db.conn, &cfg, t1 - 3600).unwrap();
+    archive_schema::upsert_feature(
+        &db.conn,
+        "0000320193:common",
+        "AAPL",
+        t1 - 400,
+        3,
+        "market",
+        "test-market/v1",
+        t1 - 400,
+        &json!({"mkt_cap_usd": 100_000_000.0, "spot_close": 100.0}),
+        &json!({"mkt_cap_usd": false, "spot_close": false}),
+    )
+    .unwrap();
+
+    let insert_doc = |conn: &rusqlite::Connection, key: &str, form: &str, items: Value, ts: i64, raw: &str| {
+        let iso = DateTime::from_timestamp(ts - 120, 0).unwrap().to_rfc3339();
+        let cik = key.split('/').next().unwrap();
+        let acc = key.split('/').nth(1).unwrap();
+        let filing = json!({"cik": cik, "id": acc, "type": form, "items": items, "accepted": iso});
+        conn.execute(
+            "INSERT INTO filings VALUES(?1, ?2, ?3)",
+            params![key, ts - 60, filing.to_string()],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO documents VALUES(?1, ?2, ?3, ?4, ?5, ?6)",
+            params![
+                key,
+                ingest::filing_url(key).unwrap(),
+                ops::digest(raw.as_bytes()),
+                ts - 30,
+                ts - 10,
+                raw.as_bytes()
+            ],
+        )
+        .unwrap();
+    };
+
+    // 1. 8-K Item 1.01/2.04 adverse judgment + cross-default before t1
+    let doc1 = "<SEC-DOCUMENT>0000320193-26-000001\n<DOCUMENT>\n<TYPE>8-K\n<TEXT>\n\
+        <p>Item 1.01 Entry into Material Agreement. Item 2.04 Triggering Events.</p>\
+        <p>AAPL disclosed a judgment against AAPL of $50 million, triggering a cross-default.</p>\
+        </TEXT></DOCUMENT></SEC-DOCUMENT>";
+    insert_doc(
+        &db.conn,
+        "0000320193/0000320193-26-000001",
+        "8-K",
+        json!(["1.01", "2.04"]),
+        t1 - 300,
+        doc1,
+    );
+
+    // 2. 10-Q Loss Contingencies accrual before t1, then a post-cutoff 10-Q at t2
+    let doc2 = "<SEC-DOCUMENT>0000320193-26-000002\n<DOCUMENT>\n<TYPE>10-Q\n<TEXT>\n\
+        <p>Note 9. Loss Contingencies</p>\
+        <p>AAPL recorded a litigation accrual of $3 million as of the prior quarter.</p>\
+        </TEXT></DOCUMENT></SEC-DOCUMENT>";
+    insert_doc(
+        &db.conn,
+        "0000320193/0000320193-26-000002",
+        "10-Q",
+        json!([]),
+        t1 - 200,
+        doc2,
+    );
+
+    let doc3 = "<SEC-DOCUMENT>0000320193-26-000003\n<DOCUMENT>\n<TYPE>10-Q\n<TEXT>\n\
+        <p>Note 9. Loss Contingencies</p>\
+        <p>AAPL increased its litigation accrual to $11 million after a probable loss assessment.</p>\
+        </TEXT></DOCUMENT></SEC-DOCUMENT>";
+    insert_doc(
+        &db.conn,
+        "0000320193/0000320193-26-000003",
+        "10-Q",
+        json!([]),
+        t2 - 100,
+        doc3,
+    );
+
+    // 3. Company Facts GAAP EPS series yielding seasonal SUE at t1
+    let mut facts_eps = Vec::new();
+    for idx in 0..13 {
+        let y = 2023 + (idx / 4);
+        let (m, d) = match (idx % 4) + 1 {
+            1 => (3, 31),
+            2 => (6, 30),
+            3 => (9, 30),
+            _ => (12, 31),
+        };
+        let end = NaiveDate::from_ymd_opt(y, m, d).unwrap();
+        let start = end - Duration::days(89);
+        let filed = (end + Duration::days(25)).to_string();
+        let val = if idx < 12 {
+            let jitter = [0.00, 0.01, -0.01, 0.02, 0.02, -0.02, 0.03, -0.01, 0.01, -0.03, 0.02, -0.01][idx as usize];
+            1.0 + (idx / 4) as f64 * 0.05 + jitter + if idx % 2 == 0 { 0.02 } else { -0.01 }
+        } else {
+            1.65
+        };
+        facts_eps.push(json!({"start": start.to_string(), "end": end.to_string(), "filed": filed, "val": val}));
+    }
+    archive_schema::upsert_company_facts(
+        &db.conn,
+        "0000320193",
+        t1 - 500,
+        &json!({"facts": {"us-gaap": {"EarningsPerShareDiluted": {"units": {"USD/shares": facts_eps}}}}}),
+    )
+    .unwrap();
+
+    // Unverified observations at t1 and t2
+    for t in [t1, t2] {
+        db.save_batch(
+            Batch {
+                rows: vec![Row {
+                    ticker: "AAPL".into(),
+                    at: t,
+                    event_at: t - 300,
+                    evidence: "Unverified panel decision".into(),
+                    verified: false,
+                    signals: [None, None, None, None, None, Some(0.25)],
+                    option: None,
+                    stock: None,
+                    review: None,
+                }],
+                outcomes: vec![],
+            },
+            t,
+        )
+        .unwrap();
+    }
+
+    // Prospective quote samples at t1 (indicative $0.08/$0.09 fitting $10 + OPRA $0.45/$0.48 over $10)
+    let opt_fit = backtest::HistoricalOptionQuote {
+        received_at: Some(t1),
+        symbol: "AAPL270115P00100000".into(),
+        underlying: "AAPL".into(),
+        issuer_id: Some("0000320193:common".into()),
+        expiry: engine::day(t1 + 45 * 86400).to_string(),
+        strike: 10000,
+        right: "put".into(),
+        at: t1 - 1,
+        bid: 8,
+        ask: 9,
+        bid_size: 4,
+        ask_size: 4,
+        oi: 300,
+        oi_date: Some(crate::calendar::et_date(t1).to_string()),
+        delta: Some(-0.42),
+        iv: Some(0.35),
+        standard: true,
+        feed: "indicative".into(),
+        multiplier: Some(100),
+        base_net: None,
+        stress_net: None,
+    };
+    db.conn
+        .execute(
+            "INSERT INTO samples VALUES('stock','AAPL',?1,?2,'iex','{}',?3)",
+            params![
+                t1 - 1,
+                t1,
+                json!(backtest::HistoricalStockQuote {
+                    received_at: Some(t1),
+                    ticker: "AAPL".into(),
+                    issuer_id: Some("0000320193:common".into()),
+                    at: t1 - 1,
+                    bid: 99.9,
+                    ask: 100.1,
+                    close: Some(100.0),
+                    total_return_factor: Some(1.0),
+                })
+                .to_string()
+            ],
+        )
+        .unwrap();
+    db.conn
+        .execute(
+            "INSERT INTO samples VALUES('option',?1,?2,?3,'indicative','{}',?4)",
+            params![opt_fit.symbol, opt_fit.at, t1, json!(opt_fit).to_string()],
+        )
+        .unwrap();
+
+    app.db = Mutex::new(db);
+    let a = Arc::new(app);
+
+    let msg = dispatch(&a, &json!({"action": "run_baselines"})).unwrap();
+    assert!(msg["message"].as_str().unwrap().contains("Baselines evaluated"));
+
+    let db = a.db().unwrap();
+    // Unverified rows stay unverified; Alpaca tables remain empty
+    assert!(db.data().unwrap().rows.iter().all(|r| !r.verified));
+    for table in ["orders", "fills", "intents", "equity_history"] {
+        assert_eq!(
+            db.conn
+                .query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |r| r.get::<_, i64>(0))
+                .unwrap(),
+            0
+        );
+    }
+
+    // Hydrate replay at t1 and verify chronology with t2 post-cutoff records present
+    let ds_t1 = db.workspace_backtest_dataset(t1).unwrap();
+    let d1 = ds_t1.decisions.iter().find(|d| d.at == t1).unwrap();
+    assert!(d1.models.contains_key("litigation_baseline"));
+    assert!(d1.models.contains_key("footnotes_baseline"));
+    assert!(d1.models.contains_key("earnings_sue"));
+
+    let ds_t2 = db.workspace_backtest_dataset(t2).unwrap();
+    let chk = backtest::verify_chronology(&ds_t2, &Default::default(), Some(t1)).unwrap();
+    assert!(chk.passed, "{:?}", chk.mismatches);
+
+    // Prospective capture report quantifies $10 contracts cleanly
+    let scr = screen::report(&db.conn).unwrap();
+    assert_eq!(scr["prospective_capture"]["by_feed"]["indicative"]["fits_10_dollar_qualified"], 1);
+    assert_eq!(scr["prospective_capture"]["by_feed"]["indicative"]["selected_fits_10_dollar"], 1);
+}

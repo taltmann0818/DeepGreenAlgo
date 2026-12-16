@@ -698,6 +698,7 @@ pub fn extend_replay(c: &Connection, ds: &mut BacktestDataset, t: i64) -> R<()> 
         )
         .map_err(err)?;
     let mut feat_map: BTreeMap<(i64, String), Vec<FeatureRow>> = BTreeMap::new();
+    let mut baseline_map: BTreeMap<String, Vec<FeatureRow>> = BTreeMap::new();
     for row in feat_q
         .query_map([t], |r| {
             Ok((
@@ -715,19 +716,36 @@ pub fn extend_replay(c: &Connection, ds: &mut BacktestDataset, t: i64) -> R<()> 
         let (dec_at, ticker, security_id, family, last_input_at, v_raw, m_raw) = row.map_err(err)?;
         let values: Value = serde_json::from_str(&v_raw).map_err(err)?;
         let missing: Value = serde_json::from_str(&m_raw).map_err(err)?;
-        feat_map
-            .entry((dec_at, ticker))
-            .or_default()
-            .push(FeatureRow {
-                security_id,
-                family,
-                last_input_at,
-                values,
-                missing,
-            });
+        let item = FeatureRow {
+            security_id,
+            family: family.clone(),
+            last_input_at,
+            values,
+            missing,
+        };
+        if family.starts_with("baseline_") {
+            baseline_map.entry(ticker).or_default().push(item);
+        } else {
+            feat_map.entry((dec_at, ticker)).or_default().push(item);
+        }
     }
     drop(feat_q);
     for d in &mut ds.decisions {
+        if let Some(brows) = baseline_map.get(&d.ticker) {
+            for f in brows {
+                if f.last_input_at <= d.at
+                    && d.at - f.last_input_at <= 172_800
+                    && f.missing["score"] != true
+                {
+                    if let (Some(k), Some(sc)) = (
+                        f.values["model_key"].as_str(),
+                        f.values["score"].as_f64().filter(|x| x.is_finite()),
+                    ) {
+                        d.models.insert(k.to_string(), sc);
+                    }
+                }
+            }
+        }
         let Some(rows) = feat_map.get(&(d.at, d.ticker.clone())) else {
             continue;
         };

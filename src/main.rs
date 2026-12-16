@@ -11,7 +11,7 @@ mod tests;
 use collection::{archive, archive_schema, ingest, market, sources, universe};
 use execution::{alpaca, equity, evidence, health, notifications, risk, screen};
 use models::{chronos, forecast, kronos, safetensors, tft};
-use research::{alpha, backtest, calendar, engine, pricing, signals};
+use research::{alpha, backtest, baselines, calendar, engine, pricing, signals};
 use runtime::{azure, environment, experiment, mcp, ops, store};
 use engine::*;
 use serde_json::{json, Value};
@@ -679,6 +679,17 @@ pub(crate) fn dispatch(app: &Arc<App>, v: &Value) -> R<Value> {
             app.collect(CollectionJob::Backup { automatic: false }, 60, t)?;
             "Check backup status in SEC filings".into()
         }
+        "run_baselines" if !app.demo => {
+            let rep = baselines::persist_workspace_baselines(&app.db()?.conn, t)?;
+            azure::trigger_if_active(app);
+            format!(
+                "Baselines evaluated: {} docs · {} legal · {} footnotes · {} earnings",
+                rep.documents_scanned,
+                rep.litigation_evaluated,
+                rep.footnote_evaluated,
+                rep.earnings_evaluated
+            )
+        }
         "verify_row" => {
             let msg = app.db()?.verify_row(key, t)?;
             azure::trigger_if_active(app);
@@ -798,7 +809,7 @@ fn run() -> R<()> {
     args.retain(|a| !a.starts_with("-psn_"));
     if args.first().is_some_and(|a| a == "--help") {
         println!("DeepGreen --paper-check [--data PATH]");
-        println!("DeepGreen --paper-health | --watch-paper | --screen-report [--data PATH]");
+        println!("DeepGreen --paper-health | --watch-paper | --screen-report | --baselines-report [--data PATH]");
         println!("DeepGreen --check-options opra|indicative SYM1,SYM2,...");
         println!("DeepGreen [--env-file PATH | --no-env] [--init-env | --check-env | --headless | --self-test | --mcp] [--data PATH]\nDeepGreen --azure-check | --azure-init-schema | --azure-sync [--data PATH]\nDeepGreen --check-universe UNIVERSE|SYM1,SYM2,...\nDeepGreen --check-collection CIK SYMBOL\nDeepGreen --models-check [MODELS_DIR]\nDeepGreen --generate-signals-example OUTPUT.json\nDeepGreen --generate-signals INPUT.json OUTPUT.json [MODELS_DIR]\nDeepGreen --generate-signals-live SYM1,SYM2,... OUTPUT.json|--summary [--feed opra|indicative]\nDeepGreen --enrich-backtest BACKTEST.json STUDY.json OUTPUT.json\nDeepGreen --price put|call SPOT STRIKE DAYS IV RATE\nDeepGreen --from-tft INPUT.json OUTPUT.json\nDeepGreen --tft-check MODEL_DIR\nDeepGreen --tft-example OUTPUT.json\nDeepGreen --tft-run MODEL_DIR INPUT.json OUTPUT.json\nDeepGreen --backtest-example OUTPUT.json\nDeepGreen --backtest INPUT.json OUTPUT.json [--cap-cents N] [--starting-cash-cents N] [--controls N] [--delay-secs N] [--spread-mult F] [--research-cost-cents N] [--hold-sessions N] [--max-open-positions N]\nDeepGreen --backtest-verify INPUT.json [--cutoff UNIX_SECS] [--max-open-positions N]\n{}", sources::USAGE);
         return Ok(());
@@ -921,7 +932,34 @@ fn run() -> R<()> {
         if !bt_rep.chronology.passed {
             return Err("Backtest chronology check failed".into());
         }
-        println!("DeepGreen 0.3.0 · TFT configuration, SQLite, ten-instrument sample, and historical backtest engine passed. No broker access.");
+        if !bt_rep
+            .model_comparison
+            .iter()
+            .any(|m| m.name == "Gap-only baseline")
+        {
+            return Err("Baseline comparison check failed".into());
+        }
+        let fn_chk = baselines::evaluate_footnote_baseline(&baselines::FootnoteBaselineInput {
+            issuer_id: "SELF".into(),
+            ticker: "SELF".into(),
+            form: "10-Q".into(),
+            period_end: None,
+            usable_at: DEMO_START,
+            current_text: "Note 9. Loss Contingencies\nThe Company recorded a litigation accrual of $11 million.".into(),
+            prior_comparable_text: Some("Note 9. Loss Contingencies\nThe Company recorded a litigation accrual of $3 million.".into()),
+            prior_year_text: None,
+            prior_release_hashes: vec![],
+            prior_disclosed_amounts_usd: vec![],
+            lagged_assets_usd: Some(800_000_000.0),
+            mkt_cap_usd: Some(400_000_000.0),
+        });
+        if fn_chk
+            .accrual_change_over_mkt_cap
+            .is_none_or(|v| (v - 0.02).abs() > 1e-6)
+        {
+            return Err("Footnote baseline check failed".into());
+        }
+        println!("DeepGreen 0.3.0 · TFT configuration, SQLite, ten-instrument sample, February baselines, and historical backtest engine passed. No broker access.");
         return Ok(());
     }
     let root = if let Some(i) = args.iter().position(|v| v == "--data") {

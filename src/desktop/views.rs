@@ -2561,6 +2561,32 @@ fn archive_card<'a>(app: &'a DesktopApp, p: GlassPalette) -> Element<'a, Message
         );
     }
 
+    if let Some(cap_feeds) = s["prospective_capture"]["by_feed"].as_object() {
+        for (feed_name, fs) in cap_feeds {
+            let entry_n = fs["entry_window_30_60_dte"].as_u64().unwrap_or(0);
+            let qual_n = fs["quality_qualified"].as_u64().unwrap_or(0);
+            let fit_n = fs["fits_10_dollar_qualified"].as_u64().unwrap_or(0);
+            let sel_n = fs["selected_symbol_side_passes"].as_u64().unwrap_or(0);
+            let sel_fit = fs["selected_fits_10_dollar"].as_u64().unwrap_or(0);
+            content = content.push(
+                text(format!(
+                    "Quote capture ({}) · {entry_n} in 30–60d · {qual_n} qualified · {fit_n} fit $10 (≤ $0.09) · {sel_fit}/{sel_n} selected fit $10",
+                    feed_name.to_uppercase()
+                ))
+                .size(12)
+                .color(p.ink_2),
+            );
+        }
+    }
+    let baseline_n = s["baseline_features"].as_u64().unwrap_or(0);
+    if baseline_n > 0 {
+        content = content.push(
+            text(format!("February baseline features archived · {baseline_n} rows"))
+                .size(12)
+                .color(p.muted),
+        );
+    }
+
     content = content.push(
         row![
             capsule_btn(
@@ -2583,6 +2609,7 @@ fn archive_card<'a>(app: &'a DesktopApp, p: GlassPalette) -> Element<'a, Message
                 }),
                 false,
             ),
+            capsule_btn(p, "Run baselines", BtnKind::Default, Some(Message::RunBaselines), false),
             capsule_btn(p, "Back up now", BtnKind::Default, Some(Message::RunBackup), false),
         ]
         .spacing(8)
@@ -3621,39 +3648,41 @@ fn backtest_report_sections<'a>(
         wf_body,
     ));
 
-    // Model comparison
-    let mut mod_tbl = column![table_header(
-        p,
-        &[
-            ("Model / Family", 4),
-            ("Obs", 2),
-            ("Matched", 2),
-            ("IC dates", 2),
-            ("Mean IC", 2),
-            ("Spread dates", 2),
-            ("Spread (bp)", 2),
-            ("Coverage", 2),
-        ],
-    )]
-    .width(Length::Fill);
-    for (idx, m) in r.model_comparison.iter().enumerate() {
-        if idx > 0 {
-            mod_tbl = mod_tbl.push(rule_divider(p));
-        }
-        mod_tbl = mod_tbl.push(table_row_static(
+    let build_model_table = |rows: &'a [crate::backtest::ModelComparisonRow]| -> Element<'a, Message> {
+        let mut mod_tbl = column![table_header(
             p,
-            vec![
-                (text(&m.name).size(13).font(FONT_SEMIBOLD).color(p.ink).into(), 4),
-                (text(m.observations.to_string()).size(12.5).font(FONT_MONO).color(p.ink_2).into(), 2),
-                (text(m.matched_outcomes.to_string()).size(12.5).font(FONT_MONO).color(p.ink_2).into(), 2),
-                (text(m.ic_dates.to_string()).size(12.5).font(FONT_MONO).color(p.ink_2).into(), 2),
-                (signed_text(p, m.mean_ic, 3), 2),
-                (text(m.spread_dates.to_string()).size(12.5).font(FONT_MONO).color(p.ink_2).into(), 2),
-                (signed_text(p, m.mean_spread_bps, 1), 2),
-                (text(format!("{:.1}%", m.coverage_pct)).size(12.5).font(FONT_MONO).color(p.ink_2).into(), 2),
+            &[
+                ("Model / Family", 4),
+                ("Obs", 2),
+                ("Matched", 2),
+                ("IC dates", 2),
+                ("Mean IC", 2),
+                ("Spread dates", 2),
+                ("Spread (bp)", 2),
+                ("Coverage", 2),
             ],
-        ));
-    }
+        )]
+        .width(Length::Fill);
+        for (idx, m) in rows.iter().enumerate() {
+            if idx > 0 {
+                mod_tbl = mod_tbl.push(rule_divider(p));
+            }
+            mod_tbl = mod_tbl.push(table_row_static(
+                p,
+                vec![
+                    (text(&m.name).size(13).font(FONT_SEMIBOLD).color(p.ink).into(), 4),
+                    (text(m.observations.to_string()).size(12.5).font(FONT_MONO).color(p.ink_2).into(), 2),
+                    (text(m.matched_outcomes.to_string()).size(12.5).font(FONT_MONO).color(p.ink_2).into(), 2),
+                    (text(m.ic_dates.to_string()).size(12.5).font(FONT_MONO).color(p.ink_2).into(), 2),
+                    (signed_text(p, m.mean_ic, 3), 2),
+                    (text(m.spread_dates.to_string()).size(12.5).font(FONT_MONO).color(p.ink_2).into(), 2),
+                    (signed_text(p, m.mean_spread_bps, 1), 2),
+                    (text(format!("{:.1}%", m.coverage_pct)).size(12.5).font(FONT_MONO).color(p.ink_2).into(), 2),
+                ],
+            ));
+        }
+        mod_tbl.into()
+    };
 
     col = col.push(padded_card(
         p,
@@ -3665,8 +3694,18 @@ fn backtest_report_sections<'a>(
                 .unwrap_or_else(|| "—".into())
         ),
         None,
-        mod_tbl.into(),
+        build_model_table(&r.model_comparison),
     ));
+
+    if !r.horizon_10_comparison.is_empty() {
+        col = col.push(padded_card(
+            p,
+            "10-session continuation comparison",
+            "Causal 10-trading-session excess return evaluation for event & baseline families.",
+            None,
+            build_model_table(&r.horizon_10_comparison),
+        ));
+    }
 
     // Simulated trades table
     let active_ledger = match app.bt_ledger {

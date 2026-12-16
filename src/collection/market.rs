@@ -677,6 +677,37 @@ pub fn stocks(app: &App) -> R<String> {
         "{fresh} fresh IEX quotes · {labels} matured returns"
     ))
 }
+fn fetch_pair(
+    api: &impl Api,
+    sym: &str,
+    t: i64,
+    indicative: bool,
+) -> R<(Chain, Option<(Value, i64)>)> {
+    let data = chain(api, sym, t, indicative, 14)?;
+    let spot = api
+        .send(
+            &format!(
+                "/v2/stocks/quotes/latest?symbols={}&feed=iex",
+                sources::encode(sym)
+            ),
+            None,
+        )
+        .ok()
+        .map(|v| (v, now()));
+    Ok((data, spot))
+}
+fn record_pair(
+    c: &mut Connection,
+    m: &Member,
+    data: &Chain,
+    spot: Option<&(Value, i64)>,
+    indicative: bool,
+) -> R<(usize, usize)> {
+    if let Some((v, rec)) = spot {
+        let _ = record_stocks(c, std::slice::from_ref(&m.ticker), v, *rec);
+    }
+    record_chain(c, m, data, indicative)
+}
 pub fn options(app: &App) -> R<String> {
     let cfg = app.db()?.config()?;
     if !cfg.capture_quotes || app.demo {
@@ -693,9 +724,16 @@ pub fn options(app: &App) -> R<String> {
         if !app.db()?.config()?.capture_quotes || !schedule(now()).is_some_and(|(_, near)| near) {
             break;
         }
-        // Include shorter remaining tenors for third-session exits.
-        let result = chain(&Paper, &m.ticker, now(), cfg.indicative, 14)
-            .and_then(|data| record_chain(&mut app.db()?.conn, &m, &data, cfg.indicative));
+        // Include shorter remaining tenors for third-session exits alongside paired IEX spot.
+        let result = fetch_pair(&Paper, &m.ticker, now(), cfg.indicative).and_then(|(data, spot)| {
+            record_pair(
+                &mut app.db()?.conn,
+                &m,
+                &data,
+                spot.as_ref(),
+                cfg.indicative,
+            )
+        });
         let issue = match result {
             Ok((n, gaps)) => {
                 total += n;
@@ -726,6 +764,379 @@ pub fn options(app: &App) -> R<String> {
     } else {
         Ok(msg)
     }
+}
+
+#[derive(Default, serde::Serialize)]
+struct AskBuckets {
+    le_9c_fits_10: usize,
+    c10_to_25: usize,
+    c26_to_49: usize,
+    c50_to_199: usize,
+    ge_200c: usize,
+}
+
+#[derive(Default, serde::Serialize)]
+struct SymbolCaptureAffordability {
+    passes: usize,
+    entry_window: usize,
+    qualified: usize,
+    fits_10: usize,
+    selected_passes: usize,
+    selected_fits_10: usize,
+    min_ask_cents: Option<i64>,
+}
+
+#[derive(Default, serde::Serialize)]
+struct FeedCaptureSummary {
+    feed: String,
+    passes: usize,
+    symbols: usize,
+    total_samples: usize,
+    missing_snapshot_or_quote: usize,
+    exit_window_14_29_dte: usize,
+    entry_window_30_60_dte: usize,
+    out_of_window_dte: usize,
+    iex_paired_verified: usize,
+    unpaired_no_iex: usize,
+    timestamp_valid: usize,
+    quality_qualified: usize,
+    fits_10_dollar_qualified: usize,
+    fits_10_dollar_pct: f64,
+    fits_10_pairs: BTreeMap<String, usize>,
+    selected_symbol_side_passes: usize,
+    selected_fits_10_dollar: usize,
+    selected_fits_10_pct: f64,
+    min_qualified_ask_cents: Option<i64>,
+    ask_buckets: AskBuckets,
+    rejections: BTreeMap<String, usize>,
+    by_symbol: BTreeMap<String, SymbolCaptureAffordability>,
+    first_at: Option<i64>,
+    last_at: Option<i64>,
+}
+
+/// Quantify prospectively captured option quotes (`samples`) strictly by feed
+/// (`opra` vs `indicative`), checking timestamp freshness, 2-second IEX skew,
+/// liquidity, and how many contracts fit the $10 budget ($9 spendable, ask <= $0.09).
+pub fn capture_report(c: &Connection) -> R<Value> {
+    let mut stock_q = c
+        .prepare(
+            "SELECT symbol, observed, received, normalized FROM samples
+             WHERE kind='stock' AND feed='iex' AND normalized IS NOT NULL
+             ORDER BY symbol, received, observed",
+        )
+        .map_err(err)?;
+    let mut stocks_by_sym: BTreeMap<String, Vec<(i64, i64)>> = BTreeMap::new();
+    for row in stock_q
+        .query_map([], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, i64>(1)?,
+                r.get::<_, i64>(2)?,
+            ))
+        })
+        .map_err(err)?
+    {
+        let (sym, obs, rec) = row.map_err(err)?;
+        if obs > 0 && obs <= rec {
+            stocks_by_sym.entry(sym).or_default().push((obs, rec));
+        }
+    }
+    drop(stock_q);
+
+    struct FeedAcc {
+        summary: FeedCaptureSummary,
+        passes: BTreeSet<(String, i64)>,
+        symbols: BTreeSet<String>,
+        sym_passes: BTreeMap<String, BTreeSet<i64>>,
+        // (underlying, received, right) -> ((spread, delta_dist, dte_dist, strike), ask_cents)
+        best_by_pass_side: BTreeMap<(String, i64, String), ((i64, i64, i64, i64), i64)>,
+    }
+
+    let mut feeds: BTreeMap<String, FeedAcc> = BTreeMap::new();
+    let mut opt_q = c
+        .prepare(
+            "SELECT symbol, observed, received, feed, raw, normalized FROM samples
+             WHERE kind='option' ORDER BY feed, received, symbol, observed",
+        )
+        .map_err(err)?;
+    let mut rows = opt_q.query([]).map_err(err)?;
+
+    while let Some(r) = rows.next().map_err(err)? {
+        let occ: String = r.get(0).map_err(err)?;
+        let observed: i64 = r.get(1).map_err(err)?;
+        let received: i64 = r.get(2).map_err(err)?;
+        let sample_feed: String = r.get(3).map_err(err)?;
+        let raw_str: String = r.get(4).map_err(err)?;
+        let norm_opt: Option<String> = r.get(5).map_err(err)?;
+
+        let acc = feeds.entry(sample_feed.clone()).or_insert_with(|| FeedAcc {
+            summary: FeedCaptureSummary {
+                feed: sample_feed.clone(),
+                ..Default::default()
+            },
+            passes: BTreeSet::new(),
+            symbols: BTreeSet::new(),
+            sym_passes: BTreeMap::new(),
+            best_by_pass_side: BTreeMap::new(),
+        });
+        acc.summary.total_samples += 1;
+        acc.summary.first_at = Some(
+            acc.summary
+                .first_at
+                .map_or(received, |prev| prev.min(received)),
+        );
+        acc.summary.last_at = Some(
+            acc.summary
+                .last_at
+                .map_or(received, |prev| prev.max(received)),
+        );
+
+        let raw_val: Value = serde_json::from_str(&raw_str).unwrap_or(Value::Null);
+        let fallback_sym = raw_val["contract"]["underlying_symbol"]
+            .as_str()
+            .unwrap_or("")
+            .to_string();
+
+        let Some(norm_str) = norm_opt else {
+            acc.summary.missing_snapshot_or_quote += 1;
+            let reason = if raw_val["snapshot"].is_null() {
+                "Missing snapshot"
+            } else if raw_val["snapshot"]["latestQuote"]["t"]
+                .as_str()
+                .and_then(|s| DateTime::parse_from_rfc3339(s).ok())
+                .is_some_and(|dt| dt.timestamp() > received)
+            {
+                "Future quote"
+            } else {
+                "Missing or invalid quote"
+            };
+            *acc.summary.rejections.entry(reason.into()).or_default() += 1;
+            if !fallback_sym.is_empty() {
+                acc.symbols.insert(fallback_sym.clone());
+                acc.passes.insert((fallback_sym.clone(), received));
+                acc.sym_passes
+                    .entry(fallback_sym)
+                    .or_default()
+                    .insert(received);
+            }
+            continue;
+        };
+
+        let q: HistoricalOptionQuote = serde_json::from_str(&norm_str).map_err(err)?;
+        acc.symbols.insert(q.underlying.clone());
+        acc.passes.insert((q.underlying.clone(), received));
+        acc.sym_passes
+            .entry(q.underlying.clone())
+            .or_default()
+            .insert(received);
+
+        let Ok(exp) = parse_date(&q.expiry) else {
+            *acc.summary
+                .rejections
+                .entry("Invalid expiry".into())
+                .or_default() += 1;
+            continue;
+        };
+        let dte = (exp - et_date(received)).num_days();
+        if (14..=29).contains(&dte) {
+            acc.summary.exit_window_14_29_dte += 1;
+            continue;
+        }
+        if !(30..=60).contains(&dte) {
+            acc.summary.out_of_window_dte += 1;
+            *acc.summary
+                .rejections
+                .entry("Maturity".into())
+                .or_default() += 1;
+            continue;
+        }
+        acc.summary.entry_window_30_60_dte += 1;
+        let sym_entry = acc
+            .summary
+            .by_symbol
+            .entry(q.underlying.clone())
+            .or_default();
+        sym_entry.entry_window += 1;
+
+        let expected_norm_feed = if sample_feed == "indicative" {
+            "indicative"
+        } else {
+            "confirmed"
+        };
+        if q.feed != expected_norm_feed {
+            *acc.summary
+                .rejections
+                .entry("Feed mismatch".into())
+                .or_default() += 1;
+            continue;
+        }
+        if observed <= 0 || q.at <= 0 || q.at > received {
+            *acc.summary
+                .rejections
+                .entry("Future quote".into())
+                .or_default() += 1;
+            continue;
+        }
+        if received - q.at > 5 {
+            *acc.summary
+                .rejections
+                .entry("Stale option".into())
+                .or_default() += 1;
+            continue;
+        }
+
+        if let Some(stock_samples) = stocks_by_sym.get(&q.underlying) {
+            let nearest = stock_samples
+                .iter()
+                .filter(|&&(s_obs, s_rec)| s_obs <= received && s_rec.abs_diff(received) <= 5)
+                .min_by_key(|&&(s_obs, s_rec)| {
+                    (s_rec.abs_diff(received), s_obs.abs_diff(q.at))
+                });
+            let Some(&(s_obs, s_rec)) = nearest else {
+                *acc.summary
+                    .rejections
+                    .entry("Stale or missing IEX".into())
+                    .or_default() += 1;
+                continue;
+            };
+            if s_rec - s_obs > 5 || received - s_obs > 5 {
+                *acc.summary
+                    .rejections
+                    .entry("Stale or missing IEX".into())
+                    .or_default() += 1;
+                continue;
+            }
+            if q.at.abs_diff(s_obs) > 2 {
+                *acc.summary
+                    .rejections
+                    .entry("Quote skew".into())
+                    .or_default() += 1;
+                continue;
+            }
+            acc.summary.iex_paired_verified += 1;
+        } else {
+            acc.summary.unpaired_no_iex += 1;
+        }
+        acc.summary.timestamp_valid += 1;
+
+        if !q.standard || q.multiplier != Some(100) {
+            *acc.summary
+                .rejections
+                .entry("Nonstandard".into())
+                .or_default() += 1;
+            continue;
+        }
+        if !oi_current(&q, received) || q.oi < 100 {
+            *acc.summary
+                .rejections
+                .entry("Open interest".into())
+                .or_default() += 1;
+            continue;
+        }
+        let Some(delta) = q.delta else {
+            *acc.summary
+                .rejections
+                .entry("Missing delta".into())
+                .or_default() += 1;
+            continue;
+        };
+        if !(0.30..=0.60).contains(&delta.abs()) || (q.right == "put") != (delta < 0.0) {
+            *acc.summary.rejections.entry("Delta".into()).or_default() += 1;
+            continue;
+        }
+        if q.bid <= 0 || q.ask <= q.bid || q.bid_size <= 0 || q.ask_size <= 0 {
+            *acc.summary
+                .rejections
+                .entry("Empty or crossed".into())
+                .or_default() += 1;
+            continue;
+        }
+        if !crate::engine::spread_ok(q.bid, q.ask) {
+            *acc.summary.rejections.entry("Spread".into()).or_default() += 1;
+            continue;
+        }
+
+        acc.summary.quality_qualified += 1;
+        sym_entry.qualified += 1;
+        sym_entry.min_ask_cents = Some(sym_entry.min_ask_cents.map_or(q.ask, |p| p.min(q.ask)));
+        acc.summary.min_qualified_ask_cents = Some(
+            acc.summary
+                .min_qualified_ask_cents
+                .map_or(q.ask, |p| p.min(q.ask)),
+        );
+
+        match q.ask {
+            a if crate::engine::fits_budget(a, crate::engine::MAX_BUDGET) => {
+                acc.summary.ask_buckets.le_9c_fits_10 += 1;
+                acc.summary.fits_10_dollar_qualified += 1;
+                sym_entry.fits_10 += 1;
+                let pair_key = format!("${:.2}/${:.2}", q.bid as f64 / 100.0, q.ask as f64 / 100.0);
+                *acc.summary.fits_10_pairs.entry(pair_key).or_default() += 1;
+            }
+            10..=25 => acc.summary.ask_buckets.c10_to_25 += 1,
+            26..=49 => acc.summary.ask_buckets.c26_to_49 += 1,
+            50..=199 => acc.summary.ask_buckets.c50_to_199 += 1,
+            _ => acc.summary.ask_buckets.ge_200c += 1,
+        }
+
+        // Pre-affordability deterministic ranking per (underlying, received, right)
+        let delta_key = ((delta.abs() - 0.45).abs() * 10_000.0).round() as i64;
+        let rank_key = (q.ask - q.bid, delta_key, (dte - 45).abs(), q.strike);
+        let _ = occ;
+        let pass_side = (q.underlying.clone(), received, q.right.clone());
+        match acc.best_by_pass_side.get(&pass_side) {
+            Some(&(prev_rank, _)) if prev_rank <= rank_key => {}
+            _ => {
+                acc.best_by_pass_side.insert(pass_side, (rank_key, q.ask));
+            }
+        }
+    }
+
+    let mut out_feeds = BTreeMap::new();
+    for (feed_name, mut acc) in feeds {
+        acc.summary.passes = acc.passes.len();
+        acc.summary.symbols = acc.symbols.len();
+        for (sym, set) in &acc.sym_passes {
+            acc.summary
+                .by_symbol
+                .entry(sym.clone())
+                .or_default()
+                .passes = set.len();
+        }
+        for ((sym, _, _), (_, ask)) in acc.best_by_pass_side {
+            acc.summary.selected_symbol_side_passes += 1;
+            let sym_entry = acc.summary.by_symbol.entry(sym).or_default();
+            sym_entry.selected_passes += 1;
+            if crate::engine::fits_budget(ask, crate::engine::MAX_BUDGET) {
+                acc.summary.selected_fits_10_dollar += 1;
+                sym_entry.selected_fits_10 += 1;
+            } else {
+                *acc.summary
+                    .rejections
+                    .entry("Selected over $10 budget".into())
+                    .or_default() += 1;
+            }
+        }
+        if acc.summary.quality_qualified > 0 {
+            acc.summary.fits_10_dollar_pct = (acc.summary.fits_10_dollar_qualified as f64
+                / acc.summary.quality_qualified as f64)
+                * 100.0;
+        }
+        if acc.summary.selected_symbol_side_passes > 0 {
+            acc.summary.selected_fits_10_pct = (acc.summary.selected_fits_10_dollar as f64
+                / acc.summary.selected_symbol_side_passes as f64)
+                * 100.0;
+        }
+        out_feeds.insert(feed_name, acc.summary);
+    }
+
+    Ok(json!({
+        "opening_budget_cents": crate::engine::MAX_BUDGET,
+        "reserve_cents": crate::engine::RESERVE,
+        "spendable_cents": crate::engine::MAX_BUDGET - crate::engine::RESERVE,
+        "max_ask_cents": (crate::engine::MAX_BUDGET - crate::engine::RESERVE) / 100,
+        "by_feed": out_feeds,
+    }))
 }
 
 #[cfg(test)]
@@ -837,6 +1248,156 @@ mod tests {
             (t, Some(t + 3), 151, Some(0.456), 0)
         );
         assert!(stamp(&Value::Null, t).is_none() && stamp(&json!(iso(t + 1)), t).is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn capture_report_quantifies_ten_dollar_contracts_strictly_by_feed_and_enforces_timestamps() -> R<()> {
+        let mut db = Store::open(std::path::Path::new(":memory:"), false)?;
+        let t = trade_time("2027-02-02");
+        let exp_entry = "2027-03-19"; // 45 DTE
+        let exp_exit = "2027-02-26"; // 24 DTE (exit-only window)
+        let m = book()[0].clone();
+
+        // Record fresh IEX stock quote at t
+        record_stocks(
+            &mut db.conn,
+            &["EXM".into()],
+            &json!({"quotes":{"EXM":{"bp":10.0,"ap":10.02,"bs":5,"as":5,"t":iso(t)}}}),
+            t + 1,
+        )?;
+
+        let make_contract = |occ: &str, exp: &str, strike: &str, oi_date: &str| {
+            json!({
+                "symbol": occ,
+                "expiration_date": exp,
+                "strike_price": strike,
+                "type": "put",
+                "style": "american",
+                "tradable": true,
+                "size": "100",
+                "underlying_symbol": "EXM",
+                "open_interest": "250",
+                "open_interest_date": oi_date
+            })
+        };
+        let make_snap = |bid: f64, ask: f64, qt: i64, delta: f64| {
+            json!({
+                "latestQuote": {"bp": bid, "ap": ask, "bs": 5, "as": 5, "t": iso(qt)},
+                "greeks": {"delta": delta}
+            })
+        };
+
+        let mut contracts = BTreeMap::new();
+        let mut snapshots = BTreeMap::new();
+        // 1. Fits $10 ($0.08/$0.09, 1c spread, 11.8% <= 15%, delta -0.40) with exact timestamp sync
+        let occ_fit = crate::backtest::build_occ_symbol("EXM", exp_entry, "put", 900)?;
+        contracts.insert(occ_fit.clone(), make_contract(&occ_fit, exp_entry, "9", "2027-02-02"));
+        snapshots.insert(occ_fit, make_snap(0.08, 0.09, t, -0.40));
+
+        // 2. Qualified but over $10 ($0.48/$0.49, 1c spread, delta -0.45 -> selected BEFORE affordability)
+        let occ_over = crate::backtest::build_occ_symbol("EXM", exp_entry, "put", 1000)?;
+        contracts.insert(occ_over.clone(), make_contract(&occ_over, exp_entry, "10", "2027-02-02"));
+        snapshots.insert(occ_over, make_snap(0.48, 0.49, t, -0.45));
+
+        // 3. Skewed > 2s vs IEX (t - 3) -> must be rejected as Quote skew
+        let occ_skew = crate::backtest::build_occ_symbol("EXM", exp_entry, "put", 800)?;
+        contracts.insert(occ_skew.clone(), make_contract(&occ_skew, exp_entry, "8", "2027-02-02"));
+        snapshots.insert(occ_skew, make_snap(0.07, 0.08, t - 3, -0.35));
+
+        // 4. Stale option (> 5s from received t+1 -> t-6) -> rejected as Stale option
+        let occ_stale = crate::backtest::build_occ_symbol("EXM", exp_entry, "put", 700)?;
+        contracts.insert(occ_stale.clone(), make_contract(&occ_stale, exp_entry, "7", "2027-02-02"));
+        snapshots.insert(occ_stale, make_snap(0.07, 0.08, t - 6, -0.35));
+
+        // 5. Future option timestamp (> received t+1 -> t+2) -> rejected at ingestion as Future quote
+        let occ_fut = crate::backtest::build_occ_symbol("EXM", exp_entry, "put", 600)?;
+        contracts.insert(occ_fut.clone(), make_contract(&occ_fut, exp_entry, "6", "2027-02-02"));
+        snapshots.insert(occ_fut, make_snap(0.07, 0.08, t + 2, -0.35));
+
+        // 6. Exit-window contract (24 DTE) -> counted in exit_window_14_29_dte, not entry
+        let occ_exit = crate::backtest::build_occ_symbol("EXM", exp_exit, "put", 1000)?;
+        contracts.insert(occ_exit.clone(), make_contract(&occ_exit, exp_exit, "10", "2027-02-02"));
+        snapshots.insert(occ_exit, make_snap(0.08, 0.09, t, -0.42));
+
+        let ind_chain = Chain {
+            contracts,
+            snapshots,
+            received: t + 1,
+        };
+        record_chain(&mut db.conn, &m, &ind_chain, true)?;
+
+        // Also record an OPRA pass with a single $0.07/$0.08 contract so feeds stay strictly separate
+        let mut opra_c = BTreeMap::new();
+        let mut opra_s = BTreeMap::new();
+        let occ_opra = crate::backtest::build_occ_symbol("EXM", exp_entry, "put", 950)?;
+        opra_c.insert(occ_opra.clone(), make_contract(&occ_opra, exp_entry, "9.5", "2027-02-02"));
+        opra_s.insert(occ_opra, make_snap(0.07, 0.08, t, -0.44));
+        let opra_chain = Chain {
+            contracts: opra_c,
+            snapshots: opra_s,
+            received: t + 1,
+        };
+        record_chain(&mut db.conn, &m, &opra_chain, false)?;
+
+        let rep = capture_report(&db.conn)?;
+        assert_eq!(rep["max_ask_cents"], 9);
+        let ind = &rep["by_feed"]["indicative"];
+        assert_eq!(ind["exit_window_14_29_dte"], 1);
+        assert_eq!(ind["quality_qualified"], 2);
+        assert_eq!(ind["fits_10_dollar_qualified"], 1);
+        assert_eq!(ind["selected_symbol_side_passes"], 1);
+        // Pre-affordability ranking picked $0.48/$0.49 (1c spread, -0.45 delta), so selected_fits_10_dollar == 0
+        assert_eq!(ind["selected_fits_10_dollar"], 0);
+        assert_eq!(ind["rejections"]["Selected over $10 budget"], 1);
+        assert_eq!(ind["rejections"]["Quote skew"], 1);
+        assert_eq!(ind["rejections"]["Stale option"], 1);
+        assert_eq!(ind["rejections"]["Future quote"], 1);
+
+        let opra = &rep["by_feed"]["opra"];
+        assert_eq!(opra["quality_qualified"], 1);
+        assert_eq!(opra["fits_10_dollar_qualified"], 1);
+        assert_eq!(opra["fits_10_pairs"]["$0.07/$0.08"], 1);
+        Ok(())
+    }
+
+    #[test]
+    fn early_close_and_fallback_dst_outcomes_preserve_exact_et_clock() -> R<()> {
+        let mut db = Store::open(std::path::Path::new(":memory:"), false)?;
+        // Tue 2026-11-24 14:30 ET -> +3 trading sessions is Mon 2026-11-30 (Thu 11-26 closed, Fri 11-27 early close 13:00 ET)
+        // Enter Tue 2026-11-24 at 14:30 ET: +2 sessions = Fri 2026-11-27 (early close 13:00 ET -> target capped at close_utc!)
+        // Wait: mature() always uses 3 trading days. Let's test Tue 2026-11-24 -> Mon 2026-11-30 AND Thu 2026-11-19 -> Tue 2026-11-24,
+        // plus Wed 2026-11-25 14:30 ET -> +3 is Tue 2026-12-01 (skips Thanksgiving holiday + weekend).
+        let t_entry = utc_from_et(parse_date("2026-11-24").unwrap(), 14 * 3600 + 30 * 60);
+        let t_exit = utc_from_et(parse_date("2026-11-30").unwrap(), 14 * 3600 + 30 * 60);
+        freeze(&mut db.conn, &book(), t_entry)?;
+        let syms = vec!["EXM".into(), "SPY".into()];
+        for (at, p, b) in [(t_entry + 10, 100., 200.), (t_exit + 10, 105., 204.)] {
+            record_stocks(
+                &mut db.conn,
+                &syms,
+                &json!({"quotes":{"EXM":{"bp":p,"ap":p,"t":iso(at)},"SPY":{"bp":b,"ap":b,"t":iso(at)}}}),
+                at + 1,
+            )?;
+        }
+        assert_eq!(mature(&mut db.conn, t_exit + 400)?, 1);
+        let data = db.data()?;
+        assert!((data.outcomes[0].excess_bps - 300.).abs() < 0.01);
+
+        // Across Nov 2026 DST fall-back (Sun Nov 1, 2026): Thu 2026-10-29 10:15 EDT -> +3 is Tue 2026-11-03 10:15 EST (diff != 5*86400)
+        let dst_entry = utc_from_et(parse_date("2026-10-29").unwrap(), START);
+        let dst_exit = utc_from_et(parse_date("2026-11-03").unwrap(), START);
+        assert_ne!((dst_exit - dst_entry) % 86400, 0);
+        freeze(&mut db.conn, &book(), dst_entry)?;
+        for (at, p, b) in [(dst_entry + 5, 50., 100.), (dst_exit + 5, 51., 100.)] {
+            record_stocks(
+                &mut db.conn,
+                &syms,
+                &json!({"quotes":{"EXM":{"bp":p,"ap":p,"t":iso(at)},"SPY":{"bp":b,"ap":b,"t":iso(at)}}}),
+                at + 1,
+            )?;
+        }
+        assert_eq!(mature(&mut db.conn, dst_exit + 400)?, 1);
         Ok(())
     }
 }

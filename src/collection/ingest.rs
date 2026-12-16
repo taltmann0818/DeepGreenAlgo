@@ -304,6 +304,9 @@ pub fn poll(app: &App) -> R<String> {
         }
     }
     let docs = if cfg.archive { drain(app, &cfg)? } else { 0 };
+    if cfg.archive {
+        let _ = refresh_company_facts(app, &cfg);
+    }
     if failures > 0 {
         return Err(format!(
             "{failures} source failures. Check coverage. Saved {n} filings and {docs} documents."
@@ -311,6 +314,50 @@ pub fn poll(app: &App) -> R<String> {
     }
     put(&app.db()?.conn, "last_sec", &now())?;
     Ok(format!("{n} new filings · {docs} archived submissions"))
+}
+
+fn refresh_company_facts(app: &App, cfg: &Settings) -> R<usize> {
+    let cutoff = now() - 7 * 86400;
+    let mut stale = Vec::new();
+    {
+        let db = app.db()?;
+        for cik in &cfg.ciks {
+            let prev: Option<i64> = db
+                .conn
+                .query_row(
+                    "SELECT retrieved FROM company_facts WHERE cik=?1",
+                    [cik],
+                    |r| r.get(0),
+                )
+                .ok();
+            if prev.is_none_or(|t| t < cutoff) {
+                stale.push(cik.clone());
+                if stale.len() >= 5 {
+                    break;
+                }
+            }
+        }
+    }
+    let mut updated = 0usize;
+    for cik in stale {
+        if !app.db()?.config()?.archive {
+            break;
+        }
+        let Ok(raw) = sec_bytes(
+            &format!("https://data.sec.gov/api/xbrl/companyfacts/CIK{cik}.json"),
+            cfg,
+        ) else {
+            continue;
+        };
+        let Ok(body) = serde_json::from_slice::<Value>(&raw) else {
+            continue;
+        };
+        if crate::archive_schema::upsert_company_facts(&app.db()?.conn, &cik, now(), &body).is_ok()
+        {
+            updated += 1;
+        }
+    }
+    Ok(updated)
 }
 
 #[cfg(test)]

@@ -27,6 +27,7 @@ This guide documents how local agents, MCP clients, and human contributors run e
 | [src/research/signals.rs](src/research/signals.rs), [src/research/alpha.rs](src/research/alpha.rs) | End-to-end multi-model signal generator (Tempus TFT + Kronos-small + Chronos-Bolt-small), causal 27-feature preparation, live connectors (Alpaca, Massive, FRED, CourtListener, SEC, Tradier), beta/sector/SMB neutralization, EWMA idiosyncratic volatility, Black-Litterman + constrained MVO, and Section 6 option pricing |
 | [src/models/kronos.rs](src/models/kronos.rs), [src/models/chronos.rs](src/models/chronos.rs), [src/models/safetensors.rs](src/models/safetensors.rs) | Native Rust inference engines for `NeoQuasar/Kronos-small` (+ `Kronos-Tokenizer-base`) and `amazon/chronos-bolt-small` loaded from `.safetensors` |
 | [src/research/engine.rs](src/research/engine.rs) | `Row`, `Quote`, `Outcome`, `Batch`, `Book`, deterministic option entry `gate()`, Spearman IC & quintile spread `research()`, 10-symbol `fixtures()` |
+| [src/research/baselines.rs](src/research/baselines.rs) | Section 4A litigation/obscure-filing extractor, Section 4B small-cap seasonal SUE & Company Facts GAAP EPS parser, Section 4C footnote materiality diff & duplicate suppression, causal workspace runner (`--baselines-report`) |
 | [src/research/calendar.rs](src/research/calendar.rs) | `America/New_York` DST offset math (`et_offset_secs`), NYSE holiday schedule (`is_nyse_holiday`), early-close sessions, `SessionCalendar::target_exit` |
 | [src/research/pricing.rs](src/research/pricing.rs) | CRR binomial `american()` tree, arbitrage-checked bisection `implied_vol()`, and Section 6 `evaluate_scenario()` repricer |
 | [src/research/backtest.rs](src/research/backtest.rs) | Point-in-time `EventVersion` resolution, `IssuerMapping` renames, `CorporateAction` exclusions, contract selection before affordability, dual capped/uncapped `simulate_ledger()`, purged/embargoed walk-forward CV, matched random controls, date-block bootstrap CIs, concentration, sensitivity grid, `verify_chronology()`, `residualize_cross_section()`, and CLI runner |
@@ -76,9 +77,16 @@ Launch the stdio JSON-RPC 2.0 server against either the default workspace or an 
 5. **`get_research_summary`**
    - Returns cross-sectional Spearman IC/spread metrics (`engine::research`), row counts, and latest saved backtest summary.
 
+6. **`run_baseline_audit`**
+   - Read-only Section 4A (litigation/obscure filings), Section 4B (small-cap seasonal SUE from stored `company_facts`), and Section 4C (footnote materiality diff) causal baseline evaluation over workspace archives (does not mutate evidence approval or Alpaca Paper tables).
+
+7. **`get_quote_capture_summary`**
+   - Quantifies prospectively captured contracts in `samples` strictly separated by feed (`opra` vs `indicative`), reporting timestamp freshness (`<= 5s`), IEX/option sync (`<= 2s`), quality qualification, pre-affordability selection, and `$10` budget (`$9` spendable, `ask <= $0.09`) affordability.
+
 #### Exposed MCP Resources
 - `deepgreen://backtest/latest`
 - `deepgreen://research/summary`
+- `deepgreen://capture/summary`
 - `deepgreen://implementation-notes/boundaries`
 
 #### Example MCP Stdio Session

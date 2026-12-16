@@ -359,6 +359,8 @@ pub struct HistoricalOutcome {
     pub at: i64,
     pub known: i64,
     pub excess_bps: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub horizon_sessions: Option<usize>,
 }
 
 #[derive(Clone, Serialize, Deserialize, Debug, Default)]
@@ -437,6 +439,7 @@ impl BacktestDataset {
                 at: o.at,
                 known: o.known,
                 excess_bps: o.excess_bps,
+                horizon_sessions: None,
             })
             .collect();
         Self {
@@ -895,6 +898,7 @@ impl BacktestDataset {
                     at: t,
                     known: exit_t,
                     excess_bps: (realized_bps * 10.0).round() / 10.0,
+                    horizon_sessions: None,
                 });
             }
         }
@@ -1133,6 +1137,8 @@ pub struct BacktestReport {
     pub resolved_decisions: usize,
     pub underlying_research: Value,
     pub model_comparison: Vec<ModelComparisonRow>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub horizon_10_comparison: Vec<ModelComparisonRow>,
     pub uncapped_ledger: PortfolioLedgerSummary,
     pub capped_ledger: PortfolioLedgerSummary,
     pub walk_forward: WalkForwardSummary,
@@ -1572,7 +1578,103 @@ fn build_resolved_timeline(
         }
     }
     out.sort_by(|a, b| a.at.cmp(&b.at).then_with(|| a.ticker.cmp(&b.ticker)));
+    populate_causal_baselines(dataset, &mut out, cutoff);
     (out, quarantined_ids.len())
+}
+
+/// Derive strictly causal Section 4B / Section 5 baselines (`gap_only`, `sector_momentum`)
+/// from stock quotes with `available() <= d.at <= cutoff`. Never overwrites pre-supplied keys.
+fn populate_causal_baselines(
+    dataset: &BacktestDataset,
+    decisions: &mut [ResolvedDecision],
+    cutoff: i64,
+) {
+    if dataset.stock_quotes.is_empty() || decisions.is_empty() {
+        return;
+    }
+    let mut quotes_by_issuer: BTreeMap<String, Vec<(i64, f64)>> = BTreeMap::new();
+    for q in &dataset.stock_quotes {
+        if q.available() > cutoff {
+            continue;
+        }
+        let px = if q.bid > 0.0 && q.ask >= q.bid {
+            Some(0.5 * (q.bid + q.ask))
+        } else {
+            q.close
+        }
+        .filter(|v| v.is_finite() && *v > 0.0)
+        .map(|p| p * q.total_return_factor.unwrap_or(1.0));
+        let Some(p) = px else { continue };
+        let raw = q.issuer_id.as_deref().unwrap_or(&q.ticker);
+        let (iss, _, _) = resolve_issuer_at(raw, &dataset.issuer_map, q.at);
+        quotes_by_issuer.entry(iss).or_default().push((q.at, p));
+    }
+    for v in quotes_by_issuer.values_mut() {
+        v.sort_by_key(|x| x.0);
+    }
+
+    let mut ts_indices: BTreeMap<i64, Vec<usize>> = BTreeMap::new();
+    for (idx, d) in decisions.iter().enumerate() {
+        ts_indices.entry(d.at).or_default().push(idx);
+    }
+    for (t, idxs) in ts_indices {
+        let mut trail_rets: Vec<Option<f64>> = Vec::with_capacity(idxs.len());
+        for &idx in &idxs {
+            let d = &mut decisions[idx];
+            let d_day = et_date(t);
+            let mut gap_val = None;
+            let mut trail_val = None;
+            if let Some(qs) = quotes_by_issuer.get(&d.issuer_id) {
+                let causal: Vec<(i64, f64)> = qs.iter().copied().filter(|(qt, _)| *qt <= t).collect();
+                let latest_same_day = causal.iter().rev().find(|(qt, _)| et_date(*qt) == d_day);
+                let prev_day = causal.iter().rev().find(|(qt, _)| et_date(*qt) < d_day);
+                if let (Some((_, cur_px)), Some((_, prev_px))) = (latest_same_day, prev_day) {
+                    if *prev_px > 0.0 {
+                        gap_val = Some((cur_px / prev_px - 1.0).clamp(-1.0, 1.0));
+                    }
+                }
+                if let (Some((_, cur_px)), Some((_, base_px))) = (
+                    causal.last(),
+                    causal
+                        .iter()
+                        .find(|(qt, _)| *qt >= t - 14 * 86400 && et_date(*qt) < d_day),
+                ) {
+                    if *base_px > 0.0 && cur_px != base_px {
+                        trail_val = Some((cur_px / base_px - 1.0).clamp(-1.0, 1.0));
+                    }
+                }
+            }
+            if let Some(g) = gap_val {
+                d.models.entry("gap_only".into()).or_insert(g);
+            }
+            trail_rets.push(trail_val);
+        }
+
+        // Cross-sectional leave-one-out sector momentum baseline
+        for (pos, &idx) in idxs.iter().enumerate() {
+            if decisions[idx].models.contains_key("sector_momentum") {
+                continue;
+            }
+            let sec = &decisions[idx].sector;
+            let mut same_sec = Vec::new();
+            let mut all_peers = Vec::new();
+            for (o_pos, &o_idx) in idxs.iter().enumerate() {
+                if o_pos == pos {
+                    continue;
+                }
+                if let Some(r) = trail_rets[o_pos] {
+                    if &decisions[o_idx].sector == sec {
+                        same_sec.push(r);
+                    }
+                    all_peers.push(r);
+                }
+            }
+            let pool = if same_sec.len() >= 2 { same_sec } else { all_peers };
+            if let Some(m) = mean_opt(&pool) {
+                decisions[idx].models.insert("sector_momentum".into(), m);
+            }
+        }
+    }
 }
 
 // ---------- Outcomes & Underlying Research ----------
@@ -1584,10 +1686,24 @@ fn compute_outcomes_map(
     cfg: &BacktestConfig,
     eval_cutoff: i64,
 ) -> BTreeMap<(String, i64), (i64, f64)> {
+    compute_outcomes_map_for_horizon(dataset, decisions, calendar, cfg.hold_sessions, eval_cutoff)
+}
+
+fn compute_outcomes_map_for_horizon(
+    dataset: &BacktestDataset,
+    decisions: &[ResolvedDecision],
+    calendar: &SessionCalendar,
+    hold_sessions: usize,
+    eval_cutoff: i64,
+) -> BTreeMap<(String, i64), (i64, f64)> {
     let mut out = BTreeMap::new();
     // 1. Supplied outcomes with known <= eval_cutoff (indexed by both ticker and issuer_id)
     for o in &dataset.outcomes {
-        if o.known > o.at && o.known <= eval_cutoff && o.excess_bps.is_finite() {
+        if o.horizon_sessions.unwrap_or(3) == hold_sessions
+            && o.known > o.at
+            && o.known <= eval_cutoff
+            && o.excess_bps.is_finite()
+        {
             let (iss, _, _) = resolve_issuer_at(&o.ticker, &dataset.issuer_map, o.at);
             out.insert((iss, o.at), (o.known, o.excess_bps));
         }
@@ -1638,7 +1754,7 @@ fn compute_outcomes_map(
             let Some(entry_q) = qs.iter().find(|q| q.at > t) else {
                 continue;
             };
-            let Some(target) = calendar.target_exit(entry_q.at, cfg.hold_sessions) else {
+            let Some(target) = calendar.target_exit(entry_q.at, hold_sessions) else {
                 continue;
             };
             let Some(exit_q) = qs.iter().find(|q| q.at >= target.target_utc) else {
@@ -1808,13 +1924,20 @@ fn build_underlying_and_models(
         let vals: Vec<f64> = d.signals.iter().take(5).flatten().copied().collect();
         (!vals.is_empty()).then(|| vals.iter().sum::<f64>() / vals.len() as f64)
     });
+    push_model("Zero baseline", &|_| Some(0.0));
+    push_model("Gap-only baseline", &|d| d.models.get("gap_only").copied());
+    push_model("Sector momentum baseline", &|d| {
+        d.models.get("sector_momentum").copied()
+    });
     for (idx, fam) in FAMILIES.iter().enumerate() {
         push_model(fam, &|d| d.signals[idx]);
     }
     let mut custom_names = BTreeSet::new();
     for d in decisions {
         for k in d.models.keys() {
-            custom_names.insert(k.clone());
+            if !matches!(k.as_str(), "gap_only" | "sector_momentum") {
+                custom_names.insert(k.clone());
+            }
         }
     }
     for name in custom_names {
@@ -2025,7 +2148,12 @@ fn select_contract_for_decision(
             || c.multiplier != 100
             || !(0..=cfg.quote_freshness_secs).contains(&(d.at - c.quote_at))
             || !(0..=cfg.quote_freshness_secs).contains(&(d.at - c.spot_at))
-            || (c.quote_at - c.spot_at).abs() > 2.max(cfg.quote_freshness_secs)
+            || (c.quote_at - c.spot_at).abs()
+                > if cfg.quote_freshness_secs <= 5 {
+                    2
+                } else {
+                    cfg.quote_freshness_secs
+                }
         {
             last_reason = "Check quote";
             continue;
@@ -3474,6 +3602,13 @@ pub fn run_backtest(dataset: &BacktestDataset, cfg: &BacktestConfig) -> R<Backte
     let outcomes = compute_outcomes_map(dataset, &decisions, &calendar, cfg, eval_cutoff);
     let (underlying_research, model_comparison, comp_ics, comp_spreads) =
         build_underlying_and_models(&decisions, &outcomes);
+    let outcomes_10 =
+        compute_outcomes_map_for_horizon(dataset, &decisions, &calendar, 10, eval_cutoff);
+    let horizon_10_comparison = if outcomes_10.is_empty() {
+        Vec::new()
+    } else {
+        build_underlying_and_models(&decisions, &outcomes_10).1
+    };
 
     let capped_out = simulate_ledger(&decisions, dataset, &calendar, cfg, true, eval_cutoff);
     let uncapped_out = simulate_ledger(&decisions, dataset, &calendar, cfg, false, eval_cutoff);
@@ -3610,6 +3745,7 @@ pub fn run_backtest(dataset: &BacktestDataset, cfg: &BacktestConfig) -> R<Backte
         resolved_decisions: decisions.len(),
         underlying_research,
         model_comparison,
+        horizon_10_comparison,
         uncapped_ledger: uncapped_out.summary,
         capped_ledger: capped_out.summary,
         walk_forward,
@@ -3953,5 +4089,69 @@ mod tests {
         assert!(mean.abs() < 1e-6);
         let beta_dot: f64 = res.iter().zip(&exposures).map(|(r, e)| r * e[0]).sum();
         assert!(beta_dot.abs() < 1e-5);
+    }
+
+    #[test]
+    fn february_baselines_and_multi_horizon_pass_chronology_and_skew_checks() {
+        let mut ds = BacktestDataset::example();
+        let cfg = BacktestConfig {
+            random_controls: 0,
+            bootstrap_iters: 0,
+            ..Default::default()
+        };
+        let rep = run_backtest(&ds, &cfg).unwrap();
+        assert!(rep.chronology.passed);
+        for expected in ["Zero baseline", "Gap-only baseline", "Sector momentum baseline"] {
+            assert!(
+                rep.model_comparison.iter().any(|m| m.name == expected),
+                "missing baseline {expected}"
+            );
+        }
+        assert!(
+            !rep.horizon_10_comparison.is_empty(),
+            "10-session comparison should populate from causal stock quotes"
+        );
+
+        // Strict feed isolation: filtering on confirmed excludes indicative quotes
+        let mut confirmed_cfg = cfg.clone();
+        confirmed_cfg.feed_filter = "confirmed".into();
+        let confirmed_rep = run_backtest(&ds, &confirmed_cfg).unwrap();
+        assert_eq!(confirmed_rep.uncapped_ledger.trade_count, 0);
+
+        // Strict 2-second quote skew rejection on attached option at default 5s freshness
+        let start = ds.decisions[0].at;
+        let q = ds.option_quotes[0].clone();
+        ds.option_quotes.clear();
+        ds.decisions[0].option = Some(HistoricalContractCandidate {
+            symbol: Some(q.symbol),
+            expiry: q.expiry,
+            strike: q.strike,
+            right: q.right,
+            bid: q.bid,
+            ask: q.ask,
+            delta: q.delta.unwrap(),
+            size: q.ask_size,
+            oi: q.oi,
+            oi_date: q.oi_date,
+            standard: q.standard,
+            feed: q.feed,
+            quote_at: start,
+            spot_at: start - 3, // > 2s skew!
+            base_net: q.base_net.unwrap(),
+            stress_net: q.stress_net.unwrap(),
+            iv: q.iv,
+            multiplier: q.multiplier,
+        });
+        let skew_rep = run_backtest(&ds, &cfg).unwrap();
+        assert!(
+            skew_rep
+                .uncapped_ledger
+                .funnel
+                .rejections_by_reason
+                .get("Check quote")
+                .copied()
+                .unwrap_or(0)
+                > 0
+        );
     }
 }

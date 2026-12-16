@@ -290,7 +290,7 @@ pub fn cli(args: &[String]) -> R<bool> {
     };
     let watch = match args.first().map(String::as_str) {
         Some("--watch-paper") => true,
-        Some("--paper-health" | "--screen-report") => false,
+        Some("--paper-health" | "--screen-report" | "--baselines-report") => false,
         _ => return Ok(false),
     };
     let root = match &args[1..] {
@@ -299,12 +299,17 @@ pub fn cli(args: &[String]) -> R<bool> {
             path.into()
         }
         _ => return Err(
-            "Use --paper-health, --screen-report or --watch-paper followed by optional --data PATH"
+            "Use --paper-health, --screen-report, --baselines-report or --watch-paper followed by optional --data PATH"
                 .into(),
         ),
     };
     if args[0] == "--screen-report" {
         let report = read_workspace(&root, crate::screen::report)?;
+        println!("{}", serde_json::to_string_pretty(&report).map_err(err)?);
+        return Ok(true);
+    }
+    if args[0] == "--baselines-report" {
+        let report = read_workspace(&root, |c| crate::baselines::evaluate_workspace(c, now()))?;
         println!("{}", serde_json::to_string_pretty(&report).map_err(err)?);
         return Ok(true);
     }

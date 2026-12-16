@@ -263,8 +263,12 @@ pub fn report(c: &rusqlite::Connection) -> R<serde_json::Value> {
             |r| r.get(0),
         )
         .map_err(err)?;
+    let prospective_capture = crate::market::capture_report(c)?;
     Ok(serde_json::json!({
-        "by_feed":buckets,"local_paper_orders_by_status":statuses,"local_paper_fills":fills
+        "by_feed":buckets,
+        "prospective_capture":prospective_capture,
+        "local_paper_orders_by_status":statuses,
+        "local_paper_fills":fills
     }))
 }
 
@@ -423,5 +427,72 @@ mod tests {
             }
         }
         assert_eq!(pairs, vec![(7, 8), (8, 9)]);
+    }
+
+    #[test]
+    fn quote_skew_stale_iex_future_oi_and_feed_mismatch_are_rejected() {
+        let t = now();
+        let exp = engine::day(t + 45 * 86400).to_string();
+        let base = OptionCandidateInput {
+            expiry: exp,
+            strike: 1000,
+            right: "call".into(),
+            bid: 8,
+            ask: 9,
+            delta: 0.45,
+            size: 5,
+            oi: 200,
+            standard: true,
+            feed: "indicative".into(),
+            quote_at: t,
+            spot_at: t,
+            spot_mid: Some(10.0),
+            iv: Some(0.30),
+        };
+        // OPRA mode rejects indicative quotes strictly ("Wrong feed")
+        let mut opra_scan = Screen::new("XYZ", "opra", t);
+        assert!(opra_scan.qualify(std::slice::from_ref(&base), Some("call"), false).is_none());
+        assert_eq!(opra_scan.rejected["Wrong feed"], 1);
+
+        // Indicative mode rejects >2s quote skew, >5s stale IEX, and future quotes
+        let mut skew_cand = base.clone();
+        skew_cand.spot_at = t - 3;
+        let mut skew_scan = Screen::new("XYZ", "indicative", t);
+        assert!(skew_scan.qualify(&[skew_cand], Some("call"), true).is_none());
+        assert_eq!(skew_scan.rejected["Quote skew"], 1);
+
+        let mut stale_iex = base.clone();
+        stale_iex.spot_at = t - 6;
+        stale_iex.quote_at = t - 5;
+        let mut iex_scan = Screen::new("XYZ", "indicative", t);
+        assert!(iex_scan.qualify(&[stale_iex], Some("call"), true).is_none());
+        assert_eq!(iex_scan.rejected["Stale IEX"], 1);
+
+        // Future oi_date must fail market::oi_current
+        let future_oi_date = engine::day(t + 86400).to_string();
+        let hq = crate::backtest::HistoricalOptionQuote {
+            received_at: Some(t),
+            symbol: "XYZ270319C00010000".into(),
+            underlying: "XYZ".into(),
+            issuer_id: None,
+            expiry: base.expiry,
+            strike: 1000,
+            right: "call".into(),
+            at: t,
+            bid: 8,
+            ask: 9,
+            bid_size: 5,
+            ask_size: 5,
+            oi: 200,
+            oi_date: Some(future_oi_date),
+            delta: Some(0.45),
+            iv: Some(0.30),
+            standard: true,
+            feed: "indicative".into(),
+            multiplier: Some(100),
+            base_net: None,
+            stress_net: None,
+        };
+        assert!(!market::oi_current(&hq, t));
     }
 }
