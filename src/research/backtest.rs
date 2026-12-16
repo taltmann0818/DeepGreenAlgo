@@ -1583,7 +1583,7 @@ fn build_resolved_timeline(
 }
 
 /// Derive strictly causal Section 4B / Section 5 baselines (`gap_only`, `sector_momentum`)
-/// from stock quotes with `available() <= d.at <= cutoff`. Never overwrites pre-supplied keys.
+/// from stock quotes with `at <= d.at` and `available() <= d.at <= cutoff`. Never overwrites pre-supplied keys.
 fn populate_causal_baselines(
     dataset: &BacktestDataset,
     decisions: &mut [ResolvedDecision],
@@ -1592,9 +1592,10 @@ fn populate_causal_baselines(
     if dataset.stock_quotes.is_empty() || decisions.is_empty() {
         return;
     }
-    let mut quotes_by_issuer: BTreeMap<String, Vec<(i64, f64)>> = BTreeMap::new();
+    let mut quotes_by_issuer: BTreeMap<String, Vec<(i64, i64, f64)>> = BTreeMap::new();
     for q in &dataset.stock_quotes {
-        if q.available() > cutoff {
+        let avail = q.available();
+        if avail > cutoff {
             continue;
         }
         let px = if q.bid > 0.0 && q.ask >= q.bid {
@@ -1607,10 +1608,10 @@ fn populate_causal_baselines(
         let Some(p) = px else { continue };
         let raw = q.issuer_id.as_deref().unwrap_or(&q.ticker);
         let (iss, _, _) = resolve_issuer_at(raw, &dataset.issuer_map, q.at);
-        quotes_by_issuer.entry(iss).or_default().push((q.at, p));
+        quotes_by_issuer.entry(iss).or_default().push((q.at, avail, p));
     }
     for v in quotes_by_issuer.values_mut() {
-        v.sort_by_key(|x| x.0);
+        v.sort_by_key(|x| (x.0, x.1));
     }
 
     let mut ts_indices: BTreeMap<i64, Vec<usize>> = BTreeMap::new();
@@ -1625,7 +1626,11 @@ fn populate_causal_baselines(
             let mut gap_val = None;
             let mut trail_val = None;
             if let Some(qs) = quotes_by_issuer.get(&d.issuer_id) {
-                let causal: Vec<(i64, f64)> = qs.iter().copied().filter(|(qt, _)| *qt <= t).collect();
+                let causal: Vec<(i64, f64)> = qs
+                    .iter()
+                    .filter(|(qt, avail, _)| *qt <= t && *avail <= t)
+                    .map(|(qt, _, p)| (*qt, *p))
+                    .collect();
                 let latest_same_day = causal.iter().rev().find(|(qt, _)| et_date(*qt) == d_day);
                 let prev_day = causal.iter().rev().find(|(qt, _)| et_date(*qt) < d_day);
                 if let (Some((_, cur_px)), Some((_, prev_px))) = (latest_same_day, prev_day) {
@@ -1633,13 +1638,13 @@ fn populate_causal_baselines(
                         gap_val = Some((cur_px / prev_px - 1.0).clamp(-1.0, 1.0));
                     }
                 }
-                if let (Some((_, cur_px)), Some((_, base_px))) = (
+                if let (Some((cur_qt, cur_px)), Some((base_qt, base_px))) = (
                     causal.last(),
                     causal
                         .iter()
                         .find(|(qt, _)| *qt >= t - 14 * 86400 && et_date(*qt) < d_day),
                 ) {
-                    if *base_px > 0.0 && cur_px != base_px {
+                    if *base_px > 0.0 && *cur_qt > *base_qt {
                         trail_val = Some((cur_px / base_px - 1.0).clamp(-1.0, 1.0));
                     }
                 }
@@ -4153,5 +4158,23 @@ mod tests {
                 .unwrap_or(0)
                 > 0
         );
+
+        // Delayed-receipt stock quotes (`at <= t < received_at`) must not alter prior gap_only/sector_momentum
+        let mut ds_delayed = BacktestDataset::example();
+        let cut = ds_delayed.decisions[ds_delayed.decisions.len() / 2].at;
+        let first_tkr = ds_delayed.decisions[0].ticker.clone();
+        let first_iss = ds_delayed.decisions[0].issuer_id.clone();
+        ds_delayed.stock_quotes.push(HistoricalStockQuote {
+            received_at: Some(cut + 120),
+            ticker: first_tkr,
+            issuer_id: first_iss,
+            at: cut - 5,
+            bid: 999.0,
+            ask: 1001.0,
+            close: Some(1000.0),
+            total_return_factor: Some(1.0),
+        });
+        let delayed_chk = verify_chronology(&ds_delayed, &cfg, Some(cut)).unwrap();
+        assert!(delayed_chk.passed, "{:?}", delayed_chk.mismatches);
     }
 }

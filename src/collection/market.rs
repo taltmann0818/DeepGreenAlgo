@@ -704,7 +704,7 @@ fn record_pair(
     indicative: bool,
 ) -> R<(usize, usize)> {
     if let Some((v, rec)) = spot {
-        let _ = record_stocks(c, std::slice::from_ref(&m.ticker), v, *rec);
+        record_stocks(c, std::slice::from_ref(&m.ticker), v, *rec)?;
     }
     record_chain(c, m, data, indicative)
 }
@@ -814,13 +814,53 @@ struct FeedCaptureSummary {
     last_at: Option<i64>,
 }
 
+/// Cached wrapper over `capture_report` for frequent dashboard snapshots.
+/// Returns in O(1) when the append-only `samples` row count and max rowid are unchanged.
+pub fn cached_capture_report(c: &Connection) -> R<Value> {
+    let (count, max_rowid): (i64, i64) = c
+        .query_row(
+            "SELECT count(*), coalesce(max(rowid), 0) FROM samples",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .map_err(err)?;
+    if count == 0 {
+        return Ok(json!({
+            "opening_budget_cents": crate::engine::MAX_BUDGET,
+            "reserve_cents": crate::engine::RESERVE,
+            "spendable_cents": crate::engine::MAX_BUDGET - crate::engine::RESERVE,
+            "max_ask_cents": (crate::engine::MAX_BUDGET - crate::engine::RESERVE) / 100,
+            "by_feed": BTreeMap::<String, FeedCaptureSummary>::new(),
+        }));
+    }
+    if let Ok(cached) = get::<Value>(c, "capture_report_cache", Value::Null) {
+        if cached["count"].as_i64() == Some(count)
+            && cached["max_rowid"].as_i64() == Some(max_rowid)
+            && cached["report"].is_object()
+        {
+            return Ok(cached["report"].clone());
+        }
+    }
+    let report = capture_report(c)?;
+    let _ = put(
+        c,
+        "capture_report_cache",
+        &json!({
+            "count": count,
+            "max_rowid": max_rowid,
+            "report": report,
+        }),
+    );
+    Ok(report)
+}
+
 /// Quantify prospectively captured option quotes (`samples`) strictly by feed
 /// (`opra` vs `indicative`), checking timestamp freshness, 2-second IEX skew,
 /// liquidity, and how many contracts fit the $10 budget ($9 spendable, ask <= $0.09).
 pub fn capture_report(c: &Connection) -> R<Value> {
     let mut stock_q = c
         .prepare(
-            "SELECT symbol, observed, received, normalized FROM samples
+            "SELECT symbol, observed, received FROM samples
              WHERE kind='stock' AND feed='iex' AND normalized IS NOT NULL
              ORDER BY symbol, received, observed",
         )
@@ -891,13 +931,12 @@ pub fn capture_report(c: &Connection) -> R<Value> {
                 .map_or(received, |prev| prev.max(received)),
         );
 
-        let raw_val: Value = serde_json::from_str(&raw_str).unwrap_or(Value::Null);
-        let fallback_sym = raw_val["contract"]["underlying_symbol"]
-            .as_str()
-            .unwrap_or("")
-            .to_string();
-
         let Some(norm_str) = norm_opt else {
+            let raw_val: Value = serde_json::from_str(&raw_str).unwrap_or(Value::Null);
+            let fallback_sym = raw_val["contract"]["underlying_symbol"]
+                .as_str()
+                .unwrap_or("")
+                .to_string();
             acc.summary.missing_snapshot_or_quote += 1;
             let reason = if raw_val["snapshot"].is_null() {
                 "Missing snapshot"
@@ -985,38 +1024,42 @@ pub fn capture_report(c: &Connection) -> R<Value> {
             continue;
         }
 
-        if let Some(stock_samples) = stocks_by_sym.get(&q.underlying) {
-            let nearest = stock_samples
-                .iter()
-                .filter(|&&(s_obs, s_rec)| s_obs <= received && s_rec.abs_diff(received) <= 5)
-                .min_by_key(|&&(s_obs, s_rec)| {
-                    (s_rec.abs_diff(received), s_obs.abs_diff(q.at))
-                });
-            let Some(&(s_obs, s_rec)) = nearest else {
-                *acc.summary
-                    .rejections
-                    .entry("Stale or missing IEX".into())
-                    .or_default() += 1;
-                continue;
-            };
-            if s_rec - s_obs > 5 || received - s_obs > 5 {
-                *acc.summary
-                    .rejections
-                    .entry("Stale or missing IEX".into())
-                    .or_default() += 1;
-                continue;
-            }
-            if q.at.abs_diff(s_obs) > 2 {
-                *acc.summary
-                    .rejections
-                    .entry("Quote skew".into())
-                    .or_default() += 1;
-                continue;
-            }
-            acc.summary.iex_paired_verified += 1;
-        } else {
+        let Some(stock_samples) = stocks_by_sym.get(&q.underlying) else {
             acc.summary.unpaired_no_iex += 1;
+            *acc.summary
+                .rejections
+                .entry("Missing IEX".into())
+                .or_default() += 1;
+            continue;
+        };
+        let fresh_stocks: Vec<(i64, i64)> = stock_samples
+            .iter()
+            .copied()
+            .filter(|&(s_obs, s_rec)| {
+                s_rec - s_obs <= 5
+                    && s_rec.abs_diff(received) <= 5
+                    && s_obs <= received + 2
+                    && received - s_obs <= 5
+            })
+            .collect();
+        let Some(&(s_obs, _s_rec)) = fresh_stocks
+            .iter()
+            .min_by_key(|&&(s_obs, s_rec)| (s_obs.abs_diff(q.at), s_rec.abs_diff(received)))
+        else {
+            *acc.summary
+                .rejections
+                .entry("Stale or missing IEX".into())
+                .or_default() += 1;
+            continue;
+        };
+        if q.at.abs_diff(s_obs) > 2 {
+            *acc.summary
+                .rejections
+                .entry("Quote skew".into())
+                .or_default() += 1;
+            continue;
         }
+        acc.summary.iex_paired_verified += 1;
         acc.summary.timestamp_valid += 1;
 
         if !q.standard || q.multiplier != Some(100) {
@@ -1358,6 +1401,83 @@ mod tests {
         assert_eq!(opra["quality_qualified"], 1);
         assert_eq!(opra["fits_10_dollar_qualified"], 1);
         assert_eq!(opra["fits_10_pairs"]["$0.07/$0.08"], 1);
+
+        // Unpaired option (no IEX samples for underlying) MUST be rejected as Missing IEX
+        let mut unp_c = BTreeMap::new();
+        let mut unp_s = BTreeMap::new();
+        let occ_unp = crate::backtest::build_occ_symbol("NOIEX", exp_entry, "put", 1000)?;
+        let mut unp_meta = make_contract(&occ_unp, exp_entry, "10", "2027-02-02");
+        unp_meta["underlying_symbol"] = json!("NOIEX");
+        unp_c.insert(occ_unp.clone(), unp_meta);
+        unp_s.insert(occ_unp, make_snap(0.08, 0.09, t, -0.44));
+        let unp_member = Member {
+            cik: "0000000002".into(),
+            ticker: "NOIEX".into(),
+            sector: "Energy".into(),
+            size: "Small".into(),
+            class: "common".into(),
+            aliases: String::new(),
+            subsidiaries: String::new(),
+        };
+        record_chain(
+            &mut db.conn,
+            &unp_member,
+            &Chain {
+                contracts: unp_c,
+                snapshots: unp_s,
+                received: t + 1,
+            },
+            true,
+        )?;
+        let rep2 = cached_capture_report(&db.conn)?;
+        assert_eq!(rep2["by_feed"]["indicative"]["unpaired_no_iex"], 1);
+        assert_eq!(rep2["by_feed"]["indicative"]["rejections"]["Missing IEX"], 1);
+        assert_eq!(rep2["by_feed"]["indicative"]["quality_qualified"], 2);
+        // Second call hits cache with identical result
+        assert_eq!(cached_capture_report(&db.conn)?, rep2);
+
+        // Sequential IEX quote fetched 1-2s after chain() still pairs without being shadowed by older stale quote
+        record_stocks(
+            &mut db.conn,
+            &["SEQ".into()],
+            &json!({"quotes":{"SEQ":{"bp":10.0,"ap":10.02,"bs":5,"as":5,"t":iso(t - 8)}}}),
+            t + 1, // stale IEX received at exact same ts as option chain
+        )?;
+        record_stocks(
+            &mut db.conn,
+            &["SEQ".into()],
+            &json!({"quotes":{"SEQ":{"bp":10.0,"ap":10.02,"bs":5,"as":5,"t":iso(t + 2)}}}),
+            t + 2, // fresh IEX collected 1s after chain() (s_obs = received + 1)
+        )?;
+        let mut seq_c = BTreeMap::new();
+        let mut seq_s = BTreeMap::new();
+        let occ_seq = crate::backtest::build_occ_symbol("SEQ", exp_entry, "put", 1000)?;
+        let mut seq_meta = make_contract(&occ_seq, exp_entry, "10", "2027-02-02");
+        seq_meta["underlying_symbol"] = json!("SEQ");
+        seq_c.insert(occ_seq.clone(), seq_meta);
+        seq_s.insert(occ_seq, make_snap(0.08, 0.09, t, -0.44));
+        let seq_member = Member {
+            cik: "0000000003".into(),
+            ticker: "SEQ".into(),
+            sector: "Energy".into(),
+            size: "Small".into(),
+            class: "common".into(),
+            aliases: String::new(),
+            subsidiaries: String::new(),
+        };
+        record_chain(
+            &mut db.conn,
+            &seq_member,
+            &Chain {
+                contracts: seq_c,
+                snapshots: seq_s,
+                received: t + 1,
+            },
+            true,
+        )?;
+        let rep3 = cached_capture_report(&db.conn)?;
+        assert_eq!(rep3["by_feed"]["indicative"]["quality_qualified"], 3);
+        assert_eq!(rep3["by_feed"]["indicative"]["fits_10_dollar_qualified"], 2);
         Ok(())
     }
 

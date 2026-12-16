@@ -751,7 +751,7 @@ impl Store {
         });
         let briefs: Vec<Value> =
             load(&self.conn, "SELECT v FROM briefs ORDER BY id DESC LIMIT 14")?;
-        let prospective_capture = crate::market::capture_report(&self.conn)?;
+        let prospective_capture = crate::market::cached_capture_report(&self.conn)?;
         let baseline_features: i64 = self
             .conn
             .query_row(

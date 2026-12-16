@@ -632,31 +632,78 @@ fn february_baselines_and_prospective_capture_replay_without_auto_verifying_or_t
     let msg = dispatch(&a, &json!({"action": "run_baselines"})).unwrap();
     assert!(msg["message"].as_str().unwrap().contains("Baselines evaluated"));
 
-    let db = a.db().unwrap();
-    // Unverified rows stay unverified; Alpaca tables remain empty
-    assert!(db.data().unwrap().rows.iter().all(|r| !r.verified));
-    for table in ["orders", "fills", "intents", "equity_history"] {
-        assert_eq!(
-            db.conn
-                .query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |r| r.get::<_, i64>(0))
-                .unwrap(),
-            0
-        );
+    {
+        let mut db = a.db().unwrap();
+        // Unverified rows stay unverified; Alpaca tables remain empty
+        assert!(db.data().unwrap().rows.iter().all(|r| !r.verified));
+        for table in ["orders", "fills", "intents", "equity_history"] {
+            assert_eq!(
+                db.conn
+                    .query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |r| r.get::<_, i64>(0))
+                    .unwrap(),
+                0
+            );
+        }
+
+        // Refreshing company_facts at t2 + 100 must preserve historical audit at t1 via company_facts_versions
+        let eval_t1_before = crate::baselines::evaluate_workspace(&db.conn, t1).unwrap();
+        archive_schema::upsert_company_facts(
+            &db.conn,
+            "0000320193",
+            t2 + 100,
+            &json!({"facts": {"us-gaap": {"EarningsPerShareDiluted": {"units": {"USD/shares": []}}}}}),
+        )
+        .unwrap();
+        let eval_t1_after = crate::baselines::evaluate_workspace(&db.conn, t1).unwrap();
+        assert_eq!(eval_t1_before.findings, eval_t1_after.findings);
+
+        // Ticker rename in issuer_map must still join previously persisted baselines via security_id
+        let rename_at = t2 + 200;
+        let rename_cfg = Settings {
+            issuer_book: "320193 | AAPLX | Technology | Large | common".into(),
+            ..Settings::initial()
+        };
+        archive_schema::save_settings(&mut db.conn, &rename_cfg, rename_at).unwrap();
+        db.save_batch(
+            Batch {
+                rows: vec![Row {
+                    ticker: "AAPLX".into(),
+                    at: rename_at + 100,
+                    event_at: t1 - 200,
+                    evidence: "Post-rename observation within 48h baseline window".into(),
+                    verified: false,
+                    signals: [None, None, None, None, None, Some(0.1)],
+                    option: None,
+                    stock: None,
+                    review: None,
+                }],
+                outcomes: vec![],
+            },
+            rename_at + 100,
+        )
+        .unwrap();
+        let ds_renamed = db.workspace_backtest_dataset(rename_at + 100).unwrap();
+        let d_ren = ds_renamed
+            .decisions
+            .iter()
+            .find(|d| d.at == rename_at + 100)
+            .unwrap();
+        assert!(d_ren.models.contains_key("footnotes_baseline"));
+
+        // Hydrate replay at t1 and verify chronology with t2 post-cutoff records present
+        let ds_t1 = db.workspace_backtest_dataset(t1).unwrap();
+        let d1 = ds_t1.decisions.iter().find(|d| d.at == t1).unwrap();
+        assert!(d1.models.contains_key("litigation_baseline"));
+        assert!(d1.models.contains_key("footnotes_baseline"));
+        assert!(d1.models.contains_key("earnings_sue"));
+
+        let ds_t2 = db.workspace_backtest_dataset(t2).unwrap();
+        let chk = backtest::verify_chronology(&ds_t2, &Default::default(), Some(t1)).unwrap();
+        assert!(chk.passed, "{:?}", chk.mismatches);
+
+        // Prospective capture report quantifies $10 contracts cleanly
+        let scr = screen::report(&db.conn).unwrap();
+        assert_eq!(scr["prospective_capture"]["by_feed"]["indicative"]["fits_10_dollar_qualified"], 1);
+        assert_eq!(scr["prospective_capture"]["by_feed"]["indicative"]["selected_fits_10_dollar"], 1);
     }
-
-    // Hydrate replay at t1 and verify chronology with t2 post-cutoff records present
-    let ds_t1 = db.workspace_backtest_dataset(t1).unwrap();
-    let d1 = ds_t1.decisions.iter().find(|d| d.at == t1).unwrap();
-    assert!(d1.models.contains_key("litigation_baseline"));
-    assert!(d1.models.contains_key("footnotes_baseline"));
-    assert!(d1.models.contains_key("earnings_sue"));
-
-    let ds_t2 = db.workspace_backtest_dataset(t2).unwrap();
-    let chk = backtest::verify_chronology(&ds_t2, &Default::default(), Some(t1)).unwrap();
-    assert!(chk.passed, "{:?}", chk.mismatches);
-
-    // Prospective capture report quantifies $10 contracts cleanly
-    let scr = screen::report(&db.conn).unwrap();
-    assert_eq!(scr["prospective_capture"]["by_feed"]["indicative"]["fits_10_dollar_qualified"], 1);
-    assert_eq!(scr["prospective_capture"]["by_feed"]["indicative"]["selected_fits_10_dollar"], 1);
 }

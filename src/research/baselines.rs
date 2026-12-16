@@ -38,7 +38,7 @@ pub struct PriorDisclosure {
 
 /// Parse an EDGAR `<SEC-DOCUMENT>` submission (or plain HTML/text filing) into
 /// normalized text parts while preserving table rows, currency, scale, negation,
-/// percentages, and date ranges. Skips binary/encoded payloads.
+/// percentages, and date ranges. Skips binary, encoded, and XBRL taxonomy payloads.
 pub fn parse_sec_submission(raw: &[u8]) -> Vec<SecDocumentPart> {
     let lossy = String::from_utf8_lossy(raw);
     if !lossy.contains("<DOCUMENT>") {
@@ -59,13 +59,39 @@ pub fn parse_sec_submission(raw: &[u8]) -> Vec<SecDocumentPart> {
     for block in lossy.split("<DOCUMENT>").skip(1) {
         let doc_type = tag_line_value(block, "<TYPE>").unwrap_or_default();
         let upper_type = doc_type.to_ascii_uppercase();
-        if matches!(
-            upper_type.as_str(),
-            "GRAPHIC" | "ZIP" | "EXCEL" | "PDF" | "BINARY"
-        ) {
+        if upper_type.starts_with("EX-101")
+            || matches!(
+                upper_type.as_str(),
+                "GRAPHIC"
+                    | "ZIP"
+                    | "EXCEL"
+                    | "PDF"
+                    | "BINARY"
+                    | "XML"
+                    | "JSON"
+                    | "JS"
+                    | "CSS"
+                    | "XSD"
+            )
+        {
             continue;
         }
         let filename = tag_line_value(block, "<FILENAME>").unwrap_or_default();
+        let low_file = filename.to_ascii_lowercase();
+        if low_file.ends_with(".xml")
+            || low_file.ends_with(".xsd")
+            || low_file.ends_with(".json")
+            || low_file.ends_with(".js")
+            || low_file.ends_with(".css")
+            || low_file.ends_with(".zip")
+            || low_file.ends_with(".pdf")
+            || low_file.ends_with(".xlsx")
+            || low_file.ends_with(".gif")
+            || low_file.ends_with(".jpg")
+            || low_file.ends_with(".png")
+        {
+            continue;
+        }
         let description = tag_line_value(block, "<DESCRIPTION>").unwrap_or_default();
         let Some((_, after_text)) = block.split_once("<TEXT>") else {
             continue;
@@ -103,7 +129,11 @@ fn decode_entities(s: &str) -> String {
         .replace("&lt;", "<")
         .replace("&gt;", ">")
         .replace("&quot;", "\"")
+        .replace("&apos;", "'")
         .replace("&#39;", "'")
+        .replace("&#36;", "$")
+        .replace("&#37;", "%")
+        .replace("&#44;", ",")
         .replace("&rsquo;", "'")
         .replace("&#8217;", "'")
         .replace("&ldquo;", "\"")
@@ -137,12 +167,11 @@ fn is_recurring_header_footer(line: &str) -> bool {
 /// separators, currency, scale words, percentages, negation, and date ranges.
 pub fn clean_sec_markup(raw: &str) -> String {
     let mut with_breaks = String::with_capacity(raw.len().min(512_000));
-    let mut chars = raw.chars().peekable();
     let mut in_tag = false;
     let mut tag_buf = String::new();
     let mut skip_block = false;
 
-    while let Some(ch) = chars.next() {
+    for ch in raw.chars() {
         if !in_tag {
             if ch == '<' {
                 in_tag = true;
@@ -150,12 +179,27 @@ pub fn clean_sec_markup(raw: &str) -> String {
             } else if !skip_block {
                 with_breaks.push(ch);
             }
-        } else if ch == '>' {
+            continue;
+        }
+        // Only valid markup tags begin immediately with `[a-zA-Z/?!]`; otherwise keep literal '<'.
+        if tag_buf.is_empty() && !(ch.is_ascii_alphabetic() || matches!(ch, '/' | '?' | '!')) {
             in_tag = false;
-            let low = tag_buf.trim().to_ascii_lowercase();
+            if !skip_block {
+                with_breaks.push('<');
+                with_breaks.push(ch);
+            }
+            continue;
+        }
+        if ch == '>' {
+            in_tag = false;
+            let trimmed_tag = tag_buf.trim();
+            let self_closing = trimmed_tag.ends_with('/');
+            let low = trimmed_tag.trim_end_matches('/').trim().to_ascii_lowercase();
             let tag_name = low.split_whitespace().next().unwrap_or("");
             if tag_name == "script" || tag_name == "style" || tag_name == "ix:header" {
-                skip_block = true;
+                if !self_closing {
+                    skip_block = true;
+                }
             } else if tag_name == "/script" || tag_name == "/style" || tag_name == "/ix:header" {
                 skip_block = false;
             } else if !skip_block {
@@ -183,9 +227,22 @@ pub fn clean_sec_markup(raw: &str) -> String {
                     with_breaks.push_str(" | ");
                 }
             }
-        } else if tag_buf.len() < 128 {
+        } else if tag_buf.len() >= 512 {
+            // Unclosed `<` in plain prose: flush literal content so remainder isn't lost.
+            in_tag = false;
+            if !skip_block {
+                with_breaks.push('<');
+                with_breaks.push_str(&tag_buf);
+                with_breaks.push(ch);
+            }
+            tag_buf.clear();
+        } else {
             tag_buf.push(ch);
         }
+    }
+    if in_tag && !skip_block {
+        with_breaks.push('<');
+        with_breaks.push_str(&tag_buf);
     }
 
     let decoded = decode_entities(&with_breaks);
@@ -243,20 +300,44 @@ pub fn changed_token_fraction(prior: &str, current: &str) -> f64 {
 }
 
 /// Extract dollar-denominated numbers respecting scale multipliers
-/// (`thousand`, `million`/`m`, `billion`/`b`).
+/// (`thousand`, `million`/`m`, `billion`/`b`), including trailing periods (`$11M.`)
+/// and table-cell separated currency (`$ | 11.0 million`).
 pub fn extract_dollar_amounts_usd(text: &str) -> Vec<f64> {
     let tokens: Vec<&str> = text.split_whitespace().collect();
     let mut amounts = Vec::new();
-    for (idx, &tok) in tokens.iter().enumerate() {
-        let t = tok.trim_matches(|c: char| ",;:()[]\"'".contains(c));
-        let Some(after_dollar) = t
-            .strip_prefix('$')
+    let mut idx = 0usize;
+    while idx < tokens.len() {
+        let t = tokens[idx].trim_matches(|c: char| ",;:()[]\"'.".contains(c));
+        let (after_dollar, num_idx) = if let Some(rest) = t
+            .strip_prefix("US$")
             .or_else(|| t.strip_prefix("USD"))
-            .or_else(|| t.strip_prefix("US$"))
-        else {
+            .or_else(|| t.strip_prefix('$'))
+        {
+            if rest.is_empty() {
+                let next_i = if tokens.get(idx + 1) == Some(&"|") {
+                    idx + 2
+                } else {
+                    idx + 1
+                };
+                let Some(next_tok) = tokens.get(next_i) else {
+                    idx += 1;
+                    continue;
+                };
+                let trimmed = next_tok.trim_matches(|c: char| ",;:()[]\"'.".contains(c));
+                if !trimmed.starts_with(|c: char| c.is_ascii_digit()) {
+                    idx += 1;
+                    continue;
+                }
+                (trimmed, next_i)
+            } else {
+                (rest, idx)
+            }
+        } else {
+            idx += 1;
             continue;
         };
-        let mut num_part = after_dollar.trim_start_matches('$');
+
+        let mut num_part = after_dollar.trim_start_matches('$').trim_end_matches('.');
         let mut inline_mult = 1.0_f64;
         if let Some(s) = num_part.strip_suffix('B').or_else(|| num_part.strip_suffix('b')) {
             num_part = s;
@@ -268,25 +349,31 @@ pub fn extract_dollar_amounts_usd(text: &str) -> Vec<f64> {
             num_part = s;
             inline_mult = 1_000.0;
         }
-        let cleaned = num_part.replace(',', "").trim_end_matches('.').to_string();
+        let cleaned = num_part.replace(',', "");
         let Ok(val) = cleaned.parse::<f64>() else {
+            idx += 1;
             continue;
         };
         if !val.is_finite() || val < 0.0 {
+            idx += 1;
             continue;
         }
         let mut mult = inline_mult;
+        let mut consumed = num_idx;
         if mult == 1.0 {
-            if let Some(next) = tokens.get(idx + 1) {
+            if let Some(next) = tokens.get(num_idx + 1) {
                 let nlow = next
                     .trim_matches(|c: char| ",.;:()[]\"'".contains(c))
                     .to_ascii_lowercase();
                 if nlow.starts_with("billion") {
                     mult = 1_000_000_000.0;
+                    consumed = num_idx + 1;
                 } else if nlow.starts_with("million") {
                     mult = 1_000_000.0;
+                    consumed = num_idx + 1;
                 } else if nlow.starts_with("thousand") {
                     mult = 1_000.0;
+                    consumed = num_idx + 1;
                 }
             }
         }
@@ -294,12 +381,32 @@ pub fn extract_dollar_amounts_usd(text: &str) -> Vec<f64> {
         if scaled.is_finite() {
             amounts.push(scaled);
         }
+        idx = consumed + 1;
     }
     amounts
 }
 
 fn contains_any(haystack_low: &str, needles: &[&str]) -> bool {
     needles.iter().any(|n| haystack_low.contains(n))
+}
+
+fn contains_word(haystack_low: &str, needle_low: &str) -> bool {
+    if needle_low.is_empty() {
+        return false;
+    }
+    let bytes = haystack_low.as_bytes();
+    let mut start = 0usize;
+    while let Some(pos) = haystack_low[start..].find(needle_low) {
+        let abs = start + pos;
+        let end = abs + needle_low.len();
+        let left_ok = abs == 0 || !bytes[abs - 1].is_ascii_alphanumeric();
+        let right_ok = end == bytes.len() || !bytes[end].is_ascii_alphanumeric();
+        if left_ok && right_ok {
+            return true;
+        }
+        start = abs + 1;
+    }
+    false
 }
 
 fn max_sentence_amounts_for_keywords(text: &str, keywords: &[&str]) -> Vec<f64> {
@@ -380,6 +487,8 @@ pub struct LitigationBaseline {
     pub control_first_gap: Option<f64>,
     pub concurrent_earnings: bool,
     pub matched_span: Option<String>,
+    #[serde(default, skip_serializing)]
+    pub full_span: String,
 }
 
 fn extract_litigation_span(form: &str, items: &[String], parts: &[SecDocumentPart]) -> (bool, Vec<String>, String) {
@@ -396,8 +505,9 @@ fn extract_litigation_span(form: &str, items: &[String], parts: &[SecDocumentPar
         let up_type = part.doc_type.to_ascii_uppercase();
         let is_exhibit = up_type.starts_with("EX-");
         let lines: Vec<&str> = part.text.lines().collect();
+        let mut keep = vec![false; lines.len()];
 
-        if base_form == "8-K" || is_exhibit {
+        if base_form == "8-K" || base_form == "FILING" {
             for (idx, line) in lines.iter().enumerate() {
                 let low = line.to_ascii_lowercase();
                 for &item in &target_8k_items {
@@ -421,15 +531,26 @@ fn extract_litigation_span(form: &str, items: &[String], parts: &[SecDocumentPar
                     || low.contains("injunction")
                 {
                     let end = (idx + 24).min(lines.len());
-                    excerpts.push(lines[idx..end].join("\n"));
+                    for flag in &mut keep[idx..end] {
+                        *flag = true;
+                    }
                 }
             }
         }
-        if base_form == "10-Q" || base_form == "10-K" {
+        if (base_form == "10-Q" || base_form == "10-K") && !is_exhibit {
             for (idx, line) in lines.iter().enumerate() {
                 let low = line.to_ascii_lowercase();
+                if low.contains("...") || low.contains(". . .") {
+                    continue;
+                }
+                let prev_low = idx
+                    .checked_sub(1)
+                    .and_then(|p| lines.get(p))
+                    .map(|s| s.to_ascii_lowercase())
+                    .unwrap_or_default();
                 let is_10q_item1 = base_form == "10-Q"
-                    && (low.contains("part ii") && low.contains("item 1")
+                    && (((low.contains("part ii") || prev_low.contains("part ii"))
+                        && contains_word(&low, "item 1"))
                         || low == "item 1. legal proceedings"
                         || low.starts_with("item 1. legal"));
                 let is_10k_item3 = base_form == "10-K"
@@ -444,9 +565,19 @@ fn extract_litigation_span(form: &str, items: &[String], parts: &[SecDocumentPar
                         matched_items.push(tag.to_string());
                     }
                     let end = (idx + 35).min(lines.len());
-                    excerpts.push(lines[idx..end].join("\n"));
+                    for flag in &mut keep[idx..end] {
+                        *flag = true;
+                    }
                 }
             }
+        }
+        let part_lines: Vec<&str> = lines
+            .into_iter()
+            .enumerate()
+            .filter_map(|(i, l)| keep[i].then_some(l))
+            .collect();
+        if !part_lines.is_empty() {
+            excerpts.push(part_lines.join("\n"));
         }
     }
 
@@ -495,13 +626,16 @@ fn resolve_party_and_role(
     span_low: &str,
     input: &LitigationBaselineInput,
 ) -> (bool, Option<String>, Option<String>) {
-    let mut identifiers: Vec<String> = vec![
-        input.ticker.to_ascii_lowercase(),
-        input.cik.trim_start_matches('0').to_ascii_lowercase(),
-    ];
-    if !input.issuer_name.trim().is_empty() {
-        identifiers.push(input.issuer_name.to_ascii_lowercase());
+    let mut identifiers: Vec<String> = Vec::new();
+    let ticker_low = input.ticker.trim().to_ascii_lowercase();
+    if !ticker_low.is_empty() {
+        identifiers.push(ticker_low);
     }
+    if !input.issuer_name.trim().is_empty() {
+        identifiers.push(input.issuer_name.trim().to_ascii_lowercase());
+    }
+    let cik_padded = format!("{:0>10}", input.cik.trim()).to_ascii_lowercase();
+    let cik_trimmed = input.cik.trim().trim_start_matches('0').to_ascii_lowercase();
     let aliases: Vec<String> = input
         .aliases
         .iter()
@@ -515,11 +649,19 @@ fn resolve_party_and_role(
         .filter(|s| !s.is_empty())
         .collect();
 
-    let sub_match = subs.iter().any(|s| span_low.contains(s));
-    let issuer_match = identifiers
-        .iter()
-        .chain(aliases.iter())
-        .any(|id| !id.is_empty() && span_low.contains(id));
+    let sub_match = subs.iter().any(|s| contains_word(span_low, s));
+    let cik_match = (!cik_padded.is_empty()
+        && cik_padded != "0000000000"
+        && contains_word(span_low, &cik_padded))
+        || (!cik_trimmed.is_empty()
+            && (contains_word(span_low, &format!("cik {cik_trimmed}"))
+                || contains_word(span_low, &format!("cik: {cik_trimmed}"))
+                || contains_word(span_low, &format!("cik #{cik_trimmed}"))));
+    let issuer_match = cik_match
+        || identifiers
+            .iter()
+            .chain(aliases.iter())
+            .any(|id| contains_word(span_low, id));
 
     let ambiguous_shell = contains_any(
         span_low,
@@ -538,27 +680,29 @@ fn resolve_party_and_role(
         );
     }
 
-    let role = if span_low.contains("guarantor") {
-        "guarantor"
-    } else if sub_match && !issuer_match {
-        "subsidiary"
-    } else if contains_any(
+    let is_plaintiff = contains_any(
+        span_low,
+        &["as plaintiff", "brought suit", "filed suit against", "claims brought by"],
+    );
+    let is_defendant = contains_any(
         span_low,
         &[
             "named as a defendant",
             "as defendant",
             "complaint against",
             "filed against",
-            "judgment against",
             "injunction against",
             "claims against",
         ],
-    ) {
+    ) || (contains_any(span_low, &["judgment against", "verdict against"]) && !is_plaintiff);
+
+    let role = if span_low.contains("guarantor") {
+        "guarantor"
+    } else if sub_match && !issuer_match {
+        "subsidiary"
+    } else if is_defendant {
         "defendant"
-    } else if contains_any(
-        span_low,
-        &["as plaintiff", "brought suit", "filed suit against"],
-    ) {
+    } else if is_plaintiff {
         "plaintiff"
     } else {
         "issuer"
@@ -621,25 +765,56 @@ pub fn evaluate_litigation_baseline(input: &LitigationBaselineInput) -> Litigati
             control_first_gap: input.first_tradable_gap,
             concurrent_earnings: input.concurrent_earnings,
             matched_span: None,
+            full_span: String::new(),
         };
     }
 
     let (entity_resolved, issuer_role, quarantined_reason) =
         resolve_party_and_role(&span_low, input);
 
-    let posture = if span_low.contains("stay") && span_low.contains("court") {
+    let pending_appeal = contains_any(
+        &span_low,
+        &["pending appeal", "filed a notice of appeal", "on appeal", "appellate stay"],
+    );
+    let stay_order = contains_any(
+        &span_low,
+        &[
+            "stay of proceedings",
+            "stay of litigation",
+            "motion to stay",
+            "granted a stay",
+            "stayed pending",
+            "appellate stay",
+        ],
+    ) && span_low.contains("court");
+    let posture = if stay_order {
         "stay"
-    } else if span_low.contains("appeal") {
+    } else if pending_appeal || contains_word(&span_low, "appealing") {
         "appeal"
-    } else if span_low.contains("settlement") || span_low.contains("settled") {
+    } else if contains_word(&span_low, "settlement") || contains_word(&span_low, "settled") {
         "settlement"
-    } else if span_low.contains("judgment") || span_low.contains("verdict") || span_low.contains("awarded") {
+    } else if contains_word(&span_low, "judgment")
+        || contains_word(&span_low, "verdict")
+        || contains_word(&span_low, "awarded")
+    {
         "judgment"
-    } else if span_low.contains("injunction") || span_low.contains("restraining order") {
+    } else if contains_word(&span_low, "injunction") || span_low.contains("restraining order") {
         "injunction"
-    } else if span_low.contains("partial ruling") || span_low.contains("summary judgment") || span_low.contains("order") {
+    } else if contains_any(
+        &span_low,
+        &[
+            "partial ruling",
+            "summary judgment",
+            "court order",
+            "entered an order",
+            "issued an order",
+            "ordered to pay",
+            "preliminary order",
+            "final order",
+        ],
+    ) {
         "partial_ruling"
-    } else if span_low.contains("motion") {
+    } else if contains_word(&span_low, "motion") {
         "motion"
     } else if !debt_covenant_terms.is_empty() {
         "debt_amendment"
@@ -675,10 +850,6 @@ pub fn evaluate_litigation_baseline(input: &LitigationBaselineInput) -> Litigati
         && !span_low.contains("not yet operative")
         && !span_low.contains("proposed only");
 
-    let pending_appeal = contains_any(
-        &span_low,
-        &["pending appeal", "filed a notice of appeal", "on appeal", "appellate stay"],
-    );
     let unresolved_coverage = contains_any(
         &span_low,
         &[
@@ -847,6 +1018,7 @@ pub fn evaluate_litigation_baseline(input: &LitigationBaselineInput) -> Litigati
         control_first_gap: input.first_tradable_gap,
         concurrent_earnings: input.concurrent_earnings,
         matched_span: Some(span.chars().take(600).collect()),
+        full_span: span.chars().take(32_000).collect(),
     }
 }
 
@@ -948,6 +1120,43 @@ const FOOTNOTE_TOPICS: &[(&str, &[&str])] = &[
     ),
 ];
 
+fn is_toc_or_cross_ref(line: &str, low: &str) -> bool {
+    if low.contains("...") || low.contains(". . .") || low.contains("see note ") {
+        return true;
+    }
+    if line.contains('|')
+        && (low.contains("(note ")
+            || low.ends_with("| -")
+            || low.ends_with("| —")
+            || low.contains("| — |"))
+    {
+        return true;
+    }
+    false
+}
+
+fn is_section_boundary(line: &str, low: &str) -> bool {
+    if line.len() <= 100 && low.starts_with("note ") {
+        return true;
+    }
+    matches_prefix_boundary(
+        low,
+        &[
+            "item 1a.",
+            "item 2.",
+            "item 3.",
+            "item 4.",
+            "item 7.",
+            "item 8.",
+            "signatures",
+        ],
+    )
+}
+
+fn matches_prefix_boundary(low: &str, prefixes: &[&str]) -> bool {
+    prefixes.iter().any(|p| low.starts_with(p))
+}
+
 fn extract_footnote_sections(raw_text: &str) -> BTreeMap<String, (String, String)> {
     let parts = parse_sec_submission(raw_text.as_bytes());
     let joined = if parts.is_empty() {
@@ -960,13 +1169,16 @@ fn extract_footnote_sections(raw_text: &str) -> BTreeMap<String, (String, String
             .join("\n")
     };
     let lines: Vec<&str> = joined.lines().collect();
-    let mut map: BTreeMap<String, (String, Vec<String>)> = BTreeMap::new();
+    let mut map: BTreeMap<String, (String, bool, Vec<String>)> = BTreeMap::new();
     let mut active_topic: Option<String> = None;
 
     for line in lines {
         let low = line.to_ascii_lowercase();
+        if is_toc_or_cross_ref(line, &low) {
+            continue;
+        }
         let mut matched_topic = None;
-        if line.len() <= 160 {
+        if line.len() <= 160 && !line.contains('|') {
             for &(topic, kws) in FOOTNOTE_TOPICS {
                 if contains_any(&low, kws) {
                     matched_topic = Some(topic.to_string());
@@ -975,42 +1187,53 @@ fn extract_footnote_sections(raw_text: &str) -> BTreeMap<String, (String, String
             }
         }
         if let Some(topic) = matched_topic {
+            let is_formal_note = low.starts_with("note ") || low.starts_with("footnote ");
             active_topic = Some(topic.clone());
-            map.entry(topic)
-                .or_insert_with(|| (line.to_string(), Vec::new()))
-                .1
-                .push(line.to_string());
+            match map.get_mut(&topic) {
+                Some((head, was_formal, buf)) if is_formal_note && !*was_formal => {
+                    *head = line.to_string();
+                    *was_formal = true;
+                    buf.clear();
+                    buf.push(line.to_string());
+                }
+                Some((_, _, buf)) => {
+                    if buf.len() < 120 {
+                        buf.push(line.to_string());
+                    }
+                }
+                None => {
+                    map.insert(topic, (line.to_string(), is_formal_note, vec![line.to_string()]));
+                }
+            }
             continue;
         }
         if let Some(topic) = &active_topic {
-            // Stop at next top-level Note heading that is outside focus topics
-            if (low.starts_with("note ") && line.len() <= 90)
-                || low.starts_with("item 2.")
-                || low.starts_with("item 3.")
-            {
+            if is_section_boundary(line, &low) {
                 active_topic = None;
                 continue;
             }
-            if let Some(entry) = map.get_mut(topic) {
-                if entry.1.len() < 40 {
-                    entry.1.push(line.to_string());
+            if let Some((_, _, buf)) = map.get_mut(topic) {
+                if buf.len() < 120 {
+                    buf.push(line.to_string());
                 }
             }
-        } else {
+        } else if !line.contains('|') {
             // Single-paragraph disclosures without formal Note headings
             for &(topic, kws) in FOOTNOTE_TOPICS {
                 if contains_any(&low, kws) {
-                    map.entry(topic.to_string())
-                        .or_insert_with(|| (topic.to_string(), Vec::new()))
-                        .1
-                        .push(line.to_string());
+                    let entry = map
+                        .entry(topic.to_string())
+                        .or_insert_with(|| (topic.to_string(), false, Vec::new()));
+                    if entry.2.len() < 120 {
+                        entry.2.push(line.to_string());
+                    }
                 }
             }
         }
     }
 
     map.into_iter()
-        .map(|(k, (h, ls))| (k, (h, ls.join("\n"))))
+        .map(|(k, (h, _, ls))| (k, (h, ls.join("\n"))))
         .collect()
 }
 
@@ -1027,15 +1250,41 @@ fn align_table_rows(prior: &str, current: &str) -> usize {
     prior_keys.intersection(&cur_keys).count()
 }
 
+fn has_affirmed_phrase(text_low: &str, phrase: &str, negations: &[&str]) -> bool {
+    let mut start = 0usize;
+    while let Some(pos) = text_low[start..].find(phrase) {
+        let abs = start + pos;
+        let window_start = abs.saturating_sub(28);
+        // Safe slice backward to UTF-8 boundary
+        let mut ws = window_start;
+        while ws > 0 && !text_low.is_char_boundary(ws) {
+            ws -= 1;
+        }
+        let prefix = &text_low[ws..abs];
+        if !negations.iter().any(|neg| prefix.contains(neg)) {
+            return true;
+        }
+        start = abs + phrase.len();
+    }
+    false
+}
+
 fn detect_wording_shifts(prior_low: &str, cur_low: &str) -> Vec<String> {
     let mut shifts = Vec::new();
-    let had_remote = prior_low.contains("remote");
-    let had_rp = prior_low.contains("reasonably possible");
-    let had_prob = prior_low.contains("probable");
-    let has_rp = cur_low.contains("reasonably possible");
-    let has_prob = cur_low.contains("probable");
-    let has_accrued = contains_any(cur_low, &["accrued", "recorded a reserve", "recorded an accrual"]);
-    let had_accrued = contains_any(prior_low, &["accrued", "recorded a reserve", "recorded an accrual"]);
+    let neg_prob = ["not ", "neither ", "nor ", "no longer ", "cannot "];
+    let neg_acc = ["not ", "no ", "neither ", "did not ", "has not ", "have not "];
+
+    let had_remote = has_affirmed_phrase(prior_low, "remote", &neg_prob);
+    let had_rp = has_affirmed_phrase(prior_low, "reasonably possible", &neg_prob);
+    let had_prob = has_affirmed_phrase(prior_low, "probable", &neg_prob);
+    let has_rp = has_affirmed_phrase(cur_low, "reasonably possible", &neg_prob);
+    let has_prob = has_affirmed_phrase(cur_low, "probable", &neg_prob);
+    let has_accrued = ["accrued", "recorded a reserve", "recorded an accrual"]
+        .iter()
+        .any(|p| has_affirmed_phrase(cur_low, p, &neg_acc));
+    let had_accrued = ["accrued", "recorded a reserve", "recorded an accrual"]
+        .iter()
+        .any(|p| has_affirmed_phrase(prior_low, p, &neg_acc));
 
     if had_remote && has_rp && !had_rp {
         shifts.push("remote->reasonably_possible".into());
@@ -1046,7 +1295,9 @@ fn detect_wording_shifts(prior_low: &str, cur_low: &str) -> Vec<String> {
     if !had_accrued && has_accrued && (had_rp || has_prob) {
         shifts.push("probable->accrued".into());
     }
-    if !prior_low.contains("substantial doubt") && cur_low.contains("substantial doubt") {
+    if !has_affirmed_phrase(prior_low, "substantial doubt", &neg_acc)
+        && has_affirmed_phrase(cur_low, "substantial doubt", &neg_acc)
+    {
         shifts.push("going_concern_substantial_doubt_added".into());
     }
     shifts
@@ -1074,21 +1325,44 @@ fn find_removed_paragraphs(prior: &str, current: &str) -> Vec<String> {
 }
 
 fn extract_reserve_or_accrual_usd(text: &str) -> Option<f64> {
-    let tagged = max_sentence_amounts_for_keywords(
-        text,
-        &[
-            "accrual",
-            "accrued",
-            "reserve",
-            "loss contingency",
-            "litigation liability",
-            "estimated loss",
-        ],
-    );
-    tagged
-        .into_iter()
-        .reduce(f64::max)
-        .or_else(|| extract_dollar_amounts_usd(text).into_iter().reduce(f64::max))
+    let mut amounts = Vec::new();
+    for sentence in text.split(['.', ';', '\n']) {
+        let low = sentence.to_ascii_lowercase();
+        let has_kw = contains_any(
+            &low,
+            &[
+                "accrual",
+                "accrued",
+                "reserve",
+                "loss contingency",
+                "litigation liability",
+                "estimated loss",
+            ],
+        );
+        if !has_kw {
+            continue;
+        }
+        let negated = contains_any(
+            &low,
+            &[
+                "no accrual",
+                "no reserve",
+                "not accrued",
+                "did not accrue",
+                "has not accrued",
+                "have not accrued",
+                "no material accrual",
+                "none accrued",
+                "not recorded an accrual",
+                "not recorded a reserve",
+            ],
+        );
+        if negated {
+            continue;
+        }
+        amounts.extend(extract_dollar_amounts_usd(sentence));
+    }
+    amounts.into_iter().reduce(f64::max)
 }
 
 /// Evaluate Section 4C footnote changes against prior comparable and same-period-last-year filings.
@@ -1180,6 +1454,19 @@ pub fn evaluate_footnote_baseline(input: &FootnoteBaselineInput) -> FootnoteBase
         for s in &shifts {
             if !all_shifts.contains(s) {
                 all_shifts.push(s.clone());
+            }
+        }
+        if let Some((_, yoy_body)) = prior_yoy_secs.get(&topic) {
+            if prior_comp_secs.contains_key(&topic) {
+                for ys in detect_wording_shifts(
+                    &yoy_body.to_ascii_lowercase(),
+                    &cur_body.to_ascii_lowercase(),
+                ) {
+                    let tagged = format!("yoy:{ys}");
+                    if !all_shifts.contains(&tagged) {
+                        all_shifts.push(tagged);
+                    }
+                }
             }
         }
         let removed = find_removed_paragraphs(prior_body, cur_body);
@@ -1408,6 +1695,18 @@ pub fn parse_companyfacts_gaap_eps(facts_json: &Value, as_of: i64) -> Vec<Quarte
     by_end.into_values().collect()
 }
 
+fn parse_filed_timestamp(filed_str: &str) -> Option<i64> {
+    DateTime::parse_from_rfc3339(filed_str)
+        .map(|d| d.timestamp())
+        .ok()
+        .or_else(|| {
+            parse_date(filed_str)
+                .ok()
+                .and_then(|d| d.succ_opt().unwrap_or(d).and_hms_opt(4, 0, 0))
+                .map(|ndt| ndt.and_utc().timestamp())
+        })
+}
+
 fn parse_standalone_fact(item: &Value, as_of: i64) -> Option<(NaiveDate, NaiveDate, i64, f64)> {
     let start = parse_date(item["start"].as_str()?).ok()?;
     let end = parse_date(item["end"].as_str()?).ok()?;
@@ -1416,15 +1715,7 @@ fn parse_standalone_fact(item: &Value, as_of: i64) -> Option<(NaiveDate, NaiveDa
         return None;
     }
     let filed_str = item["filed"].as_str()?;
-    let filed_ts = DateTime::parse_from_rfc3339(filed_str)
-        .map(|d| d.timestamp())
-        .ok()
-        .or_else(|| {
-            parse_date(filed_str)
-                .ok()
-                .and_then(|d| d.and_hms_opt(22, 0, 0))
-                .map(|ndt| ndt.and_utc().timestamp())
-        })?;
+    let filed_ts = parse_filed_timestamp(filed_str)?;
     if filed_ts > as_of {
         return None;
     }
@@ -1540,8 +1831,9 @@ pub fn parse_earnings_release_8k(raw_text: &str) -> EarningsReleaseExtract {
     };
     let low = full.to_ascii_lowercase();
     let has_item_2_02 = low.contains("item 2.02") || low.contains("results of operations and financial condition");
-    let mentions_gaap = low.contains("gaap") && !low.contains("non-gaap only");
     let mentions_non_gaap = low.contains("non-gaap") || low.contains("adjusted eps");
+    let without_non_gaap = low.replace("non-gaap", " ");
+    let mentions_gaap = contains_word(&without_non_gaap, "gaap");
 
     let guidance_change = if contains_any(
         &low,
@@ -1729,6 +2021,8 @@ pub struct BaselineDocumentFinding {
     pub abstained: bool,
     pub requires_manual_review: bool,
     pub summary: String,
+    #[serde(default, skip_serializing)]
+    pub security_targets: Vec<(String, String)>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -1745,19 +2039,91 @@ pub struct BaselineStudyReport {
     pub findings: Vec<BaselineDocumentFinding>,
 }
 
+fn resolve_members_for_cik_at(
+    c: &rusqlite::Connection,
+    cik: &str,
+    as_of: i64,
+) -> R<Vec<crate::archive_schema::Member>> {
+    let mut from_map = BTreeMap::<String, (i64, crate::archive_schema::Member)>::new();
+    if let Ok(mut stmt) = c.prepare(
+        "SELECT security_id, cik, class, ticker, sector, size_group, aliases, subsidiaries, known_at
+         FROM issuer_map
+         WHERE cik=?1 AND known_at<=?2 AND effective_from<=?2 AND (effective_to IS NULL OR ?2<effective_to)
+         ORDER BY known_at DESC",
+    ) {
+        if let Ok(rows) = stmt.query_map(rusqlite::params![cik, as_of], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, i64>(8)?,
+                crate::archive_schema::Member {
+                    cik: r.get(1)?,
+                    ticker: r.get(3)?,
+                    sector: r.get(4)?,
+                    size: r.get(5)?,
+                    class: r.get(2)?,
+                    aliases: r.get(6)?,
+                    subsidiaries: r.get(7)?,
+                },
+            ))
+        }) {
+            for row in rows.flatten() {
+                from_map.entry(row.0).or_insert((row.1, row.2));
+            }
+        }
+    }
+    if !from_map.is_empty() {
+        let mut members: Vec<_> = from_map.into_values().map(|(_, m)| m).collect();
+        members.sort_by(|a, b| a.ticker.cmp(&b.ticker));
+        return Ok(members);
+    }
+    let book: Vec<_> = crate::archive_schema::book_at(c, as_of)?
+        .into_iter()
+        .filter(|m| m.cik == cik)
+        .collect();
+    Ok(book)
+}
+
+fn load_causal_splits(c: &rusqlite::Connection, as_of: i64) -> Vec<crate::backtest::CorporateAction> {
+    let mut out = Vec::new();
+    let Ok(mut stmt) = c.prepare("SELECT body FROM actions WHERE known<=?1 ORDER BY known, id") else {
+        return out;
+    };
+    let Ok(rows) = stmt.query_map([as_of], |r| r.get::<_, String>(0)) else {
+        return out;
+    };
+    for raw in rows.flatten() {
+        if let Ok(act) = serde_json::from_str::<crate::backtest::CorporateAction>(&raw) {
+            if act.known_at.unwrap_or(act.effective_at) <= as_of
+                && matches!(act.kind.as_str(), "split" | "forward_split" | "reverse_split")
+            {
+                out.push(act);
+            }
+        }
+    }
+    out
+}
+
+fn split_ratio_from_action(a: &crate::backtest::CorporateAction) -> Option<f64> {
+    if let Some(f) = a.factor.filter(|&x| x.is_finite() && x > 0.0) {
+        return Some(f);
+    }
+    let note_val: Value = serde_json::from_str(&a.note).ok()?;
+    let new_r = note_val["new_rate"].as_f64().or_else(|| note_val["new_rate"].as_str()?.parse().ok())?;
+    let old_r = note_val["old_rate"].as_f64().or_else(|| note_val["old_rate"].as_str()?.parse().ok())?;
+    if new_r.is_finite() && old_r.is_finite() && new_r > 0.0 && old_r > 0.0 {
+        Some(new_r / old_r)
+    } else {
+        None
+    }
+}
+
 /// Scan archived SEC documents, issuer mappings, company facts, and causal stock
 /// samples in SQLite up to `as_of` and compute Litigation, Footnote, and Earnings
 /// baselines without modifying verification status or Alpaca Paper tables.
 pub fn evaluate_workspace(c: &rusqlite::Connection, as_of: i64) -> R<BaselineStudyReport> {
-    let book = crate::archive_schema::book_at(c, as_of)?;
-    let mut member_by_cik: BTreeMap<String, crate::archive_schema::Member> = BTreeMap::new();
-    for m in book {
-        member_by_cik.entry(m.cik.clone()).or_insert(m);
-    }
-
     let mut stmt = c
         .prepare(
-            "SELECT d.k, d.hash, d.retrieved, d.parsed, f.t, f.v, d.raw
+            "SELECT d.k, d.hash, d.retrieved, d.parsed, f.t, f.v
              FROM documents d JOIN filings f USING(k)
              WHERE f.t > 0 AND f.t <= d.retrieved AND d.retrieved <= d.parsed AND d.parsed <= ?1
              ORDER BY d.retrieved ASC, d.k ASC",
@@ -1765,17 +2131,15 @@ pub fn evaluate_workspace(c: &rusqlite::Connection, as_of: i64) -> R<BaselineStu
         .map_err(crate::store::err)?;
     let mut rows = stmt.query([as_of]).map_err(crate::store::err)?;
 
-    struct DocRec {
+    struct DocMeta {
         key: String,
         hash: String,
         cik: String,
         form: String,
         items: Vec<String>,
         usable_at: i64,
-        raw_text: String,
     }
-    let mut by_cik: BTreeMap<String, Vec<DocRec>> = BTreeMap::new();
-    let mut documents_scanned = 0usize;
+    let mut by_cik: BTreeMap<String, Vec<DocMeta>> = BTreeMap::new();
 
     while let Some(r) = rows.next().map_err(crate::store::err)? {
         let key: String = r.get(0).map_err(crate::store::err)?;
@@ -1784,10 +2148,6 @@ pub fn evaluate_workspace(c: &rusqlite::Connection, as_of: i64) -> R<BaselineStu
         let parsed: i64 = r.get(3).map_err(crate::store::err)?;
         let seen: i64 = r.get(4).map_err(crate::store::err)?;
         let meta_raw: String = r.get(5).map_err(crate::store::err)?;
-        let bytes: Vec<u8> = r.get(6).map_err(crate::store::err)?;
-        if crate::ops::digest(&bytes) != hash {
-            continue;
-        }
         let meta: Value = serde_json::from_str(&meta_raw).unwrap_or(Value::Null);
         let accepted = meta["accepted"]
             .as_str()
@@ -1811,21 +2171,23 @@ pub fn evaluate_workspace(c: &rusqlite::Connection, as_of: i64) -> R<BaselineStu
                     .collect()
             })
             .unwrap_or_default();
-        documents_scanned += 1;
-        by_cik.entry(cik).or_default().push(DocRec {
+        by_cik.entry(cik).or_default().push(DocMeta {
             key,
             hash,
             cik: meta["cik"].as_str().unwrap_or("").to_string(),
             form,
             items,
             usable_at,
-            raw_text: String::from_utf8_lossy(&bytes).into_owned(),
         });
     }
+    drop(rows);
+    drop(stmt);
+
+    let all_splits = load_causal_splits(c, as_of);
 
     let mut report = BaselineStudyReport {
         as_of,
-        documents_scanned,
+        documents_scanned: 0,
         litigation_evaluated: 0,
         footnote_evaluated: 0,
         earnings_evaluated: 0,
@@ -1838,64 +2200,78 @@ pub fn evaluate_workspace(c: &rusqlite::Connection, as_of: i64) -> R<BaselineStu
 
     for (cik, mut docs) in by_cik {
         docs.sort_by_key(|d| (d.usable_at, d.key.clone()));
-        let member = member_by_cik.get(&cik);
-        let issuer_id = member.map_or_else(|| cik.clone(), |m| m.id());
-        let ticker = member.map_or_else(|| cik.clone(), |m| m.ticker.clone());
-        let aliases: Vec<String> = member
-            .map(|m| {
-                m.aliases
-                    .split(',')
-                    .map(|s| s.trim().to_string())
-                    .filter(|s| !s.is_empty())
-                    .collect()
-            })
-            .unwrap_or_default();
-        let subsidiaries: Vec<String> = member
-            .map(|m| {
-                m.subsidiaries
-                    .split(',')
-                    .map(|s| s.trim().to_string())
-                    .filter(|s| !s.is_empty())
-                    .collect()
-            })
-            .unwrap_or_default();
-
-        // Optional stored SEC Company Facts for this CIK
-        let facts_json: Option<Value> = c
-            .query_row(
-                "SELECT body FROM company_facts WHERE cik=?1 AND retrieved<=?2",
-                rusqlite::params![cik, as_of],
-                |r| r.get::<_, String>(0),
-            )
-            .ok()
-            .and_then(|s| serde_json::from_str(&s).ok());
+        let facts_json = crate::archive_schema::company_facts_at(c, &cik, as_of);
 
         let mut prior_lit_texts: Vec<PriorDisclosure> = Vec::new();
         let mut prior_lit_max: Option<f64> = None;
-        let mut prior_10q_k: Vec<(i64, String)> = Vec::new();
+        // (usable_at, base_form, extracted_footnote_text)
+        let mut prior_10q_k: Vec<(i64, String, String)> = Vec::new();
         let mut prior_release_hashes: Vec<String> = Vec::new();
         let mut prior_disclosed_amounts: Vec<f64> = Vec::new();
 
         for doc in &docs {
+            let bytes: Vec<u8> = match c.query_row(
+                "SELECT raw FROM documents WHERE k=?1",
+                [&doc.key],
+                |r| r.get(0),
+            ) {
+                Ok(b) => b,
+                Err(_) => continue,
+            };
+            if crate::ops::digest(&bytes) != doc.hash {
+                continue;
+            }
+            report.documents_scanned += 1;
+            let raw_text = String::from_utf8_lossy(&bytes).into_owned();
+
+            // Resolve active issuer mapping & all share classes causally at `doc.usable_at`.
+            let members = resolve_members_for_cik_at(c, &cik, doc.usable_at)?;
+            let primary = members.first();
+            let issuer_id = primary.map_or_else(|| cik.clone(), |m| m.id());
+            let ticker = primary.map_or_else(|| cik.clone(), |m| m.ticker.clone());
+            let security_targets: Vec<(String, String)> = if members.is_empty() {
+                vec![(issuer_id.clone(), ticker.clone())]
+            } else {
+                members.iter().map(|m| (m.id(), m.ticker.clone())).collect()
+            };
+            let mut aliases: Vec<String> = Vec::new();
+            let mut subsidiaries: Vec<String> = Vec::new();
+            for m in &members {
+                if m.ticker != ticker && !aliases.contains(&m.ticker) {
+                    aliases.push(m.ticker.clone());
+                }
+                for a in m.aliases.split(',').map(str::trim).filter(|s| !s.is_empty()) {
+                    if !aliases.iter().any(|x| x == a) {
+                        aliases.push(a.to_string());
+                    }
+                }
+                for s in m.subsidiaries.split(',').map(str::trim).filter(|s| !s.is_empty()) {
+                    if !subsidiaries.iter().any(|x| x == s) {
+                        subsidiaries.push(s.to_string());
+                    }
+                }
+            }
+
             let base_form = doc.form.trim_end_matches("/A").to_ascii_uppercase();
             let mkt_cap_usd = causal_workspace_mkt_cap(c, &issuer_id, &ticker, doc.usable_at);
             let lagged_assets_usd = facts_json
                 .as_ref()
                 .and_then(|fj| parse_companyfacts_assets(fj, doc.usable_at));
+
             // 1. Litigation baseline (Section 4A)
             let lit = evaluate_litigation_baseline(&LitigationBaselineInput {
                 issuer_id: issuer_id.clone(),
                 ticker: ticker.clone(),
                 cik: if doc.cik.is_empty() { cik.clone() } else { doc.cik.clone() },
                 issuer_name: ticker.clone(),
-                aliases: aliases.clone(),
-                subsidiaries: subsidiaries.clone(),
+                aliases,
+                subsidiaries,
                 form: doc.form.clone(),
                 items: doc.items.clone(),
                 document_key: doc.key.clone(),
                 document_hash: doc.hash.clone(),
                 usable_at: doc.usable_at,
-                raw_text: doc.raw_text.clone(),
+                raw_text: raw_text.clone(),
                 prior_texts: prior_lit_texts.clone(),
                 prior_exposure_max_usd: prior_lit_max,
                 cash_usd: None,
@@ -1930,12 +2306,13 @@ pub fn evaluate_workspace(c: &rusqlite::Connection, as_of: i64) -> R<BaselineStu
                         "posture={} operative={} beneficiary={} novelty={:.2}",
                         lit.posture, lit.operative, lit.beneficiary, lit.novelty_score
                     ),
+                    security_targets: security_targets.clone(),
                 });
-                if let Some(span) = lit.matched_span.clone() {
+                if !lit.full_span.is_empty() {
                     prior_lit_texts.push(PriorDisclosure {
                         key: doc.key.clone(),
                         usable_at: doc.usable_at,
-                        text: span,
+                        text: lit.full_span,
                         exposure_max_usd: lit.exposure_max_usd,
                         comparator_hash: Some(lit.comparator_hash.clone()),
                     });
@@ -1949,16 +2326,24 @@ pub fn evaluate_workspace(c: &rusqlite::Connection, as_of: i64) -> R<BaselineStu
 
             // 2. Footnotes baseline (Section 4C) on 10-Q / 10-K
             if base_form == "10-Q" || base_form == "10-K" {
-                let prior_comp = prior_10q_k.last().map(|(_, t)| t.clone());
+                let prior_comp = prior_10q_k.last().map(|(_, _, t)| t.clone());
+                let prior_year = prior_10q_k
+                    .iter()
+                    .filter(|(u, pf, _)| {
+                        let delta = doc.usable_at - *u;
+                        (300 * 86400..=430 * 86400).contains(&delta) && *pf == base_form
+                    })
+                    .min_by_key(|(u, _, _)| (doc.usable_at - *u).abs_diff(365 * 86400))
+                    .map(|(_, _, t)| t.clone());
                 let fn_res = evaluate_footnote_baseline(&FootnoteBaselineInput {
                     issuer_id: issuer_id.clone(),
                     ticker: ticker.clone(),
                     form: doc.form.clone(),
                     period_end: None,
                     usable_at: doc.usable_at,
-                    current_text: doc.raw_text.clone(),
+                    current_text: raw_text.clone(),
                     prior_comparable_text: prior_comp,
-                    prior_year_text: None,
+                    prior_year_text: prior_year,
                     prior_release_hashes: prior_release_hashes.clone(),
                     prior_disclosed_amounts_usd: prior_disclosed_amounts.clone(),
                     lagged_assets_usd,
@@ -1990,27 +2375,52 @@ pub fn evaluate_workspace(c: &rusqlite::Connection, as_of: i64) -> R<BaselineStu
                             fn_res.changed_token_fraction,
                             fn_res.removed_paragraphs_count
                         ),
+                        security_targets: security_targets.clone(),
                     });
                     prior_release_hashes.push(fn_res.comparator_hash);
-                    if let Some(mx) = fn_res.new_quantified_max_usd {
-                        prior_disclosed_amounts.push(mx);
+                    if let Some(res_amt) = fn_res.current_reserve_usd {
+                        prior_disclosed_amounts.push(res_amt);
                     }
                 }
-                prior_10q_k.push((doc.usable_at, doc.raw_text.clone()));
+                let compact_notes = extract_footnote_sections(&raw_text)
+                    .into_values()
+                    .map(|(_, body)| body)
+                    .collect::<Vec<_>>()
+                    .join("\nItem 4.\n");
+                prior_10q_k.push((doc.usable_at, base_form.clone(), compact_notes));
+                prior_10q_k.retain(|(u, _, _)| doc.usable_at - *u <= 450 * 86400);
             }
 
             // 3. Earnings baseline (Section 4B) on 8-K 2.02 / 10-Q / 10-K
-            let rel = parse_earnings_release_8k(&doc.raw_text);
+            let rel = parse_earnings_release_8k(&raw_text);
             if doc.items.iter().any(|i| i == "2.02")
                 || rel.has_item_2_02
                 || rel.has_exhibit_99_1
                 || base_form == "10-Q"
                 || base_form == "10-K"
             {
-                let quarters = facts_json
+                let mut quarters = facts_json
                     .as_ref()
                     .map(|fj| parse_companyfacts_gaap_eps(fj, doc.usable_at))
                     .unwrap_or_default();
+                for split in &all_splits {
+                    let known = split.known_at.unwrap_or(split.effective_at);
+                    if known <= doc.usable_at
+                        && split.effective_at <= doc.usable_at
+                        && (split.issuer_or_ticker == issuer_id
+                            || security_targets
+                                .iter()
+                                .any(|(sid, tkr)| split.issuer_or_ticker == *sid || split.issuer_or_ticker == *tkr))
+                    {
+                        if let Some(ratio) = split_ratio_from_action(split) {
+                            for q in &mut quarters {
+                                if q.filed_at < split.effective_at {
+                                    q.split_factor_to_decision /= ratio;
+                                }
+                            }
+                        }
+                    }
+                }
                 let earn = compute_earnings_baseline(&EarningsBaselineInput {
                     issuer_id: issuer_id.clone(),
                     ticker: ticker.clone(),
@@ -2018,7 +2428,7 @@ pub fn evaluate_workspace(c: &rusqlite::Connection, as_of: i64) -> R<BaselineStu
                     release_at: doc.usable_at,
                     shares_outstanding: None,
                     shares_known_at: None,
-                    raw_8k_text: Some(doc.raw_text.clone()),
+                    raw_8k_text: Some(raw_text),
                     quarters,
                     bars: Vec::new(),
                 });
@@ -2047,6 +2457,7 @@ pub fn evaluate_workspace(c: &rusqlite::Connection, as_of: i64) -> R<BaselineStu
                                 .unwrap_or_else(|| "missing".into()),
                             earn.guidance_change
                         ),
+                        security_targets,
                     });
                 }
             }
@@ -2088,24 +2499,25 @@ fn parse_companyfacts_assets(company_facts: &Value, as_of: i64) -> Option<f64> {
     let arr = company_facts["facts"]["us-gaap"]["Assets"]["units"]["USD"].as_array()?;
     let mut best: Option<(i64, String, f64)> = None;
     for item in arr {
-        let val = item["val"].as_f64()?;
-        let filed_str = item["filed"].as_str()?;
+        let Some(val) = item["val"].as_f64().filter(|&x| x.is_finite() && x > 0.0) else {
+            continue;
+        };
+        let Some(filed_str) = item["filed"].as_str() else {
+            continue;
+        };
+        let Some(filed_at) = parse_filed_timestamp(filed_str) else {
+            continue;
+        };
+        if filed_at > as_of {
+            continue;
+        }
         let end_str = item["end"].as_str().unwrap_or("");
-        let filed_dt = parse_date(filed_str).ok()?;
-        let filed_at = filed_dt
-            .succ_opt()
-            .unwrap_or(filed_dt)
-            .and_hms_opt(0, 0, 0)?
-            .and_utc()
-            .timestamp();
-        if filed_at <= as_of && val.is_finite() && val > 0.0 {
-            let replace = match &best {
-                None => true,
-                Some((bf, be, _)) => end_str > be.as_str() || (end_str == be.as_str() && filed_at > *bf),
-            };
-            if replace {
-                best = Some((filed_at, end_str.to_string(), val));
-            }
+        let replace = match &best {
+            None => true,
+            Some((bf, be, _)) => end_str > be.as_str() || (end_str == be.as_str() && filed_at > *bf),
+        };
+        if replace {
+            best = Some((filed_at, end_str.to_string(), val));
         }
     }
     best.map(|(_, _, v)| v)
@@ -2130,28 +2542,35 @@ pub fn persist_workspace_baselines(c: &rusqlite::Connection, as_of: i64) -> R<Ba
             "earnings" => "earnings_sue",
             _ => continue,
         };
-        crate::archive_schema::upsert_feature(
-            c,
-            &f.issuer_id,
-            &f.ticker,
-            f.usable_at,
-            3,
-            fam_key,
-            "baseline-feb2027/v1",
-            f.usable_at,
-            &json!({
-                "model_key": model_key,
-                "score": f.signal,
-                "quarantined": f.quarantined,
-                "repeated_or_duplicate": f.repeated_or_duplicate,
-                "abstained": f.abstained,
-                "requires_manual_review": f.requires_manual_review,
-                "source_key": f.key,
-            }),
-            &json!({
-                "score": f.signal.is_none(),
-            }),
-        )?;
+        let targets: Vec<(String, String)> = if f.security_targets.is_empty() {
+            vec![(f.issuer_id.clone(), f.ticker.clone())]
+        } else {
+            f.security_targets.clone()
+        };
+        for (sec_id, tkr) in targets {
+            crate::archive_schema::upsert_feature(
+                c,
+                &sec_id,
+                &tkr,
+                f.usable_at,
+                3,
+                fam_key,
+                "baseline-feb2027/v1",
+                f.usable_at,
+                &json!({
+                    "model_key": model_key,
+                    "score": f.signal,
+                    "quarantined": f.quarantined,
+                    "repeated_or_duplicate": f.repeated_or_duplicate,
+                    "abstained": f.abstained,
+                    "requires_manual_review": f.requires_manual_review,
+                    "source_key": f.key,
+                }),
+                &json!({
+                    "score": f.signal.is_none(),
+                }),
+            )?;
+        }
     }
     Ok(report)
 }
@@ -2485,5 +2904,119 @@ mod tests {
 
         // Before the 13th quarter is filed, we only have 8 seasonal diffs (7 prior) -> missing stays None
         assert!(compute_seasonal_sue(&quarters, quarters[12].filed_at - 1).is_none());
+    }
+
+    #[test]
+    fn section4_fixes_prevent_false_matches_truncation_and_malformed_facts() {
+        // 1. XBRL taxonomy filtering & unclosed '<' / self-closing <ix:header/> preservation
+        let sub = b"<SEC-DOCUMENT>0001\n\
+            <DOCUMENT><TYPE>EX-101.LAB<FILENAME>labels.xml<TEXT><label>Loss Contingencies Legal Proceedings</label></TEXT></DOCUMENT>\n\
+            <DOCUMENT><TYPE>8-K<TEXT><ix:header/><p>Damages &lt; $11M. and <td>$</td><td>12.5 million</td> accrued.</p></TEXT></DOCUMENT>\n\
+            </SEC-DOCUMENT>";
+        let parts = parse_sec_submission(sub);
+        assert_eq!(parts.len(), 1);
+        assert_eq!(parts[0].doc_type, "8-K");
+        assert!(clean_sec_markup("Exposure < $5 million remains possible.").contains("$5 million"));
+        assert_eq!(
+            extract_dollar_amounts_usd("Accrued $11M. and $ | 12.5 million."),
+            vec![11_000_000.0, 12_500_000.0]
+        );
+
+        // 2. Word-boundary party resolution prevents false ticker ("F") and short CIK ("10") matches
+        let unrelated = evaluate_litigation_baseline(&LitigationBaselineInput {
+            issuer_id: "0000000010:common".into(),
+            ticker: "F".into(),
+            cik: "0000000010".into(),
+            issuer_name: "Ford Motor Co".into(),
+            aliases: vec![],
+            subsidiaries: vec![],
+            form: "8-K".into(),
+            items: vec!["1.01".into()],
+            document_key: "k_f".into(),
+            document_hash: "hf".into(),
+            usable_at: 1_796_000_000,
+            raw_text: "<p>Item 1.01. An unidentified entity entered an agreement of 10 years in order to satisfy covenant obligations for $5 million.</p>".into(),
+            prior_texts: vec![],
+            prior_exposure_max_usd: None,
+            cash_usd: None,
+            mkt_cap_usd: None,
+            first_tradable_gap: None,
+            concurrent_earnings: false,
+        });
+        assert!(!unrelated.entity_resolved);
+        assert_ne!(unrelated.posture, "partial_ruling");
+
+        // 3. Long (>600 char) disclosure repetition detection preserves full_span novelty comparison
+        let long_body = format!(
+            "<p>Item 8.01 Other Events.</p><p>ACME disclosed a $15 million settlement against ACME. {}</p>",
+            "Background litigation details repeated verbatim across filings. ".repeat(18)
+        );
+        let first_long = evaluate_litigation_baseline(&LitigationBaselineInput {
+            issuer_id: "0000000001:common".into(),
+            ticker: "ACME".into(),
+            cik: "0000000001".into(),
+            issuer_name: "Acme Corp".into(),
+            aliases: vec![],
+            subsidiaries: vec![],
+            form: "8-K".into(),
+            items: vec!["8.01".into()],
+            document_key: "kl1".into(),
+            document_hash: "hl1".into(),
+            usable_at: 1_796_000_000,
+            raw_text: long_body.clone(),
+            prior_texts: vec![],
+            prior_exposure_max_usd: None,
+            cash_usd: None,
+            mkt_cap_usd: Some(500_000_000.0),
+            first_tradable_gap: None,
+            concurrent_earnings: false,
+        });
+        assert!(first_long.full_span.len() > 600);
+        let repeat_long = evaluate_litigation_baseline(&LitigationBaselineInput {
+            issuer_id: "0000000001:common".into(),
+            ticker: "ACME".into(),
+            cik: "0000000001".into(),
+            issuer_name: "Acme Corp".into(),
+            aliases: vec![],
+            subsidiaries: vec![],
+            form: "10-Q".into(),
+            items: vec![],
+            document_key: "kl2".into(),
+            document_hash: "hl2".into(),
+            usable_at: 1_796_100_000,
+            raw_text: format!("<p>Part II Item 1. Legal Proceedings.</p><p>Risk Factor: ACME disclosed a $15 million settlement against ACME. {}</p>", "Background litigation details repeated verbatim across filings. ".repeat(18)),
+            prior_texts: vec![PriorDisclosure {
+                key: "kl1".into(),
+                usable_at: 1_796_000_000,
+                text: first_long.full_span.clone(),
+                exposure_max_usd: first_long.exposure_max_usd,
+                comparator_hash: Some(first_long.comparator_hash.clone()),
+            }],
+            prior_exposure_max_usd: first_long.exposure_max_usd,
+            cash_usd: None,
+            mkt_cap_usd: Some(500_000_000.0),
+            first_tradable_gap: None,
+            concurrent_earnings: false,
+        });
+        assert!(repeat_long.repeated_risk_factor);
+        assert_eq!(repeat_long.signal, None);
+
+        // 4. Negation guards in wording shifts & reserve extraction + non-GAAP separation + malformed Assets recovery
+        let shifts = detect_wording_shifts("loss is remote", "loss is not probable and no accrual recorded");
+        assert!(shifts.is_empty());
+        assert_eq!(extract_reserve_or_accrual_usd("No accrual was recorded for the $200 million demand."), None);
+        let rel = parse_earnings_release_8k("Item 2.02. We report Non-GAAP adjusted EPS of $1.50 and raised guidance.");
+        assert!(!rel.mentions_gaap);
+        assert!(rel.mentions_non_gaap);
+        let assets = parse_companyfacts_assets(
+            &json!({
+                "facts": {"us-gaap": {"Assets": {"units": {"USD": [
+                    {"val": null, "filed": "2026-01-15", "end": "2025-12-31"},
+                    {"val": 800000000.0, "filed": "2026-02-01", "end": "2025-12-31"}
+                ]}}}}
+            }),
+            1_796_000_000,
+        );
+        assert_eq!(assets, Some(800_000_000.0));
     }
 }
