@@ -147,7 +147,9 @@ fn generate_signals_dispatch_updates_alpha_and_keeps_alpaca_isolated() {
         return;
     }
     let a = Arc::new(desk(now()));
-    let t = now();
+    // A TFT-only run can finish in the same second. Reserve now for the
+    // separate verification decision so its immutable key cannot collide.
+    let t = now() - 2;
     let study = signals::SignalStudyInput::sample(t);
     let study_val = serde_json::to_value(&study).unwrap();
     let res = dispatch(
