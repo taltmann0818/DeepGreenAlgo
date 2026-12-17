@@ -1,5 +1,5 @@
-//! Built-in end-to-end signal generator combining Tempus TFT (ONNX),
-//! NeoQuasar/Kronos-small, and amazon/chronos-bolt-small, followed by causal
+//! Built-in end-to-end signal generator combining Tempus TFT and
+//! KiT FP8 (ONNX), followed by causal
 //! beta/sector/SMB neutralization, Black-Litterman + constrained MVO optimization,
 //! Section 6 American option selection/pricing, and DeepGreen ledger batch emission.
 
@@ -23,10 +23,10 @@ use crate::{
     },
     backtest::BacktestDataset,
     calendar::{et_offset_secs, SessionCalendar},
-    chronos::ChronosBoltModel,
+    bars::OhlcvBar,
     engine::{symbol, Batch, Quote, Row, R},
     environment as env,
-    kronos::{KronosModel, OhlcvBar},
+    kit,
     now, pricing, sources,
     screen::Screen,
     store::err,
@@ -38,11 +38,8 @@ use serde_json::{json, Value};
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
-    path::{Path, PathBuf},
-    sync::{
-        atomic::{AtomicI64, Ordering},
-        Mutex, OnceLock,
-    },
+    path::Path,
+    sync::atomic::{AtomicI64, Ordering},
 };
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -125,11 +122,8 @@ pub struct SignalGenConfig {
     pub tempus: Tempus,
     pub local_reviews: BTreeSet<String>,
     pub horizon: usize,
-    pub kronos_samples: usize,
-    pub kronos_seed: u64,
     pub weight_tft: f64,
-    pub weight_kronos: f64,
-    pub weight_chronos: f64,
+    pub weight_kit: f64,
     pub allow_indicative: bool,
     pub budget_cents: i64,
     pub iv_shock: f64,
@@ -144,11 +138,8 @@ impl Default for SignalGenConfig {
             tempus: Tempus::NextGen,
             local_reviews: BTreeSet::new(),
             horizon: 3,
-            kronos_samples: 2,
-            kronos_seed: 42,
-            weight_tft: 0.40,
-            weight_kronos: 0.30,
-            weight_chronos: 0.30,
+            weight_tft: 0.5,
+            weight_kit: 0.5,
             allow_indicative: true,
             budget_cents: crate::engine::MAX_BUDGET - crate::engine::RESERVE,
             iv_shock: 0.10,
@@ -159,66 +150,14 @@ impl Default for SignalGenConfig {
     }
 }
 
-struct CachedNativeModels {
-    root: PathBuf,
-    chronos: Option<ChronosBoltModel>,
-    kronos: Option<KronosModel>,
-}
-
-fn native_model_cache() -> &'static Mutex<Option<CachedNativeModels>> {
-    static CACHE: OnceLock<Mutex<Option<CachedNativeModels>>> = OnceLock::new();
-    CACHE.get_or_init(|| Mutex::new(None))
-}
-
-fn with_native_models<F, ROut>(models_root: &Path, f: F) -> R<ROut>
-where
-    F: FnOnce(Option<&ChronosBoltModel>, Option<&KronosModel>) -> R<ROut>,
-{
-    let mut guard = native_model_cache()
-        .lock()
-        .map_err(|_| "Model cache lock poisoned")?;
-    let needs_reload = guard.as_ref().is_none_or(|c| c.root != models_root);
-    if needs_reload {
-        let chronos_cfg_p = models_root.join("chronos-bolt-small.config.json");
-        let chronos_w_p = models_root.join("chronos-bolt-small.safetensors");
-        let chronos = if chronos_cfg_p.is_file() && chronos_w_p.is_file() {
-            ChronosBoltModel::load(&chronos_cfg_p, &chronos_w_p).ok()
-        } else {
-            None
-        };
-        let tok_cfg_p = models_root.join("Kronos-Tokenizer-base/config.json");
-        let tok_w_p = models_root.join("Kronos-Tokenizer-base/model.safetensors");
-        let kro_cfg_p = models_root.join("Kronos-small.config.json");
-        let kro_w_p = models_root.join("Kronos-small.safetensors");
-        let kronos = if tok_cfg_p.is_file()
-            && tok_w_p.is_file()
-            && kro_cfg_p.is_file()
-            && kro_w_p.is_file()
-        {
-            KronosModel::load(&tok_cfg_p, &tok_w_p, &kro_cfg_p, &kro_w_p).ok()
-        } else {
-            None
-        };
-        *guard = Some(CachedNativeModels {
-            root: models_root.to_path_buf(),
-            chronos,
-            kronos,
-        });
-    }
-    let cached = guard.as_ref().unwrap();
-    f(cached.chronos.as_ref(), cached.kronos.as_ref())
-}
-
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct ModelDetailRow {
     pub ticker: String,
     pub close: f64,
     pub tft_r_hat_h: Option<f64>,
     pub tft_sigma_h: Option<f64>,
-    pub kronos_r_hat_h: Option<f64>,
-    pub kronos_sigma_h: Option<f64>,
-    pub chronos_r_hat_h: Option<f64>,
-    pub chronos_sigma_h: Option<f64>,
+    pub kit_r_hat_h: Option<f64>,
+    pub kit_sigma_h: Option<f64>,
     pub ensemble_r_hat_h: f64,
     pub ensemble_sigma_h: f64,
 }
@@ -844,7 +783,164 @@ fn select_best_option(
     Some(q)
 }
 
-/// Core end-to-end generator: runs Tempus TFT + Kronos-small + Chronos-Bolt-small,
+struct ForecastPanel {
+    causal_bars: Vec<Vec<OhlcvBar>>,
+    details: Vec<ModelDetailRow>,
+    models_used: Vec<String>,
+    warnings: Vec<String>,
+}
+
+// Preserve longer histories for beta estimation and the original v3 features.
+// Validate the entire KiT suffix before deduplicating any older observations.
+fn causal_history(t: &TickerHistoryInput, as_of: i64, times: &[i64]) -> R<Vec<OhlcvBar>> {
+    let mut bars: Vec<_> = t.bars.iter()
+        .filter(|b| b.at <= as_of && (b.at >= times[0] || (b.close.is_finite() && b.close > 0.)))
+        .cloned()
+        .collect();
+    bars.sort_by_key(|b| b.at);
+    let window = &bars[bars.partition_point(|b| b.at < times[0])..];
+    if window.len() != times.len()
+        || window.iter().zip(times).any(|(b, &at)| b.at != at || !tempus_v32::valid(b))
+    {
+        return Err(format!("Expected 128 consecutive completed close-stamped sessions for {}", t.ticker));
+    }
+    bars.dedup_by_key(|b| b.at);
+    Ok(bars)
+}
+
+fn forecast_panel(
+    input: &SignalStudyInput,
+    models_root: &Path,
+    cfg: &SignalGenConfig,
+    live: bool,
+    session: &mut Option<kit::Model>,
+    on_progress: &mut dyn FnMut(&str, usize, usize, &str),
+) -> R<ForecastPanel> {
+    if input.tickers.is_empty() {
+        return Err("No tickers provided for signal generation".into());
+    }
+    if !(946684800..=253402214399).contains(&input.as_of) || cfg.horizon != tft::DECODER {
+        return Err("Invalid signal cutoff or horizon (TFT + KiT requires three sessions)".into());
+    }
+    if ![cfg.weight_tft, cfg.weight_kit, cfg.weight_tft + cfg.weight_kit]
+        .iter().all(|w| w.is_finite() && *w > 0.)
+    {
+        return Err("Both TFT and KiT require positive finite weights".into());
+    }
+    let times = tempus_v32::history(input.as_of)?;
+    let window = kit::Window::new(&times, &tempus_v31::calendar()?)?;
+
+    let mut warnings = Vec::new();
+    let mut models_used = Vec::new();
+    let n_tickers = input.tickers.len();
+    on_progress("prepare", 0, n_tickers, "Validating causal OHLCV history");
+
+    // Filter bars & sort strictly causally <= as_of per ticker
+    let mut causal_bars: Vec<Vec<OhlcvBar>> = Vec::with_capacity(n_tickers);
+    let mut seen = BTreeSet::new();
+    for t in &input.tickers {
+        if !symbol(&t.ticker) || t.ticker.contains("..") || !seen.insert(&t.ticker) {
+            return Err(format!("Invalid ticker {}", t.ticker));
+        }
+        causal_bars.push(causal_history(t, input.as_of, &times)?);
+    }
+
+    // NextGen requires every peer in the same batch.
+    let tft_dir = tft::resolve_tft_dir(models_root);
+    let mut tft_preds: Vec<Option<(f64, f64)>> = vec![None; n_tickers];
+    on_progress("tempus-tft", 0, n_tickers, "");
+    if cfg.tempus == Tempus::NextGen {
+        let (predictions, missing) = tempus_v32::predict(input, &tft_dir)?;
+        for (slot, pred) in tft_preds.iter_mut().zip(predictions) {
+            *slot = Some((pred.log_return_h3, pred.sigma_h3));
+        }
+        if missing > 0 {
+            warnings.push(format!("Tempus v3.2 used the CFTC missing flag on {missing}/30 sessions"));
+        }
+        models_used.push(tempus_v32::NAME.into());
+        on_progress("tempus-tft", n_tickers, n_tickers, "");
+    } else if cfg.tempus == Tempus::T217 {
+        if live {
+            return Err("Tempus v3.1 requires file input and a three-session horizon".into());
+        }
+        let predictions = tempus_v31::predict(input, &tft_dir)?;
+        for (slot, pred) in tft_preds.iter_mut().zip(predictions) {
+            *slot = Some((pred.log_return_h3, pred.sigma_h3));
+        }
+        models_used.push("tempus-v3.1-t2-17".into());
+        on_progress("tempus-tft", n_tickers, n_tickers, "");
+    } else {
+        let graph_bytes = tft::model_bytes(&tft_dir)?;
+        let schema = tft::config()?;
+        let scaler = load_scaler(models_root);
+        let prep_id = if scaler.is_empty() { "deepgreen-causal-window-v1" } else { "deepgreen-scaler-v1" };
+        for start in (0..n_tickers).step_by(tft::MAX_BATCH) {
+            let end = (start + tft::MAX_BATCH).min(n_tickers);
+            let mut rows = Vec::with_capacity(end - start);
+            for i in start..end {
+                let bars: Vec<_> = causal_bars[i].iter().collect();
+                rows.push(build_causal_tft_row(&input.tickers[i], &bars, input.as_of, &schema, &scaler)?);
+            }
+            let batch = tft::Batch {
+                as_of: input.as_of,
+                synthetic: false,
+                preprocessing_id: prep_id.into(),
+                feature_names: schema.names().to_vec(),
+                rows,
+            };
+            batch.validate(&schema, input.as_of)?;
+            let preds = tft::score_predictions(&batch, &schema, &graph_bytes)?;
+            for (slot, pred) in tft_preds[start..end].iter_mut().zip(preds) {
+                *slot = Some((pred.log_return_h3, pred.sigma_h3));
+            }
+            on_progress("tempus-tft", end, n_tickers, &input.tickers[end - 1].ticker);
+        }
+        models_used.push("tempus-tft".into());
+    }
+    if tft_preds.iter().any(Option::is_none) {
+        return Err(format!("Incomplete TFT forecasts: {}", warnings.join("; ")));
+    }
+    on_progress(kit::NAME, 0, n_tickers, "");
+    if session.is_none() {
+        *session = Some(kit::load(models_root)?);
+    }
+    let kit_session = session.as_mut().ok_or("Missing KiT session")?;
+    let mut details = Vec::with_capacity(n_tickers);
+    for (i, t) in input.tickers.iter().enumerate() {
+        let bars = &causal_bars[i];
+        let tft = tft_preds[i].ok_or("Missing TFT forecast")?;
+        let kit = window.predict(kit_session, &t.ticker, &bars[bars.len() - times.len()..])
+            .map_err(|e| format!("KiT {}: {e}", t.ticker))?;
+        let (r, sigma) = combine(tft, kit, cfg)?;
+        details.push(ModelDetailRow {
+            ticker: t.ticker.clone(),
+            close: bars.last().unwrap().close,
+            tft_r_hat_h: Some(tft.0),
+            tft_sigma_h: Some(tft.1),
+            kit_r_hat_h: Some(kit.0),
+            kit_sigma_h: Some(kit.1),
+            ensemble_r_hat_h: r,
+            ensemble_sigma_h: sigma,
+        });
+        on_progress(kit::NAME, i + 1, n_tickers, &t.ticker);
+    }
+    models_used.push(kit::NAME.into());
+    Ok(ForecastPanel { causal_bars, details, models_used, warnings })
+}
+
+// Mixture variance includes both within-model dispersion and disagreement.
+fn combine(tft: (f64, f64), kit: (f64, f64), cfg: &SignalGenConfig) -> R<(f64, f64)> {
+    let sum = cfg.weight_tft + cfg.weight_kit;
+    let (a, b) = (cfg.weight_tft / sum, cfg.weight_kit / sum);
+    let r = a * tft.0 + b * kit.0;
+    let variance = a * tft.1.powi(2) + b * kit.1.powi(2) + a * b * (tft.0 - kit.0).powi(2);
+    if !r.is_finite() || !variance.is_finite() || tft.1 <= 0. || kit.1 <= 0. {
+        return Err("Invalid TFT or KiT forecast".into());
+    }
+    Ok((r, variance.sqrt().max(1e-4)))
+}
+
+/// Core end-to-end generator: runs Tempus TFT + KiT FP8,
 /// beta/sector/SMB neutralizes & optimizes portfolio via MVO, selects/prices Section 6
 /// options, and produces both AlphaRunOutput and an engine::Batch.
 pub fn generate_signals(
@@ -865,45 +961,11 @@ pub fn generate_signals_with_progress(
     live_options: Option<(bool, Option<&str>)>,
     on_progress: &mut dyn FnMut(&str, usize, usize, &str),
 ) -> R<SignalGenerationOutput> {
-    if input.tickers.is_empty() {
-        return Err("No tickers provided for signal generation".into());
-    }
-    if !(946684800..=253402214399).contains(&input.as_of) || !(1..=60).contains(&cfg.horizon) {
-        return Err("Invalid signal cutoff or horizon".into());
-    }
     let models_root = tft::resolve_models_dir(models_dir)?;
+    let ForecastPanel { causal_bars, details, models_used, mut warnings } =
+        forecast_panel(input, &models_root, cfg, live_options.is_some(), &mut None, on_progress)?;
     let tft_schema = tft::config()?;
-    let scaler = load_scaler(&models_root);
-
-    let mut warnings = Vec::new();
-    let mut models_used = Vec::new();
     let n_tickers = input.tickers.len();
-    on_progress("prepare", 0, n_tickers, "Validating causal OHLCV history");
-
-    // Filter bars & sort strictly causally <= as_of per ticker
-    let mut causal_bars: Vec<Vec<OhlcvBar>> = Vec::with_capacity(n_tickers);
-    for t in &input.tickers {
-        if !symbol(&t.ticker) || t.ticker.contains("..") {
-            return Err(format!("Invalid ticker {}", t.ticker));
-        }
-        let mut bars: Vec<OhlcvBar> = t
-            .bars
-            .iter()
-            .filter(|b| b.at <= input.as_of && b.close.is_finite() && b.close > 0.0)
-            .cloned()
-            .collect();
-        bars.sort_by_key(|b| b.at);
-        bars.dedup_by_key(|b| b.at);
-        if bars.len() < 8 {
-            return Err(format!(
-                "Ticker {} has only {} causal bars <= {}; need at least 8",
-                t.ticker,
-                bars.len(),
-                input.as_of
-            ));
-        }
-        causal_bars.push(bars);
-    }
 
     // Market returns aligned up to `as_of`: prefer benchmark_bars (e.g. SPY), else causal equal-weight proxy
     let mut bench_bars: Vec<OhlcvBar> = input
@@ -920,263 +982,6 @@ pub fn generate_signals_with_progress(
         mkt_by_at.insert(w[1].at, (w[1].close / w[0].close) - 1.0);
     }
 
-    // 1 & 2. Chronos-Bolt-small + NeoQuasar/Kronos-small (loaded & cached once per Models directory)
-    let mut chronos_preds: Vec<Option<(f64, f64)>> = vec![None; n_tickers];
-    let mut kronos_preds: Vec<Option<(f64, f64)>> = vec![None; n_tickers];
-    let workers = std::thread::available_parallelism()
-        .map_or(4, |n| n.get().clamp(1, 8))
-        .min(n_tickers.max(1));
-    let report_chunk = (workers * 3).max(6);
-
-    with_native_models(&models_root, |chronos_opt, kronos_opt| {
-        if let Some(model) = chronos_opt {
-            let mut ok_cnt = 0usize;
-            on_progress("chronos-bolt-small", 0, n_tickers, "");
-            for chunk_start in (0..n_tickers).step_by(report_chunk) {
-                let chunk_end = (chunk_start + report_chunk).min(n_tickers);
-                let chunk_len = chunk_end - chunk_start;
-                let partial: Vec<Result<(f64, f64), String>> = if workers > 1 && chunk_len > 1 {
-                    let slots: Vec<Mutex<Option<Result<(f64, f64), String>>>> =
-                        (0..chunk_len).map(|_| Mutex::new(None)).collect();
-                    std::thread::scope(|scope| {
-                        for w in 0..workers.min(chunk_len) {
-                            let bars_ref = &causal_bars;
-                            let slots_ref = &slots;
-                            scope.spawn(move || {
-                                let mut j = w;
-                                while j < chunk_len {
-                                    let idx = chunk_start + j;
-                                    let closes: Vec<f64> = bars_ref[idx].iter().map(|b| b.close).collect();
-                                    let start = closes.len().saturating_sub(512);
-                                    let res = model
-                                        .predict_log_close(&closes[start..], cfg.horizon)
-                                        .map(|pred| {
-                                            let sigma_h = (pred.sigma_h * (cfg.horizon as f64).sqrt()).max(1e-4);
-                                            (pred.r_hat_h, sigma_h)
-                                        });
-                                    *slots_ref[j].lock().unwrap() = Some(res);
-                                    j += workers.min(chunk_len);
-                                }
-                            });
-                        }
-                    });
-                    slots.into_iter().map(|m| m.into_inner().unwrap().unwrap()).collect()
-                } else {
-                    (chunk_start..chunk_end)
-                        .map(|idx| {
-                            let closes: Vec<f64> = causal_bars[idx].iter().map(|b| b.close).collect();
-                            let start = closes.len().saturating_sub(512);
-                            model.predict_log_close(&closes[start..], cfg.horizon).map(|pred| {
-                                let sigma_h = (pred.sigma_h * (cfg.horizon as f64).sqrt()).max(1e-4);
-                                (pred.r_hat_h, sigma_h)
-                            })
-                        })
-                        .collect()
-                };
-                for (j, res) in partial.into_iter().enumerate() {
-                    let idx = chunk_start + j;
-                    match res {
-                        Ok(v) => {
-                            chronos_preds[idx] = Some(v);
-                            ok_cnt += 1;
-                        }
-                        Err(e) => warnings.push(format!("Chronos {}: {e}", input.tickers[idx].ticker)),
-                    }
-                }
-                on_progress("chronos-bolt-small", chunk_end, n_tickers, &input.tickers[chunk_end - 1].ticker);
-            }
-            if ok_cnt > 0 {
-                models_used.push("chronos-bolt-small".into());
-            }
-        } else {
-            warnings.push("chronos-bolt-small files not found in Models/".into());
-        }
-
-        if let Some(model) = kronos_opt {
-            let mut ok_cnt = 0usize;
-            on_progress("kronos-small", 0, n_tickers, "");
-            for chunk_start in (0..n_tickers).step_by(report_chunk) {
-                let chunk_end = (chunk_start + report_chunk).min(n_tickers);
-                let chunk_len = chunk_end - chunk_start;
-                let partial: Vec<Result<(f64, f64), String>> = if workers > 1 && chunk_len > 1 {
-                    let slots: Vec<Mutex<Option<Result<(f64, f64), String>>>> =
-                        (0..chunk_len).map(|_| Mutex::new(None)).collect();
-                    std::thread::scope(|scope| {
-                        for w in 0..workers.min(chunk_len) {
-                            let bars_ref = &causal_bars;
-                            let slots_ref = &slots;
-                            scope.spawn(move || {
-                                let mut j = w;
-                                while j < chunk_len {
-                                    let idx = chunk_start + j;
-                                    let bars = &bars_ref[idx];
-                                    let res = if bars.len() < 16 {
-                                        Err("need >= 16 bars".into())
-                                    } else {
-                                        model
-                                            .predict_bars(
-                                                bars,
-                                                cfg.horizon,
-                                                cfg.kronos_samples.max(1),
-                                                cfg.kronos_seed,
-                                            )
-                                            .map(|pred| {
-                                                let sigma_h = (pred.sigma_h * (cfg.horizon as f64).sqrt()).max(1e-4);
-                                                (pred.r_hat_h, sigma_h)
-                                            })
-                                    };
-                                    *slots_ref[j].lock().unwrap() = Some(res);
-                                    j += workers.min(chunk_len);
-                                }
-                            });
-                        }
-                    });
-                    slots.into_iter().map(|m| m.into_inner().unwrap().unwrap()).collect()
-                } else {
-                    (chunk_start..chunk_end)
-                        .map(|idx| {
-                            let bars = &causal_bars[idx];
-                            if bars.len() < 16 {
-                                Err("need >= 16 bars".into())
-                            } else {
-                                model
-                                    .predict_bars(bars, cfg.horizon, cfg.kronos_samples.max(1), cfg.kronos_seed)
-                                    .map(|pred| {
-                                        let sigma_h = (pred.sigma_h * (cfg.horizon as f64).sqrt()).max(1e-4);
-                                        (pred.r_hat_h, sigma_h)
-                                    })
-                            }
-                        })
-                        .collect()
-                };
-                for (j, res) in partial.into_iter().enumerate() {
-                    let idx = chunk_start + j;
-                    match res {
-                        Ok(v) => {
-                            kronos_preds[idx] = Some(v);
-                            ok_cnt += 1;
-                        }
-                        Err(e) => warnings.push(format!("Kronos {}: {e}", input.tickers[idx].ticker)),
-                    }
-                }
-                on_progress("kronos-small", chunk_end, n_tickers, &input.tickers[chunk_end - 1].ticker);
-            }
-            if ok_cnt > 0 {
-                models_used.push("kronos-small".into());
-            }
-        } else {
-            warnings.push("Kronos-small / Kronos-Tokenizer-base files not found in Models/".into());
-        }
-        Ok(())
-    })?;
-
-    // 3. NextGen requires every peer in the same batch. Legacy v3 isolates per-row failures.
-    let tft_dir = tft::resolve_tft_dir(&models_root);
-    let mut tft_preds: Vec<Option<(f64, f64)>> = vec![None; n_tickers];
-    on_progress("tempus-tft", 0, n_tickers, "");
-    if cfg.tempus == Tempus::NextGen {
-        if cfg.horizon != tft::DECODER {
-            return Err("Tempus v3.2 requires a three-session horizon".into());
-        }
-        let (predictions, missing) = tempus_v32::predict(input, &tft_dir)?;
-        for (slot, pred) in tft_preds.iter_mut().zip(predictions) {
-            *slot = Some((pred.log_return_h3, pred.sigma_h3));
-        }
-        if missing > 0 {
-            warnings.push(format!("Tempus v3.2 used the CFTC missing flag on {missing}/30 sessions"));
-        }
-        models_used.push(tempus_v32::NAME.into());
-        on_progress("tempus-tft", n_tickers, n_tickers, "");
-    } else if cfg.tempus == Tempus::T217 {
-        if live_options.is_some() || cfg.horizon != tft::DECODER {
-            return Err("Tempus v3.1 requires file input and a three-session horizon".into());
-        }
-        let predictions = tempus_v31::predict(input, &tft_dir)?;
-        for (slot, pred) in tft_preds.iter_mut().zip(predictions) {
-            *slot = Some((pred.log_return_h3, pred.sigma_h3));
-        }
-        models_used.push("tempus-v3.1-t2-17".into());
-        on_progress("tempus-tft", n_tickers, n_tickers, "");
-    } else if let Ok(graph_bytes) = tft::model_bytes(&tft_dir) {
-        if tft::ort_available() {
-            let prep_id = if scaler.is_empty() {
-                "deepgreen-causal-window-v1".to_string()
-            } else {
-                "deepgreen-scaler-v1".to_string()
-            };
-            let mut prepared_rows = Vec::new();
-            let mut prepared_idx = Vec::new();
-            for (i, t) in input.tickers.iter().enumerate() {
-                let refs: Vec<&OhlcvBar> = causal_bars[i].iter().collect();
-                match build_causal_tft_row(t, &refs, input.as_of, &tft_schema, &scaler) {
-                    Ok(p) => {
-                        let single = tft::Batch {
-                            as_of: input.as_of,
-                            synthetic: false,
-                            preprocessing_id: prep_id.clone(),
-                            feature_names: tft_schema.names().to_vec(),
-                            rows: vec![p.clone()],
-                        };
-                        match single.validate(&tft_schema, input.as_of) {
-                            Ok(()) => {
-                                prepared_rows.push(p);
-                                prepared_idx.push(i);
-                            }
-                            Err(e) => warnings.push(format!("TFT validate {}: {e}", t.ticker)),
-                        }
-                    }
-                    Err(e) => warnings.push(format!("TFT prep {}: {e}", t.ticker)),
-                }
-            }
-            if !prepared_rows.is_empty() {
-                let total_valid = prepared_rows.len();
-                let mut scored = 0usize;
-                for (chunk_r, chunk_i) in prepared_rows.chunks(256).zip(prepared_idx.chunks(256)) {
-                    let tft_batch = tft::Batch {
-                        as_of: input.as_of,
-                        synthetic: false,
-                        preprocessing_id: prep_id.clone(),
-                        feature_names: tft_schema.names().to_vec(),
-                        rows: chunk_r.to_vec(),
-                    };
-                    match tft::score_predictions(&tft_batch, &tft_schema, &graph_bytes) {
-                        Ok(preds) => {
-                            for (&orig_idx, pred) in chunk_i.iter().zip(preds.iter()) {
-                                tft_preds[orig_idx] = Some((pred.log_return_h3, pred.sigma_h3));
-                            }
-                            scored += chunk_r.len();
-                            on_progress(
-                                "tempus-tft",
-                                scored,
-                                total_valid,
-                                chunk_r.last().map_or("", |r| r.ticker.as_str()),
-                            );
-                        }
-                        Err(e) => warnings.push(format!("TFT inference skipped: {e}")),
-                    }
-                }
-                if tft_preds.iter().any(Option::is_some) {
-                    models_used.push("tempus-tft".into());
-                }
-            }
-        } else {
-            warnings.push(
-                "ONNX Runtime library unavailable; set DG_ORT_LIBRARY or bundle libonnxruntime for TFT".into(),
-            );
-        }
-    } else {
-        warnings.push("Tempus TFT ONNX weights missing".into());
-    }
-
-    if models_used.is_empty() {
-        return Err(format!(
-            "No prediction model succeeded ({})",
-            warnings.join("; ")
-        ));
-    }
-
-    // 4. Ensemble combination per ticker (weighted average + inter-model epistemic disagreement)
-    let mut details = Vec::with_capacity(input.tickers.len());
     let mut all_return_dates = BTreeSet::new();
     let mut ticker_ret_maps = Vec::with_capacity(input.tickers.len());
     for bars in &causal_bars {
@@ -1211,57 +1016,15 @@ pub fn generate_signals_with_progress(
         .collect();
 
     let mut alpha_inputs = Vec::with_capacity(input.tickers.len());
-    // Also cross-sectionally standardize individual model IRs for comparable `model_scores` logging
-    let zscore_opt = |preds: &[Option<(f64, f64)>]| -> Vec<Option<f64>> {
-        let mut idx = Vec::new();
-        let mut irs = Vec::new();
-        for (i, p) in preds.iter().enumerate() {
-            if let Some((r, s)) = p {
-                idx.push(i);
-                irs.push(*r / s.max(1e-4));
-            }
-        }
-        let zs = zscore_ddof0(&irs);
-        let mut out = vec![None; preds.len()];
-        for (&pos, &z) in idx.iter().zip(zs.iter()) {
-            out[pos] = Some(z.clamp(-10.0, 10.0));
-        }
-        out
-    };
-    let tft_z = zscore_opt(&tft_preds);
-    let kro_z = zscore_opt(&kronos_preds);
-    let chr_z = zscore_opt(&chronos_preds);
+    let tft_z = zscore_ddof0(&details.iter().map(|d|
+        d.tft_r_hat_h.unwrap() / d.tft_sigma_h.unwrap().max(1e-4)).collect::<Vec<_>>());
+    let kit_z = zscore_ddof0(&details.iter().map(|d|
+        d.kit_r_hat_h.unwrap() / d.kit_sigma_h.unwrap().max(1e-4)).collect::<Vec<_>>());
 
-    for i in 0..input.tickers.len() {
+    for (i, d) in details.iter().enumerate() {
         let t = &input.tickers[i];
         let bars = &causal_bars[i];
-        let close = bars.last().unwrap().close;
-
-        let mut candidates: Vec<(f64, f64, f64)> = Vec::new();
-        if let Some((r, s)) = tft_preds[i] {
-            candidates.push((cfg.weight_tft.max(0.0), r, s));
-        }
-        if let Some((r, s)) = kronos_preds[i] {
-            candidates.push((cfg.weight_kronos.max(0.0), r, s));
-        }
-        if let Some((r, s)) = chronos_preds[i] {
-            candidates.push((cfg.weight_chronos.max(0.0), r, s));
-        }
-        let w_sum: f64 = candidates.iter().map(|c| c.0).sum();
-        let norm_w = |w: f64| if w_sum > 0.0 { w / w_sum } else { 1.0 / candidates.len() as f64 };
-
-        let ens_r: f64 = candidates.iter().map(|(w, r, _)| norm_w(*w) * *r).sum();
-        let mean_var: f64 = candidates.iter().map(|(w, _, s)| norm_w(*w) * *s * *s).sum();
-        let disagree_var: f64 = if candidates.len() > 1 {
-            candidates
-                .iter()
-                .map(|(w, r, _)| norm_w(*w) * (*r - ens_r).powi(2))
-                .sum()
-        } else {
-            0.0
-        };
-        let ens_sigma = (mean_var + disagree_var).sqrt().max(1e-4);
-
+        let close = d.close;
         let aligned_rets: Vec<f64> = ordered_dates
             .iter()
             .map(|d| *ticker_ret_maps[i].get(d).unwrap_or(&f64::NAN))
@@ -1276,37 +1039,15 @@ pub fn generate_signals_with_progress(
             / tail20.len().max(1) as f64;
 
         let mut model_scores = BTreeMap::new();
-        if let Some(z) = tft_z[i] {
-            model_scores.insert("tft".into(), z);
-        } else if let Some((r, _)) = tft_preds[i] {
-            model_scores.insert("tft".into(), r);
-        }
-        if let Some(z) = kro_z[i] {
-            model_scores.insert("kronos".into(), z);
-        }
-        if let Some(z) = chr_z[i] {
-            model_scores.insert("chronos".into(), z);
-        }
-        model_scores.insert("ensemble_r_hat_h".into(), ens_r);
-
-        details.push(ModelDetailRow {
-            ticker: t.ticker.clone(),
-            close,
-            tft_r_hat_h: tft_preds[i].map(|x| x.0),
-            tft_sigma_h: tft_preds[i].map(|x| x.1),
-            kronos_r_hat_h: kronos_preds[i].map(|x| x.0),
-            kronos_sigma_h: kronos_preds[i].map(|x| x.1),
-            chronos_r_hat_h: chronos_preds[i].map(|x| x.0),
-            chronos_sigma_h: chronos_preds[i].map(|x| x.1),
-            ensemble_r_hat_h: ens_r,
-            ensemble_sigma_h: ens_sigma,
-        });
+        model_scores.insert("tft".into(), tft_z[i].clamp(-10., 10.));
+        model_scores.insert("kit".into(), kit_z[i].clamp(-10., 10.));
+        model_scores.insert("ensemble_r_hat_h".into(), d.ensemble_r_hat_h);
 
         alpha_inputs.push(AssetAlphaInput {
             ticker: t.ticker.clone(),
             close,
-            pred_log_return_h: ens_r,
-            sigma_pred_h: ens_sigma,
+            pred_log_return_h: d.ensemble_r_hat_h,
+            sigma_pred_h: d.ensemble_sigma_h,
             daily_returns: aligned_rets,
             sector: normalize_sector(&t.sector, &tft_schema),
             market_cap: t.market_cap,
@@ -1317,7 +1058,7 @@ pub fn generate_signals_with_progress(
         });
     }
 
-    // 5. Run Beta Neutralization + Black-Litterman + MVO Portfolio Optimization
+    // Run Beta Neutralization + Black-Litterman + MVO Portfolio Optimization
     on_progress("alpha-mvo", n_tickers, n_tickers, "Beta neutralization & MVO");
     let mut alpha_cfg = cfg.alpha.clone();
     alpha_cfg.horizon = cfg.horizon;
@@ -1480,106 +1221,58 @@ pub fn generate_signals_with_progress(
     })
 }
 
-/// Enrich any BacktestDataset with actual historical model predictions (Kronos + Chronos)
-/// using ONLY bars up to each `decision.decision_at`, preserving exact chronology!
+/// Attach diagnostic model scores without changing the historical decisions or quotes.
+/// Keep the original v3 file contract and reuse one KiT session across cutoffs.
 pub fn enrich_backtest_with_models(
     dataset: &mut BacktestDataset,
     history: &SignalStudyInput,
     models_dir: Option<&Path>,
     cfg: &SignalGenConfig,
 ) -> R<(usize, Vec<String>)> {
-    let models_root = tft::resolve_models_dir(models_dir)?;
-    let chronos_cfg_p = models_root.join("chronos-bolt-small.config.json");
-    let chronos_w_p = models_root.join("chronos-bolt-small.safetensors");
-    let tok_cfg_p = models_root.join("Kronos-Tokenizer-base/config.json");
-    let tok_w_p = models_root.join("Kronos-Tokenizer-base/model.safetensors");
-    let kro_cfg_p = models_root.join("Kronos-small.config.json");
-    let kro_w_p = models_root.join("Kronos-small.safetensors");
-
-    let chronos = if chronos_cfg_p.is_file() && chronos_w_p.is_file() {
-        ChronosBoltModel::load(&chronos_cfg_p, &chronos_w_p).ok()
-    } else {
-        None
-    };
-    let kronos = if tok_cfg_p.is_file() && tok_w_p.is_file() && kro_cfg_p.is_file() && kro_w_p.is_file() {
-        KronosModel::load(&tok_cfg_p, &tok_w_p, &kro_cfg_p, &kro_w_p).ok()
-    } else {
-        None
-    };
-    let tft_schema = tft::config()?;
-    let scaler = load_scaler(&models_root);
-    let tft_bytes = if tft::ort_available() {
-        tft::model_bytes(&tft::resolve_tft_dir(&models_root)).ok()
-    } else {
-        None
-    };
-
-    let bars_by_ticker: BTreeMap<&str, &TickerHistoryInput> = history
-        .tickers
-        .iter()
-        .map(|t| (t.ticker.as_str(), t))
-        .collect();
-
-    let mut used = Vec::new();
-    if tft_bytes.is_some() {
-        used.push("tft".to_string());
+    let root = tft::resolve_models_dir(models_dir)?;
+    let mut groups = BTreeMap::<i64, BTreeMap<&str, usize>>::new();
+    for (i, obs) in dataset.decisions.iter().enumerate() {
+        if groups.entry(obs.at).or_default().insert(&obs.ticker, i).is_some() {
+            return Err("Duplicate ticker at backtest decision time".into());
+        }
     }
-    if kronos.is_some() {
-        used.push("kronos".to_string());
-    }
-    if chronos.is_some() {
-        used.push("chronos".to_string());
-    }
-    let mut updated = 0;
-
-    for obs in &mut dataset.decisions {
-        let Some(&t_hist) = bars_by_ticker.get(obs.ticker.as_str()) else {
-            continue;
+    let mut session = None;
+    let mut updates = Vec::new();
+    for (at, peers) in groups {
+        let mut input = SignalStudyInput {
+            as_of: at,
+            risk_free_rate: None,
+            vix_close: None,
+            benchmark_bars: vec![],
+            cftc_043602: vec![],
+            tickers: vec![],
         };
-        let mut causal: Vec<&OhlcvBar> = t_hist
-            .bars
-            .iter()
-            .filter(|b| b.at <= obs.at && b.close > 0.0)
-            .collect();
-        causal.sort_by_key(|b| b.at);
-        causal.dedup_by_key(|b| b.at);
-        if causal.len() < 8 {
+        for item in &history.tickers {
+            if peers.contains_key(item.ticker.as_str()) {
+                let mut ticker = item.clone();
+                ticker.bars.retain(|b| b.at <= at);
+                ticker.options.clear();
+                input.tickers.push(ticker);
+            }
+        }
+        if input.tickers.is_empty() {
             continue;
         }
-        if let Some(m) = &chronos {
-            let closes: Vec<f64> = causal.iter().map(|b| b.close).collect();
-            let s = closes.len().saturating_sub(512);
-            if let Ok(p) = m.predict_log_close(&closes[s..], cfg.horizon) {
-                obs.models.insert("chronos".into(), p.r_hat_h / p.sigma_h.max(1e-4));
-            }
+        let panel = forecast_panel(&input, &root, cfg, false, &mut session, &mut |_,_,_,_| {})?;
+        for d in panel.details {
+            updates.push((peers[d.ticker.as_str()], d));
         }
-        if let Some(m) = &kronos {
-            if causal.len() >= 16 {
-                let owned: Vec<OhlcvBar> = causal.iter().map(|b| (*b).clone()).collect();
-                if let Ok(p) = m.predict_bars(&owned, cfg.horizon, cfg.kronos_samples.max(1), cfg.kronos_seed) {
-                    obs.models.insert("kronos".into(), p.r_hat_h / p.sigma_h.max(1e-4));
-                }
-            }
-        }
-        if let Some(bytes) = &tft_bytes {
-            if let Ok(prep) = build_causal_tft_row(t_hist, &causal, obs.at, &tft_schema, &scaler) {
-                let b = tft::Batch {
-                    as_of: obs.at,
-                    synthetic: false,
-                    preprocessing_id: "backtest-causal-v1".into(),
-                    feature_names: tft_schema.names().to_vec(),
-                    rows: vec![prep],
-                };
-                if let Ok(preds) = tft::score_predictions(&b, &tft_schema, bytes) {
-                    if let Some(p) = preds.first() {
-                        obs.models.insert("tft".into(), p.log_return_h3 / p.sigma_h3.max(1e-4));
-                    }
-                }
-            }
-        }
-        updated += 1;
     }
-    Ok((updated, used))
+    let count = updates.len();
+    for (i, d) in updates {
+        let models = &mut dataset.decisions[i].models;
+        models.remove("chronos");
+        models.remove("kronos");
+        models.insert("kit".into(), d.kit_r_hat_h.unwrap() / d.kit_sigma_h.unwrap());
+        models.insert("tft".into(), d.tft_r_hat_h.unwrap() / d.tft_sigma_h.unwrap().max(1e-4));
+        models.insert("ensemble".into(), d.ensemble_r_hat_h / d.ensemble_sigma_h);
+    }
+    Ok((count, if count > 0 { vec!["tft".into(), "kit".into()] } else { vec![] }))
 }
 
 fn parse_iso_unix(s: &str) -> Option<i64> {
@@ -2370,30 +2063,29 @@ impl SignalStudyInput {
     }
 }
 
-/// Checks presence and loadability of ALL three signal generation models (TFT, Kronos-small, Chronos-Bolt-small).
+/// Verify both default graphs and exercise the full KiT sampler offline.
 pub fn models_check(explicit_dir: Option<&Path>) -> R<Value> {
     let root = tft::resolve_models_dir(explicit_dir)?;
-    let tft_dir = tft::resolve_tft_dir(&root);
-    tempus_v32::check(&tft_dir)?;
-
-    let chronos_cfg = root.join("chronos-bolt-small.config.json");
-    let chronos_w = root.join("chronos-bolt-small.safetensors");
-    let _chronos = ChronosBoltModel::load(&chronos_cfg, &chronos_w)?;
-
-    let tok_cfg = root.join("Kronos-Tokenizer-base/config.json");
-    let tok_w = root.join("Kronos-Tokenizer-base/model.safetensors");
-    let kro_cfg = root.join("Kronos-small.config.json");
-    let kro_w = root.join("Kronos-small.safetensors");
-    let _kronos = KronosModel::load(&tok_cfg, &tok_w, &kro_cfg, &kro_w)?;
-
+    tempus_v32::check(&tft::resolve_tft_dir(&root))?;
+    let sample = SignalStudyInput::sample(1_796_000_000);
+    let times = tempus_v32::history(sample.as_of)?;
+    let window = kit::Window::new(&times, &tempus_v31::calendar()?)?;
+    let t = &sample.tickers[0];
+    let (r, sigma) = window.predict(&mut kit::load(&root)?, &t.ticker, &t.bars)?;
+    // Independent Python reference with upstream window and OHLCV inversion,
+    // the same FP8 graph and the adapter's deterministic antithetic noise.
+    if (r - 0.00553073426).abs() > 1e-5 || (sigma - 0.00180342647).abs() > 1e-5 {
+        return Err(format!("KiT reference mismatch: return={r}, sigma={sigma}"));
+    }
     Ok(json!({
         "models_dir": root.display().to_string(),
         "tempus_default": tempus_v32::NAME,
         "tft_onnx_verified": true,
         "tft_ort_runtime_available": true,
         "tft_graph_checked": true,
-        "kronos_small_loaded": true,
-        "chronos_bolt_small_loaded": true,
+        "kit_graph_checked": true,
+        "kit_model": kit::NAME,
+        "kit_sha256": kit::SHA256,
     }))
 }
 
@@ -2546,7 +2238,8 @@ pub fn run(args: &[String]) -> R<bool> {
                 serde_json::from_slice(&fs::read(bt_in).map_err(err)?).map_err(err)?;
             let study: SignalStudyInput =
                 serde_json::from_slice(&fs::read(study_in).map_err(err)?).map_err(err)?;
-            let (updated, used) = enrich_backtest_with_models(&mut dataset, &study, None, &SignalGenConfig::default())?;
+            let (updated, used) = enrich_backtest_with_models(&mut dataset, &study, None,
+                &SignalGenConfig { tempus: Tempus::Legacy, ..Default::default() })?;
             let encoded = serde_json::to_vec_pretty(&dataset).map_err(err)?;
             fs::OpenOptions::new()
                 .write(true)
@@ -2617,25 +2310,66 @@ mod tests {
     }
 
     #[test]
+    fn preserves_risk_history_but_rejects_duplicate_context_sessions() {
+        let at = 1_796_000_000;
+        let times = tempus_v32::history(at).unwrap();
+        let mut item = SignalStudyInput::sample(at).tickers.remove(0);
+        let mut earlier = item.bars[0].clone();
+        earlier.at = tempus_v32::history(times[0] - 1).unwrap()[127];
+        item.bars.push(earlier);
+        let bars = causal_history(&item, at, &times).unwrap();
+        assert_eq!(bars.len(), 129);
+        assert_eq!(bars[1].at, times[0]);
+        item.bars.push(item.bars[0].clone());
+        assert!(causal_history(&item, at, &times).is_err());
+    }
+
+    #[test]
+    fn two_model_variance_includes_disagreement() {
+        let cfg = SignalGenConfig::default();
+        let (r, s) = combine((0.01, 0.02), (-0.01, 0.02), &cfg).unwrap();
+        assert_eq!(r, 0.);
+        assert!((s.powi(2) - 0.0005).abs() < 1e-12);
+        assert!(combine((f64::NAN, 0.02), (0.01, 0.02), &cfg).is_err());
+        assert!(combine((0.01, 0.02), (0.01, 0.), &cfg).is_err());
+    }
+
+    #[test]
+    fn ensemble_rejects_invalid_inputs_before_inference() {
+        let mut study = SignalStudyInput::sample(1_796_000_000);
+        let mut cfg = SignalGenConfig::default();
+        let root = Some(Path::new("Models"));
+        cfg.weight_kit = 0.;
+        assert!(generate_signals(&study, root, &cfg).unwrap_err().contains("weights"));
+        cfg.weight_kit = 0.5;
+        cfg.horizon = 4;
+        assert!(generate_signals(&study, root, &cfg).unwrap_err().contains("horizon"));
+        cfg.horizon = 3;
+        study.tickers[0].bars.remove(20);
+        assert!(generate_signals(&study, root, &cfg).unwrap_err().contains("128 consecutive"));
+        let early = SignalStudyInput::sample(1_750_000_000);
+        assert!(generate_signals(&early, root, &cfg).unwrap_err().contains("training cutoff"));
+    }
+
+    #[test]
     fn sample_signals_run_models_and_beta_neutral_mvo_without_lookahead() {
         let models_dir = Path::new("Models");
-        if !models_dir.join("chronos-bolt-small.safetensors").is_file() {
+        if !models_dir.join(kit::MODEL).is_file() || !tft::ort_available() {
             return;
         }
         let as_of = 1_796_000_000_i64;
         let mut study = SignalStudyInput::sample(as_of);
-        let mut cfg = SignalGenConfig::default();
-        cfg.kronos_samples = 1;
-        if !tft::ort_available() {
-            cfg.tempus = Tempus::Legacy;
-        }
-
+        let cfg = SignalGenConfig::default();
         let out1 = generate_signals(&study, Some(models_dir), &cfg).unwrap();
-        if cfg.tempus == Tempus::NextGen {
-            assert!(out1.models_used.contains(&tempus_v32::NAME.to_owned()));
+        assert_eq!(out1.models_used, [tempus_v32::NAME, kit::NAME]);
+        assert!(out1.model_warnings.iter().any(|s| s.contains("30/30")));
+        let first = &out1.details[0];
+        assert!((first.kit_r_hat_h.unwrap() - 0.00553073426).abs() < 1e-5);
+        assert!((first.kit_sigma_h.unwrap() - 0.00180342647).abs() < 1e-5);
+        for d in &out1.details {
+            assert_eq!(d.ensemble_r_hat_h, (d.tft_r_hat_h.unwrap() + d.kit_r_hat_h.unwrap()) / 2.);
+            assert!(d.kit_sigma_h.unwrap() > 0.);
         }
-        assert!(out1.models_used.contains(&"chronos-bolt-small".to_string()));
-        assert!(out1.models_used.contains(&"kronos-small".to_string()));
         assert_eq!(out1.batch.rows.len(), 6);
         assert!(out1.alpha.portfolio.alpha_beta_corr.abs() < 1e-6);
         assert!(out1.alpha.portfolio.net_beta.abs() < 1e-3);

@@ -22,8 +22,7 @@ try {
         if ($LASTEXITCODE -ne 0) { throw 'Tempus v3.1 check failed' }
         & $exe --no-env --tft-v32-check (Join-Path $PSScriptRoot 'Models\Tempus_tft')
         if ($LASTEXITCODE -ne 0) { throw 'Tempus v3.2 check failed' }
-        if ((Test-Path -LiteralPath (Join-Path $PSScriptRoot 'Models\Kronos-small.safetensors') -PathType Leaf) -and
-            (Test-Path -LiteralPath (Join-Path $PSScriptRoot 'Models\chronos-bolt-small.safetensors') -PathType Leaf)) {
+        if (Test-Path -LiteralPath (Join-Path $PSScriptRoot 'Models\KiT_step_market_284M_fp8.onnx') -PathType Leaf) {
             & $exe --models-check (Join-Path $PSScriptRoot 'Models') | Out-Null
             if ($LASTEXITCODE -ne 0) { throw 'Models check failed' }
         }

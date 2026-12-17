@@ -146,3 +146,8 @@ DeepGreen-*.json
 /onnxruntime*.dll
 /tft-input*.json
 /tft-raw*.json
+
+# External forecast weights
+/Models/KiT_step_market_284M_fp8.onnx
+/Models/chronos-bolt-small.safetensors
+/Models/Kronos-small.safetensors

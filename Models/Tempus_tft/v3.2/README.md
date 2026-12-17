@@ -1,6 +1,6 @@
 # Tempus v3.2 · NextGen (T7T8 + T11)
 
-The Rust app uses NextGen for the Tempus component of file, desktop and scheduled forecasts. With all three models available the weights remain 40% Tempus, 30% Kronos-small and 30% Chronos-Bolt-small. Each forecast depends on the other eligible symbols in the same request. Changing the watchlist can change the forecast for a stock whose own history is unchanged.
+The Rust app uses NextGen for the Tempus component of file, desktop and scheduled forecasts. The default ensemble gives equal weight to Tempus and [KiT FP8](../../KiT.md). Both are required. Each forecast depends on the other eligible symbols in the same request. Changing the watchlist can change the forecast for a stock whose own history is unchanged.
 
 ## Check the package offline
 
@@ -13,7 +13,7 @@ DeepGreen --no-env --tft-v32-run Models/Tempus_tft daily.json forecasts.json
 DeepGreen --no-env --generate-signals daily.json signals.json Models
 ```
 
-The check compares a two-stock fixture with reference quantiles. The example uses synthetic bars and missing CFTC history. The standalone runner emits all horizons. The ensemble records `tempus-v3.2-nextgen` in `models_used`. A missing runtime, wrong graph, invalid peer panel or invalid output stops the default forecast. To compare saved files use `--generate-signals-v31` for T2-17 or `--generate-signals-v3` for the original graph. Each version requires its own input timing. The prepared-tensor `--tft-run` and historical `--enrich-backtest` remain on the original v3 contract.
+The check compares a two-stock fixture with reference quantiles. The example uses synthetic bars and missing CFTC history. The standalone runner emits all horizons. The ensemble records `tempus-v3.2-nextgen` in `models_used`. A missing runtime, wrong graph, invalid peer panel or invalid output stops the default forecast. To compare saved files use `--generate-signals-v31` for T2-17 or `--generate-signals-v3` for the original graph. Each version requires its own input timing. The prepared-tensor `--tft-run` uses v3 alone. Historical `--enrich-backtest` pairs v3 with KiT.
 
 ## Prepare one decision
 

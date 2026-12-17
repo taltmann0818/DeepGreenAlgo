@@ -368,10 +368,9 @@ impl Session {
             let Some(d) = out.details.iter().find(|d| d.ticker == row.ticker) else {
                 continue;
             };
-            if [d.chronos_r_hat_h, d.kronos_r_hat_h, d.tft_r_hat_h]
+            if [d.kit_r_hat_h, d.tft_r_hat_h]
                 .into_iter()
-                .flatten()
-                .all(|v| !v.is_finite())
+                .any(|v| !v.is_some_and(f64::is_finite))
             {
                 continue;
             }

@@ -10,7 +10,7 @@ mod tests;
 
 use collection::{archive, archive_schema, credit, ingest, market, sources, universe};
 use execution::{alpaca, equity, evidence, health, notifications, risk, screen};
-use models::{chronos, forecast, kronos, safetensors, tft};
+use models::{bars, forecast, kit, tft};
 use research::{alpha, backtest, baselines, calendar, engine, pricing, signals};
 use runtime::{azure, environment, mcp, ops, store};
 use engine::*;
@@ -980,7 +980,7 @@ pub(crate) fn dispatch(app: &Arc<App>, v: &Value) -> R<Value> {
             }
             azure::trigger_if_active(app);
             if cfg.scheduled_long_orders && alpaca::enabled() && alpaca::automation_enabled() {
-                "Full automation active: signals (TFT+Kronos+Chronos+MVO), local agent, and scheduled paper trades running.".into()
+                "Full automation active: signals (TFT+KiT FP8+MVO), local agent, and scheduled paper trades running.".into()
             } else {
                 "Autopilot is running research and monitoring. Scheduled paper orders need both process switches and explicit permission in Settings.".into()
             }

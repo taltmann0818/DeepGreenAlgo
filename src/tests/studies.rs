@@ -142,12 +142,12 @@ fn backtest_chronology_handles_announced_future_effective_corporate_actions() {
 
 #[test]
 fn generate_signals_dispatch_updates_alpha_and_keeps_alpaca_isolated() {
-    if !crate::tft::ort_available() {
+    if !crate::tft::ort_available() || !std::path::Path::new("Models").join(crate::kit::MODEL).is_file() {
         // Model-free checkouts exercise the review path in the independent archive tests.
         return;
     }
     let a = Arc::new(desk(now()));
-    // A TFT-only run can finish in the same second. Reserve now for the
+    // A small run can finish in the same second. Reserve now for the
     // separate verification decision so its immutable key cannot collide.
     let t = now() - 2;
     let study = signals::SignalStudyInput::sample(t);
@@ -165,7 +165,7 @@ fn generate_signals_dispatch_updates_alpha_and_keeps_alpaca_isolated() {
     let state = dispatch(&a, &json!({"action": "state"})).unwrap();
     let la = &state["latest_alpha"];
     assert!(!la.is_null());
-    assert!(la["models_used"].as_array().unwrap().iter().any(|m| m == crate::signals::NEXTGEN));
+    assert_eq!(la["models_used"], json!([crate::signals::NEXTGEN, crate::kit::NAME]));
     assert!(la["portfolio"]["alpha_beta_corr"].as_f64().unwrap().abs() < 1e-6);
     assert!(la["portfolio"]["net_beta"].as_f64().unwrap().abs() < 1e-3);
     let rankings = state["rankings"].as_array().unwrap();
@@ -330,7 +330,7 @@ fn section3_features_persist_and_replay_without_lookahead() {
 
     for t in [t1, t2] {
         let mut study = signals::SignalStudyInput::sample(t);
-        if !crate::tft::ort_available() || !std::path::Path::new("Models/chronos-bolt-small.safetensors").is_file() {
+        if !crate::tft::ort_available() || !std::path::Path::new("Models").join(crate::kit::MODEL).is_file() {
             // Even in model-free environments, persist batch + explicit features cleanly.
             let row = Row {
                 ticker: "AAPL".into(),
@@ -372,9 +372,9 @@ fn section3_features_persist_and_replay_without_lookahead() {
                 t,
                 3,
                 "forecast",
-                "chronos-bolt-small",
+                crate::kit::NAME,
                 t - 60,
-                &json!({"model_key": "chronos", "score": 0.55}),
+                &json!({"model_key": "kit", "score": 0.55}),
                 &json!({"score": false}),
             )
             .unwrap();
@@ -393,7 +393,7 @@ fn section3_features_persist_and_replay_without_lookahead() {
         .query_row("SELECT count(*) FROM features", [], |r| r.get(0))
         .unwrap();
     assert!(feat_count >= 6);
-    if crate::tft::ort_available() && std::path::Path::new("Models/chronos-bolt-small.safetensors").is_file() {
+    if crate::tft::ort_available() && std::path::Path::new("Models").join(crate::kit::MODEL).is_file() {
         let input_at: i64 = db.conn.query_row(
             "SELECT last_input_at FROM features WHERE ticker='AAPL' AND decision_at=?1 AND model_version=?2",
             rusqlite::params![t1, crate::signals::NEXTGEN], |r| r.get(0),
@@ -421,7 +421,7 @@ fn section3_features_persist_and_replay_without_lookahead() {
     assert!(aapl_early.adv20.is_some());
     assert!(aapl_early.realized_vol.is_some());
     assert!(aapl_early.spot_close.is_some());
-    assert!(aapl_early.models.contains_key("chronos"));
+    assert!(aapl_early.models.contains_key("kit"));
 
     // Verify prefix invariance across cutoff t1 when t2 records exist in the workspace.
     let chk = backtest::verify_chronology(&ds_full, &Default::default(), Some(t1)).unwrap();

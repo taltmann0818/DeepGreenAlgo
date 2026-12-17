@@ -227,8 +227,7 @@ fn library() -> R<PathBuf> {
 fn has_models(dir: &Path) -> bool {
     dir.join("Tempus_tft").is_dir()
         || dir.join(MODEL).is_file()
-        || dir.join("chronos-bolt-small.safetensors").is_file()
-        || dir.join("Kronos-small.safetensors").is_file()
+        || dir.join(crate::kit::MODEL).is_file()
 }
 
 pub fn resolve_models_dir(explicit: Option<&Path>) -> R<PathBuf> {
@@ -277,6 +276,7 @@ pub fn resolve_tft_dir(models_root: &Path) -> PathBuf {
     }
 }
 
+#[cfg(test)]
 pub fn ort_available() -> bool {
     library().is_ok()
 }

@@ -97,7 +97,6 @@ try {
         (Join-Path $stage 'Models\Tempus_tft\onnx_bundle'),
         (Join-Path $stage 'Models\Tempus_tft\v3.1'),
         (Join-Path $stage 'Models\Tempus_tft\v3.2'),
-        (Join-Path $stage 'Models\Kronos-Tokenizer-base'),
         (Join-Path $stage 'notices\onnxruntime'),
         (Join-Path $stage 'notices\models')
     )
@@ -122,12 +121,8 @@ try {
         'Models\Tempus_tft\v3.2\manifest.json',
         'Models\Tempus_tft\v3.2\README.md',
         'Models\Tempus_tft\onnx_bundle\config.yaml',
-        'Models\Kronos-small.safetensors',
-        'Models\Kronos-small.config.json',
-        'Models\Kronos-Tokenizer-base\model.safetensors',
-        'Models\Kronos-Tokenizer-base\config.json',
-        'Models\chronos-bolt-small.safetensors',
-        'Models\chronos-bolt-small.config.json'
+        'Models\KiT.md',
+        'Models\KiT_step_market_284M_fp8.onnx'
     )
     foreach ($req in $reqAssets) {
         $src = Join-Path $PSScriptRoot $req
@@ -186,7 +181,7 @@ Historical backtesting & read-only MCP server
     .\DeepGreen.exe --backtest-verify examples\backtest.json
     .\DeepGreen.exe --mcp
 
-Bundled models (Tempus TFT + Kronos-small + Chronos-Bolt-small)
+Bundled models (Tempus TFT + KiT FP8)
 All weights and ONNX Runtime 1.22.1 win_amd64 sit beside DeepGreen.exe:
   Models\
   onnxruntime.dll
@@ -227,12 +222,8 @@ Built on Windows x64 ($rustcVer, commit $commit). See notices\.
         'Models\Tempus_tft\v3.2\manifest.json',
         'Models\Tempus_tft\v3.2\README.md',
         'Models\Tempus_tft\onnx_bundle\config.yaml',
-        'Models\Kronos-small.safetensors',
-        'Models\Kronos-small.config.json',
-        'Models\Kronos-Tokenizer-base\model.safetensors',
-        'Models\Kronos-Tokenizer-base\config.json',
-        'Models\chronos-bolt-small.safetensors',
-        'Models\chronos-bolt-small.config.json'
+        'Models\KiT.md',
+        'Models\KiT_step_market_284M_fp8.onnx'
     )
     if (Test-Path -LiteralPath (Join-Path $stage 'onnxruntime_providers_shared.dll') -PathType Leaf) {
         $hashFiles += 'onnxruntime_providers_shared.dll'
