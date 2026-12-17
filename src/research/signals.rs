@@ -3,6 +3,18 @@
 //! beta/sector/SMB neutralization, Black-Litterman + constrained MVO optimization,
 //! Section 6 American option selection/pricing, and DeepGreen ledger batch emission.
 
+mod tempus_v31;
+mod tempus_v32;
+pub(crate) use tempus_v32::{Positioning, NAME as NEXTGEN};
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum Tempus {
+    #[default]
+    NextGen,
+    T217,
+    Legacy,
+}
+
 use crate::{
     alpaca::{Api, Paper},
     alpha::{
@@ -102,11 +114,15 @@ pub struct SignalStudyInput {
     pub vix_close: Option<f64>,
     #[serde(default)]
     pub benchmark_bars: Vec<OhlcvBar>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub cftc_043602: Vec<Positioning>,
     pub tickers: Vec<TickerHistoryInput>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct SignalGenConfig {
+    #[serde(skip)]
+    pub tempus: Tempus,
     pub local_reviews: BTreeSet<String>,
     pub horizon: usize,
     pub kronos_samples: usize,
@@ -125,6 +141,7 @@ pub struct SignalGenConfig {
 impl Default for SignalGenConfig {
     fn default() -> Self {
         Self {
+            tempus: Tempus::NextGen,
             local_reviews: BTreeSet::new(),
             horizon: 3,
             kronos_samples: 2,
@@ -392,6 +409,21 @@ fn build_causal_tft_row(
     schema: &tft::Schema,
     scaler: &BTreeMap<String, FeatureScaleEntry>,
 ) -> R<tft::Prepared> {
+    let event = item.event.as_ref().filter(|e| e.event_at <= as_of);
+    build_tft_features(item, bars, schema, scaler, event, &SessionCalendar::default())
+}
+
+struct RawEncoder {
+    rows: Vec<Vec<f64>>,
+    target_scale: [f32; 2],
+}
+
+fn raw_encoder(
+    item: &TickerHistoryInput,
+    bars: &[&OhlcvBar],
+    schema: &tft::Schema,
+    event: Option<&EventEvidenceInput>,
+) -> R<RawEncoder> {
     let n = bars.len();
     if n < tft::ENCODER {
         return Err(format!(
@@ -468,9 +500,6 @@ fn build_causal_tft_row(
             100.0 * (closes[t] - lo) / span
         }
     };
-
-    // Event context (strictly <= t)
-    let event = item.event.as_ref().filter(|e| e.event_at <= as_of);
 
     // Precompute raw encoder feature matrix [ENCODER][WIDTH]
     let width = tft::WIDTH;
@@ -623,6 +652,21 @@ fn build_causal_tft_row(
         }
     }
 
+    Ok(RawEncoder { rows: raw_enc, target_scale: [log_mean as f32, log_std as f32] })
+}
+
+fn build_tft_features(
+    item: &TickerHistoryInput,
+    bars: &[&OhlcvBar],
+    schema: &tft::Schema,
+    scaler: &BTreeMap<String, FeatureScaleEntry>,
+    event: Option<&EventEvidenceInput>,
+    cal: &SessionCalendar,
+) -> R<tft::Prepared> {
+    let RawEncoder { rows: raw_enc, target_scale } = raw_encoder(item, bars, schema, event)?;
+    let n = bars.len();
+    let names = schema.names();
+    let width = tft::WIDTH;
     // Standardize per column using explicit scaler.json if supplied, else strictly causal window moments.
     let mut enc_cont = vec![vec![0.0_f32; width]; tft::ENCODER];
     let mut col_stats = vec![(0.0_f64, 1.0_f64); width];
@@ -660,7 +704,6 @@ fn build_causal_tft_row(
     }
 
     // Strictly causal decoder tensor (known calendar day_of_week for target horizon; zero future returns/unknowns)
-    let cal = SessionCalendar::default();
     let last_bar = bars[n - 1];
     let last_enc_norm = enc_cont[tft::ENCODER - 1].clone();
     let mut dec_cont = vec![vec![0.0_f32; width]; tft::DECODER];
@@ -693,7 +736,7 @@ fn build_causal_tft_row(
         ticker: item.ticker.clone(),
         last_input_at: last_bar.at,
         sector: normalize_sector(&item.sector, schema),
-        target_scale: [log_mean as f32, log_std as f32],
+        target_scale,
         enc_cont,
         dec_cont,
     })
@@ -1027,11 +1070,34 @@ pub fn generate_signals_with_progress(
         Ok(())
     })?;
 
-    // 3. Tempus TFT (ONNX) — per-row validation isolated so 1 bad symbol cannot abort the batch
+    // 3. NextGen requires every peer in the same batch. Legacy v3 isolates per-row failures.
     let tft_dir = tft::resolve_tft_dir(&models_root);
     let mut tft_preds: Vec<Option<(f64, f64)>> = vec![None; n_tickers];
     on_progress("tempus-tft", 0, n_tickers, "");
-    if let Ok(graph_bytes) = tft::model_bytes(&tft_dir) {
+    if cfg.tempus == Tempus::NextGen {
+        if cfg.horizon != tft::DECODER {
+            return Err("Tempus v3.2 requires a three-session horizon".into());
+        }
+        let (predictions, missing) = tempus_v32::predict(input, &tft_dir)?;
+        for (slot, pred) in tft_preds.iter_mut().zip(predictions) {
+            *slot = Some((pred.log_return_h3, pred.sigma_h3));
+        }
+        if missing > 0 {
+            warnings.push(format!("Tempus v3.2 used the CFTC missing flag on {missing}/30 sessions"));
+        }
+        models_used.push(tempus_v32::NAME.into());
+        on_progress("tempus-tft", n_tickers, n_tickers, "");
+    } else if cfg.tempus == Tempus::T217 {
+        if live_options.is_some() || cfg.horizon != tft::DECODER {
+            return Err("Tempus v3.1 requires file input and a three-session horizon".into());
+        }
+        let predictions = tempus_v31::predict(input, &tft_dir)?;
+        for (slot, pred) in tft_preds.iter_mut().zip(predictions) {
+            *slot = Some((pred.log_return_h3, pred.sigma_h3));
+        }
+        models_used.push("tempus-v3.1-t2-17".into());
+        on_progress("tempus-tft", n_tickers, n_tickers, "");
+    } else if let Ok(graph_bytes) = tft::model_bytes(&tft_dir) {
         if tft::ort_available() {
             let prep_id = if scaler.is_empty() {
                 "deepgreen-causal-window-v1".to_string()
@@ -1584,7 +1650,7 @@ fn fred_latest(series: &str, as_of: i64) -> Option<f64> {
 }
 
 fn fetch_alpaca_bars(symbols: &[String], as_of: i64) -> R<BTreeMap<String, Vec<OhlcvBar>>> {
-    let start_ts = as_of - 110 * 86400;
+    let start_ts = as_of - 240 * 86400;
     let start_iso = DateTime::from_timestamp(start_ts, 0)
         .ok_or("Bad start timestamp")?
         .to_rfc3339();
@@ -1649,10 +1715,6 @@ fn fetch_alpaca_bars(symbols: &[String], as_of: i64) -> R<BTreeMap<String, Vec<O
                 break;
             }
         }
-    }
-    for list in out.values_mut() {
-        list.sort_by_key(|x| x.at);
-        list.dedup_by_key(|x| x.at);
     }
     Ok(out)
 }
@@ -1741,7 +1803,7 @@ fn fetch_alpaca_news_batch(symbols: &[String], as_of: i64) -> BTreeMap<String, (
 }
 
 fn fetch_massive_bars(sym: &str, as_of: i64) -> R<Vec<OhlcvBar>> {
-    let from = DateTime::from_timestamp(as_of - 110 * 86400, 0)
+    let from = DateTime::from_timestamp(as_of - 240 * 86400, 0)
         .ok_or("Bad start")?
         .format("%Y-%m-%d")
         .to_string();
@@ -1750,7 +1812,7 @@ fn fetch_massive_bars(sym: &str, as_of: i64) -> R<Vec<OhlcvBar>> {
         .format("%Y-%m-%d")
         .to_string();
     let v = massive_get(&format!(
-        "/v2/aggs/ticker/{sym}/range/1/day/{from}/{to}?adjusted=true&sort=asc&limit=120"
+        "/v2/aggs/ticker/{sym}/range/1/day/{from}/{to}?adjusted=true&sort=asc&limit=250"
     ))?;
     let mut list = Vec::new();
     if let Some(res) = v["results"].as_array() {
@@ -2055,15 +2117,20 @@ pub fn fetch_live_study_input_with_progress(
         BTreeMap::new()
     };
 
-    // Fallback to Massive aggs only for small watchlists when Alpaca lacks >= 30 bars and Massive isn't cooling down
+    let closes = tempus_v32::history(as_of)?;
+    for bars in bars_map.values_mut() {
+        tempus_v32::provider_sessions(bars, &closes);
+    }
+    // Require a complete session-aligned price window before scoring any asset.
     if syms.len() <= 12 && massive_available_now() {
         for sym in &query_syms {
             if !massive_available_now() {
                 break;
             }
-            let missing = bars_map.get(sym).is_none_or(|b| b.len() < 30);
+            let missing = bars_map.get(sym).is_none_or(|b| b.len() < closes.len());
             if missing {
-                if let Ok(mb) = fetch_massive_bars(sym, as_of) {
+                if let Ok(mut mb) = fetch_massive_bars(sym, as_of) {
+                    tempus_v32::provider_sessions(&mut mb, &closes);
                     if !mb.is_empty() {
                         bars_map.insert(sym.clone(), mb);
                     }
@@ -2090,7 +2157,7 @@ pub fn fetch_live_study_input_with_progress(
         let Some(bars) = bars_map.remove(sym) else {
             continue;
         };
-        if bars.len() < 8 {
+        if bars.len() != closes.len() {
             continue;
         }
         let last_close = bars.last().map_or(0.0, |b| b.close);
@@ -2191,7 +2258,7 @@ pub fn fetch_live_study_input_with_progress(
     }
 
     if tickers.len() < 2 {
-        return Err("Insufficient historical bars fetched for universe/watchlist (need >= 2 symbols with >= 8 bars)".into());
+        return Err("Insufficient historical bars fetched for universe/watchlist (need >= 2 symbols with 128 consecutive completed sessions)".into());
     }
 
     Ok(SignalStudyInput {
@@ -2199,20 +2266,20 @@ pub fn fetch_live_study_input_with_progress(
         risk_free_rate: dgs3mo,
         vix_close,
         benchmark_bars,
+        cftc_043602: vec![],
         tickers,
     })
 }
 
 impl SignalStudyInput {
-    /// Deterministic multi-sector offline study example with 40 causal bars per ticker & option chains.
+    /// Deterministic multi-sector offline study example with 128 causal bars per ticker & option chains.
     pub fn sample(as_of: i64) -> Self {
-        let day = 86400_i64;
-        let base_t = as_of - 45 * day;
-        let bench_bars: Vec<OhlcvBar> = (0..45)
+        let times = tempus_v32::history(as_of).expect("valid sample clock");
+        let bench_bars: Vec<OhlcvBar> = (0..times.len())
             .map(|i| {
                 let c = 500.0 + (i as f64) * 0.4 + ((i as f64) * 0.25).sin() * 2.2;
                 OhlcvBar {
-                    at: base_t + (i as i64) * day,
+                    at: times[i],
                     open: c - 0.5,
                     high: c + 1.2,
                     low: c - 1.2,
@@ -2234,12 +2301,12 @@ impl SignalStudyInput {
 
         let mut tickers = Vec::new();
         for (idx, &(sym, sec, mcap, base_p, drift, beta)) in specs.iter().enumerate() {
-            let bars: Vec<OhlcvBar> = (0..45)
+            let bars: Vec<OhlcvBar> = (0..times.len())
                 .map(|i| {
                     let wave = ((i as f64) * 0.35 + idx as f64).sin() * 0.8 * beta;
                     let c = (base_p * (1.0 + drift * (i as f64 - 22.0)) + wave).max(5.0);
                     OhlcvBar {
-                        at: base_t + (i as i64) * day,
+                        at: times[i],
                         open: c - 0.3,
                         high: c + 0.9,
                         low: c - 0.9,
@@ -2297,6 +2364,7 @@ impl SignalStudyInput {
             risk_free_rate: Some(0.0425),
             vix_close: Some(16.5),
             benchmark_bars: bench_bars,
+            cftc_043602: vec![],
             tickers,
         }
     }
@@ -2306,9 +2374,7 @@ impl SignalStudyInput {
 pub fn models_check(explicit_dir: Option<&Path>) -> R<Value> {
     let root = tft::resolve_models_dir(explicit_dir)?;
     let tft_dir = tft::resolve_tft_dir(&root);
-    let tft_bytes = tft::model_bytes(&tft_dir)?;
-    let schema = tft::config()?;
-    let ort_ok = tft::ort_available();
+    tempus_v32::check(&tft_dir)?;
 
     let chronos_cfg = root.join("chronos-bolt-small.config.json");
     let chronos_w = root.join("chronos-bolt-small.safetensors");
@@ -2320,32 +2386,12 @@ pub fn models_check(explicit_dir: Option<&Path>) -> R<Value> {
     let kro_w = root.join("Kronos-small.safetensors");
     let _kronos = KronosModel::load(&tok_cfg, &tok_w, &kro_cfg, &kro_w)?;
 
-    let mut tft_graph_checked = false;
-    if ort_ok {
-        let fixture = tft::Batch {
-            as_of: now(),
-            synthetic: true,
-            preprocessing_id: "models-check".into(),
-            feature_names: schema.names().to_vec(),
-            rows: vec![tft::Prepared {
-                ticker: "FICTA".into(),
-                last_input_at: now(),
-                sector: "Technology".into(),
-                target_scale: [10.0_f32.ln(), 0.05],
-                enc_cont: vec![vec![0.0; tft::WIDTH]; tft::ENCODER],
-                dec_cont: vec![vec![0.0; tft::WIDTH]; tft::DECODER],
-            }],
-        };
-        fixture.validate(&schema, now())?;
-        let preds = tft::score_predictions(&fixture, &schema, &tft_bytes)?;
-        tft_graph_checked = !preds.is_empty();
-    }
-
     Ok(json!({
         "models_dir": root.display().to_string(),
+        "tempus_default": tempus_v32::NAME,
         "tft_onnx_verified": true,
-        "tft_ort_runtime_available": ort_ok,
-        "tft_graph_checked": tft_graph_checked,
+        "tft_ort_runtime_available": true,
+        "tft_graph_checked": true,
         "kronos_small_loaded": true,
         "chronos_bolt_small_loaded": true,
     }))
@@ -2388,6 +2434,14 @@ fn live_summary(output:&SignalGenerationOutput,indicative:bool)->Value {
 
 pub fn run(args: &[String]) -> R<bool> {
     match args.first().map(String::as_str) {
+        Some("--tft-v32-check" | "--tft-v32-run") => {
+            tempus_v32::run(args)?;
+            Ok(true)
+        }
+        Some("--tft-v31-check" | "--tft-v31-run") => {
+            tempus_v31::run(args)?;
+            Ok(true)
+        }
         Some("--models-check") => {
             let explicit = args.get(1).map(Path::new);
             let res = models_check(explicit)?;
@@ -2406,13 +2460,21 @@ pub fn run(args: &[String]) -> R<bool> {
             println!("Wrote example 6-symbol SignalStudyInput to {}.", path.display());
             Ok(true)
         }
-        Some("--generate-signals") => {
+        Some("--generate-signals" | "--generate-signals-v32" | "--generate-signals-v31" | "--generate-signals-v3") => {
             let input_path = args.get(1).ok_or("Use --generate-signals INPUT.json OUTPUT.json [MODELS_DIR]")?;
             let output_path = args.get(2).ok_or("Use --generate-signals INPUT.json OUTPUT.json [MODELS_DIR]")?;
             let models_dir = args.get(3).map(Path::new);
             let bytes = fs::read(input_path).map_err(err)?;
             let study: SignalStudyInput = serde_json::from_slice(&bytes).map_err(err)?;
-            let result = generate_signals(&study, models_dir, &SignalGenConfig::default())?;
+            let cfg = SignalGenConfig {
+                tempus: match args[0].as_str() {
+                    "--generate-signals-v3" => Tempus::Legacy,
+                    "--generate-signals-v31" => Tempus::T217,
+                    _ => Tempus::NextGen,
+                },
+                ..Default::default()
+            };
+            let result = generate_signals(&study, models_dir, &cfg)?;
             let encoded = serde_json::to_vec_pretty(&result).map_err(err)?;
             fs::OpenOptions::new()
                 .write(true)
@@ -2564,8 +2626,14 @@ mod tests {
         let mut study = SignalStudyInput::sample(as_of);
         let mut cfg = SignalGenConfig::default();
         cfg.kronos_samples = 1;
+        if !tft::ort_available() {
+            cfg.tempus = Tempus::Legacy;
+        }
 
         let out1 = generate_signals(&study, Some(models_dir), &cfg).unwrap();
+        if cfg.tempus == Tempus::NextGen {
+            assert!(out1.models_used.contains(&tempus_v32::NAME.to_owned()));
+        }
         assert!(out1.models_used.contains(&"chronos-bolt-small".to_string()));
         assert!(out1.models_used.contains(&"kronos-small".to_string()));
         assert_eq!(out1.batch.rows.len(), 6);

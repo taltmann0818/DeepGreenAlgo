@@ -255,6 +255,27 @@ pub fn collect(app: &App) -> R<String> {
     }
 }
 
+/// The encoder needs the history of receipts, including revisions. Selecting
+/// only the latest snapshot would project a later report into earlier sessions.
+pub(crate) fn positioning_history(c: &Connection, t: i64) -> R<Vec<crate::signals::Positioning>> {
+    let mut query = c.prepare(
+        "SELECT known_at,body FROM credit_snapshots WHERE source=?1 AND known_at BETWEEN ?2 AND ?3
+         AND status='received' AND body IS NOT NULL ORDER BY known_at,id",
+    ).map_err(err)?;
+    let mut rows = query.query(params![Feed::Cftc.name(), t - 100 * 86400, t]).map_err(err)?;
+    let mut reports = Vec::new();
+    while let Some(row) = rows.next().map_err(err)? {
+        let body: String = row.get(1).map_err(err)?;
+        let mut data: Value = serde_json::from_str(&body).map_err(err)?;
+        if !data.is_object() {
+            return Err("Invalid positioning snapshot".into());
+        }
+        data["known_at"] = json!(row.get::<_, i64>(0).map_err(err)?);
+        reports.push(serde_json::from_value(data).map_err(err)?);
+    }
+    Ok(reports)
+}
+
 pub fn summary(c: &Connection, t: i64) -> R<Value> {
     let today = DateTime::from_timestamp(t, 0)
         .ok_or("Invalid credit cutoff")?
@@ -417,6 +438,11 @@ mod tests {
             c.execute("INSERT INTO credit_snapshots(source,known_at,status,body) VALUES(?1,?2,'received',?3)",
                 params![feed.name(),t,data.to_string()]).unwrap();
         }
+        assert!(positioning_history(c, t - 1).unwrap().is_empty());
+        let reports = positioning_history(c, t).unwrap();
+        assert_eq!(reports.len(), 1);
+        assert_eq!(reports[0].known_at, t);
+        assert_eq!(reports[0].value, -0.414516);
         let ctx = brief_context(c, t).unwrap();
         let line = daily_line(&ctx);
         assert!(line.contains("FRED IG 100 bp (+2 bp)"));

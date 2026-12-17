@@ -806,6 +806,9 @@ pub fn run_signals(app: &App, study_opt: Option<crate::signals::SignalStudyInput
                 )?
             }
         };
+        if !app.demo && study_opt.is_none() {
+            study.cftc_043602 = crate::credit::positioning_history(&app.db()?.conn, t)?;
+        }
         if let Some(row)=&focus {
             if !study.tickers.iter().any(|item|item.ticker==row.ticker) {
                 return Err("Reviewed ticker lacks sufficient price history".into());

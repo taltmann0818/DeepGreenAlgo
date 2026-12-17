@@ -1,0 +1,35 @@
+{
+  "name": "Tempus v3.1",
+  "model": "tempus_v3_1_t2_17.onnx",
+  "bytes": 286758,
+  "sha256": "a88415c0ad9ac91dd01a17c43dd13be118df87876292c231f05ee7dd23ab6e77",
+  "opset": 17,
+  "input": {"x": {"dtype": "float32", "shape": ["n", 33, 27]}},
+  "output": {"log_return": {"dtype": "float32", "shape": ["n", 3, 7]}},
+  "reference": "last_close",
+  "quantiles": [0.02, 0.10, 0.25, 0.50, 0.75, 0.90, 0.98],
+  "context_sessions": 128,
+  "encoder_sessions": 30,
+  "features": [
+    "encoder_length", "day_of_week", "sent_count_T0", "sent_mean_T0", "sent_vol_T0",
+    "sent_sum_3d", "buzz_score_T0", "pos_ratio_T0", "neg_ratio_T0", "atr_5",
+    "log_ret_1", "log_ret_2", "log_ret_3", "sma_5_close", "ema_fast5_slow10", "rsi_3",
+    "rsi_7", "macd_fast5_slow13", "bb_width_10", "real_vol_5", "obv", "mfi_5",
+    "dollar_vol_z", "stoch_k_5", "stoch_d_5", "adx_7", "williams_r_7"
+  ],
+  "source": {
+    "study": "tempus-v1",
+    "evaluation": "exploratory",
+    "run": "T2-17",
+    "wandb_id": "ebd5a7f2",
+    "fold": "tft_3",
+    "seed": 17,
+    "epoch": 13,
+    "epochs_run": 18,
+    "checkpoint_sha256": "17c5f235f4b78f2f10e398b9e6ed247b561634805d9910329d64e697a87631c4",
+    "train_last_origin": "2018-07-03",
+    "validation_last_label": "2018-10-17",
+    "clocks": "reconstructed",
+    "locked_evaluation": false
+  }
+}

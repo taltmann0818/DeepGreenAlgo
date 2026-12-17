@@ -337,6 +337,9 @@ pub fn save_signal_features(
         .iter()
         .map(|d| (d.ticker.as_str(), d))
         .collect();
+    let tempus = out.models_used.iter().find(|m| m.starts_with("tempus-v"))
+        .map(String::as_str).unwrap_or(crate::tft::MODEL);
+    let nextgen = tempus == crate::signals::NEXTGEN;
     let tx = c.transaction().map_err(err)?;
     for row in &out.batch.rows {
         let sec_id = security_id_at(&tx, &row.ticker, row.at)?;
@@ -346,7 +349,7 @@ pub fn save_signal_features(
         let alpha = alpha_by_ticker.get(row.ticker.as_str()).copied();
         let detail = details_by_ticker.get(row.ticker.as_str()).copied();
 
-        let causal_bars: Vec<_> = th
+        let mut causal_bars: Vec<_> = th
             .map(|item| {
                 item.bars
                     .iter()
@@ -354,6 +357,7 @@ pub fn save_signal_features(
                     .collect()
             })
             .unwrap_or_default();
+        causal_bars.sort_by_key(|b| b.at);
         let last_bar_at = causal_bars
             .last()
             .map_or(row.event_at.min(row.at), |b| b.at)
@@ -412,6 +416,8 @@ pub fn save_signal_features(
             }),
         )?;
 
+        // NextGen can use CFTC receipts through close + 60 seconds.
+        let forecast_cutoff = if nextgen { (last_bar_at + 60).min(row.at) } else { last_bar_at };
         if let Some(d) = detail {
             let ratio_score = |r: Option<f64>, s: Option<f64>| -> Option<f64> {
                 match (r, s) {
@@ -440,14 +446,14 @@ pub fn save_signal_features(
                 ),
                 (
                     "tft",
-                    crate::tft::MODEL,
+                    tempus,
                     d.tft_r_hat_h,
                     d.tft_sigma_h,
                     ratio_score(d.tft_r_hat_h, d.tft_sigma_h),
                 ),
                 (
                     "ensemble",
-                    "ensemble-v1",
+                    if nextgen { "ensemble-v1/tempus-v3.2-nextgen" } else { "ensemble-v1" },
                     Some(d.ensemble_r_hat_h),
                     Some(d.ensemble_sigma_h),
                     ens_score,
@@ -461,7 +467,7 @@ pub fn save_signal_features(
                     3,
                     "forecast",
                     model_ver,
-                    last_bar_at,
+                    if matches!(model_key, "tft" | "ensemble") { forecast_cutoff } else { last_bar_at },
                     &json!({
                         "model_key": model_key,
                         "score": score,
@@ -477,7 +483,7 @@ pub fn save_signal_features(
             }
         }
         if let Some(a) = alpha {
-            let last_any = last_bar_at.max(row.event_at.min(row.at));
+            let last_any = forecast_cutoff.max(row.event_at.min(row.at));
             upsert_feature(
                 &tx,
                 &sec_id,

@@ -95,6 +95,8 @@ try {
         $stage,
         (Join-Path $stage 'examples'),
         (Join-Path $stage 'Models\Tempus_tft\onnx_bundle'),
+        (Join-Path $stage 'Models\Tempus_tft\v3.1'),
+        (Join-Path $stage 'Models\Tempus_tft\v3.2'),
         (Join-Path $stage 'Models\Kronos-Tokenizer-base'),
         (Join-Path $stage 'notices\onnxruntime'),
         (Join-Path $stage 'notices\models')
@@ -113,6 +115,12 @@ try {
 
     $reqAssets = @(
         'Models\Tempus_tft\tft_20250628_122613_6d872b_fp8.onnx',
+        'Models\Tempus_tft\v3.1\tempus_v3_1_t2_17.onnx',
+        'Models\Tempus_tft\v3.1\manifest.json',
+        'Models\Tempus_tft\v3.1\README.md',
+        'Models\Tempus_tft\v3.2\tempus_v3_2_nextgen.onnx',
+        'Models\Tempus_tft\v3.2\manifest.json',
+        'Models\Tempus_tft\v3.2\README.md',
         'Models\Tempus_tft\onnx_bundle\config.yaml',
         'Models\Kronos-small.safetensors',
         'Models\Kronos-small.config.json',
@@ -145,6 +153,10 @@ try {
         Remove-Item Env:DG_MODELS_DIR -ErrorAction SilentlyContinue
         & $stageExe --self-test
         if ($LASTEXITCODE -ne 0) { throw 'Staged --self-test failed' }
+        & $stageExe --no-env --tft-v31-check (Join-Path $stage 'Models\Tempus_tft')
+        if ($LASTEXITCODE -ne 0) { throw 'Staged Tempus v3.1 check failed' }
+        & $stageExe --no-env --tft-v32-check (Join-Path $stage 'Models\Tempus_tft')
+        if ($LASTEXITCODE -ne 0) { throw 'Staged Tempus v3.2 check failed' }
         & $stageExe --models-check | Out-Null
         if ($LASTEXITCODE -ne 0) { throw 'Staged --models-check failed' }
     } finally {
@@ -208,6 +220,12 @@ Built on Windows x64 ($rustcVer, commit $commit). See notices\.
         'onnxruntime.dll',
         'Start-Paper.ps1',
         'Models\Tempus_tft\tft_20250628_122613_6d872b_fp8.onnx',
+        'Models\Tempus_tft\v3.1\tempus_v3_1_t2_17.onnx',
+        'Models\Tempus_tft\v3.1\manifest.json',
+        'Models\Tempus_tft\v3.1\README.md',
+        'Models\Tempus_tft\v3.2\tempus_v3_2_nextgen.onnx',
+        'Models\Tempus_tft\v3.2\manifest.json',
+        'Models\Tempus_tft\v3.2\README.md',
         'Models\Tempus_tft\onnx_bundle\config.yaml',
         'Models\Kronos-small.safetensors',
         'Models\Kronos-small.config.json',

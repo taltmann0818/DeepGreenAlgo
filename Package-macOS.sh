@@ -459,6 +459,8 @@ mkdir -p \
     "$app_dir/Contents/MacOS" \
     "$app_dir/Contents/Frameworks" \
     "$app_dir/Contents/Resources/Models/Tempus_tft/onnx_bundle" \
+    "$app_dir/Contents/Resources/Models/Tempus_tft/v3.1" \
+    "$app_dir/Contents/Resources/Models/Tempus_tft/v3.2" \
     "$app_dir/Contents/Resources/Models/Kronos-Tokenizer-base" \
     "$app_dir/Contents/Resources/examples" \
     "$app_dir/Contents/Resources/notices/onnxruntime" \
@@ -478,6 +480,12 @@ cp -f Start-Paper.command Start-Collection.command COLLECTION.md "$stage/"
 
 for req in \
     Models/Tempus_tft/tft_20250628_122613_6d872b_fp8.onnx \
+    Models/Tempus_tft/v3.1/tempus_v3_1_t2_17.onnx \
+    Models/Tempus_tft/v3.1/manifest.json \
+    Models/Tempus_tft/v3.1/README.md \
+    Models/Tempus_tft/v3.2/tempus_v3_2_nextgen.onnx \
+    Models/Tempus_tft/v3.2/manifest.json \
+    Models/Tempus_tft/v3.2/README.md \
     Models/Tempus_tft/onnx_bundle/config.yaml \
     Models/Kronos-small.safetensors \
     Models/Kronos-small.config.json \
@@ -584,6 +592,8 @@ xcrun lipo "$app_dir/Contents/Frameworks/libonnxruntime.dylib" -verify_arch arm6
 (
     unset DG_ORT_LIBRARY DG_MODELS_DIR
     "$app_dir/Contents/MacOS/DeepGreen" --models-check >/dev/null
+    "$app_dir/Contents/MacOS/DeepGreen" --no-env --tft-v31-check "$app_dir/Contents/Resources/Models/Tempus_tft"
+    "$app_dir/Contents/MacOS/DeepGreen" --no-env --tft-v32-check "$app_dir/Contents/Resources/Models/Tempus_tft"
 )
 
 cat > "$stage/START_HERE.txt" <<EOF
@@ -655,6 +665,12 @@ EOF
         DeepGreen.app/Contents/Frameworks/libonnxruntime.dylib \
         DeepGreen.app/Contents/Resources/AppIcon.icns \
         DeepGreen.app/Contents/Resources/Models/Tempus_tft/tft_20250628_122613_6d872b_fp8.onnx \
+        DeepGreen.app/Contents/Resources/Models/Tempus_tft/v3.1/tempus_v3_1_t2_17.onnx \
+        DeepGreen.app/Contents/Resources/Models/Tempus_tft/v3.1/manifest.json \
+        DeepGreen.app/Contents/Resources/Models/Tempus_tft/v3.1/README.md \
+        DeepGreen.app/Contents/Resources/Models/Tempus_tft/v3.2/tempus_v3_2_nextgen.onnx \
+        DeepGreen.app/Contents/Resources/Models/Tempus_tft/v3.2/manifest.json \
+        DeepGreen.app/Contents/Resources/Models/Tempus_tft/v3.2/README.md \
         DeepGreen.app/Contents/Resources/Models/Tempus_tft/onnx_bundle/config.yaml \
         DeepGreen.app/Contents/Resources/Models/Kronos-small.safetensors \
         DeepGreen.app/Contents/Resources/Models/Kronos-small.config.json \
