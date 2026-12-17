@@ -21,7 +21,7 @@ if [[ -n "${DG_ORT_LIBRARY:-}" || -f "$(dirname "$exe")/libonnxruntime.dylib" ]]
     "$exe" --tft-check Models/Tempus_tft
     "$exe" --no-env --tft-v31-check Models/Tempus_tft
     "$exe" --no-env --tft-v32-check Models/Tempus_tft
-    if [[ -f Models/Kronos-small.safetensors && -f Models/chronos-bolt-small.safetensors ]]; then
+    if [[ -f Models/KiT_step_market_284M_fp8.onnx ]]; then
         "$exe" --models-check Models >/dev/null
     fi
 fi

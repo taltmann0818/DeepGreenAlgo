@@ -7,7 +7,7 @@ use super::{
 use crate::{
     calendar::{et_date, utc_from_et},
     engine::{symbol, R},
-    kronos::OhlcvBar,
+    bars::OhlcvBar,
     now,
     ops::digest,
     store::err,
@@ -71,7 +71,7 @@ pub(super) fn history(as_of: i64) -> R<Vec<i64>> {
     Ok(closes)
 }
 
-fn valid(b: &OhlcvBar) -> bool {
+pub(super) fn valid(b: &OhlcvBar) -> bool {
     b.high >= b.open.max(b.close)
         && b.low <= b.open.min(b.close)
         && [b.open, b.high, b.low, b.close, b.volume]
@@ -526,12 +526,8 @@ mod tests {
         let (a, _) = infer(&s, root).unwrap();
         s.tickers.reverse();
         let (b, _) = infer(&s, root).unwrap();
-        let result =
-            super::super::generate_signals(&s, Some(root), &SignalGenConfig::default()).unwrap();
-        assert_eq!(result.models_used, [NAME]);
-        assert_eq!(result.details[0].tft_r_hat_h, Some(b[0].log_return_h3));
-        assert_eq!(result.details[0].tft_sigma_h, Some(b[0].sigma_h3));
-        assert!(result.model_warnings.iter().any(|w| w.contains("30/30")));
+        // A standalone TFT directory cannot satisfy a two-model request.
+        assert!(super::super::generate_signals(&s, Some(root), &SignalGenConfig::default()).is_err());
         for (left, right) in a.iter().zip(b.iter().rev()) {
             assert!((left.log_return_h3 - right.log_return_h3).abs() < 1e-6);
             assert!((left.sigma_h3 - right.sigma_h3).abs() < 1e-6);

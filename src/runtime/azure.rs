@@ -340,10 +340,8 @@ pub struct SignalTargetRow {
     pub close_px: f64,
     pub tft_r_hat_h: Option<f64>,
     pub tft_sigma_h: Option<f64>,
-    pub kronos_r_hat_h: Option<f64>,
-    pub kronos_sigma_h: Option<f64>,
-    pub chronos_r_hat_h: Option<f64>,
-    pub chronos_sigma_h: Option<f64>,
+    pub kit_r_hat_h: Option<f64>,
+    pub kit_sigma_h: Option<f64>,
     pub ensemble_r_hat_h: f64,
     pub ensemble_sigma_h: f64,
     pub ir_norm: f64,
@@ -910,10 +908,8 @@ pub fn collect_payload(app: &App, instance_override: Option<&str>) -> R<Telemetr
                         close_px: a["close"].as_f64().unwrap_or(0.0),
                         tft_r_hat_h: d.and_then(|x| x["tft_r_hat_h"].as_f64()),
                         tft_sigma_h: d.and_then(|x| x["tft_sigma_h"].as_f64()),
-                        kronos_r_hat_h: d.and_then(|x| x["kronos_r_hat_h"].as_f64()),
-                        kronos_sigma_h: d.and_then(|x| x["kronos_sigma_h"].as_f64()),
-                        chronos_r_hat_h: d.and_then(|x| x["chronos_r_hat_h"].as_f64()),
-                        chronos_sigma_h: d.and_then(|x| x["chronos_sigma_h"].as_f64()),
+                        kit_r_hat_h: d.and_then(|x| x["kit_r_hat_h"].as_f64()),
+                        kit_sigma_h: d.and_then(|x| x["kit_sigma_h"].as_f64()),
                         ensemble_r_hat_h: d
                             .and_then(|x| x["ensemble_r_hat_h"].as_f64())
                             .unwrap_or_else(|| a["r_hat_h"].as_f64().unwrap_or(0.0)),
@@ -1623,7 +1619,7 @@ async fn push_payload_async(cfg: &AzureConfig, p: &TelemetryPayload) -> R<String
             .map_err(sql_err)?;
 
         for chunk in sr.targets.chunks(25) {
-            let mut params: Vec<&dyn tiberius::ToSql> = Vec::with_capacity(2 + chunk.len() * 21);
+            let mut params: Vec<&dyn tiberius::ToSql> = Vec::with_capacity(2 + chunk.len() * 19);
             params.push(id);
             params.push(&sr.as_of_utc);
             let mut values = Vec::with_capacity(chunk.len());
@@ -1634,10 +1630,8 @@ async fn push_payload_async(cfg: &AzureConfig, p: &TelemetryPayload) -> R<String
                 params.push(&tg.close_px);
                 params.push(&tg.tft_r_hat_h);
                 params.push(&tg.tft_sigma_h);
-                params.push(&tg.kronos_r_hat_h);
-                params.push(&tg.kronos_sigma_h);
-                params.push(&tg.chronos_r_hat_h);
-                params.push(&tg.chronos_sigma_h);
+                params.push(&tg.kit_r_hat_h);
+                params.push(&tg.kit_sigma_h);
                 params.push(&tg.ensemble_r_hat_h);
                 params.push(&tg.ensemble_sigma_h);
                 params.push(&tg.ir_norm);
@@ -1651,7 +1645,7 @@ async fn push_payload_async(cfg: &AzureConfig, p: &TelemetryPayload) -> R<String
                 params.push(&tg.target_shares);
                 params.push(&tg.option_signal);
                 let mut cols = String::from("@P1,@P2");
-                for offset in 0..21 {
+                for offset in 0..19 {
                     cols.push_str(&format!(",@P{}", b + offset));
                 }
                 values.push(format!("({cols})"));
@@ -1660,7 +1654,7 @@ async fn push_payload_async(cfg: &AzureConfig, p: &TelemetryPayload) -> R<String
                 "MERGE ops.signal_targets AS t
                  USING (VALUES {}) AS s(
                     instance_id, as_of_utc, ticker, sector, close_px, tft_r_hat_h, tft_sigma_h,
-                    kronos_r_hat_h, kronos_sigma_h, chronos_r_hat_h, chronos_sigma_h,
+                    kit_r_hat_h, kit_sigma_h,
                     ensemble_r_hat_h, ensemble_sigma_h, ir_norm, mkt_beta, smb_exposure,
                     alpha_pure, sigma_idio_daily, bl_posterior_mu, opt_weight,
                     target_dollars, target_shares, option_signal
@@ -1668,8 +1662,7 @@ async fn push_payload_async(cfg: &AzureConfig, p: &TelemetryPayload) -> R<String
                  ON t.instance_id = s.instance_id AND t.as_of_utc = s.as_of_utc AND t.ticker = s.ticker
                  WHEN MATCHED THEN UPDATE SET
                     sector=s.sector, close_px=s.close_px, tft_r_hat_h=s.tft_r_hat_h, tft_sigma_h=s.tft_sigma_h,
-                    kronos_r_hat_h=s.kronos_r_hat_h, kronos_sigma_h=s.kronos_sigma_h,
-                    chronos_r_hat_h=s.chronos_r_hat_h, chronos_sigma_h=s.chronos_sigma_h,
+                    kit_r_hat_h=s.kit_r_hat_h, kit_sigma_h=s.kit_sigma_h,
                     ensemble_r_hat_h=s.ensemble_r_hat_h, ensemble_sigma_h=s.ensemble_sigma_h,
                     ir_norm=s.ir_norm, mkt_beta=s.mkt_beta, smb_exposure=s.smb_exposure,
                     alpha_pure=s.alpha_pure, sigma_idio_daily=s.sigma_idio_daily,
@@ -1677,13 +1670,13 @@ async fn push_payload_async(cfg: &AzureConfig, p: &TelemetryPayload) -> R<String
                     target_dollars=s.target_dollars, target_shares=s.target_shares, option_signal=s.option_signal
                  WHEN NOT MATCHED THEN INSERT (
                     instance_id, as_of_utc, ticker, sector, close_px, tft_r_hat_h, tft_sigma_h,
-                    kronos_r_hat_h, kronos_sigma_h, chronos_r_hat_h, chronos_sigma_h,
+                    kit_r_hat_h, kit_sigma_h,
                     ensemble_r_hat_h, ensemble_sigma_h, ir_norm, mkt_beta, smb_exposure,
                     alpha_pure, sigma_idio_daily, bl_posterior_mu, opt_weight,
                     target_dollars, target_shares, option_signal
                  ) VALUES (
                     s.instance_id, s.as_of_utc, s.ticker, s.sector, s.close_px, s.tft_r_hat_h, s.tft_sigma_h,
-                    s.kronos_r_hat_h, s.kronos_sigma_h, s.chronos_r_hat_h, s.chronos_sigma_h,
+                    s.kit_r_hat_h, s.kit_sigma_h,
                     s.ensemble_r_hat_h, s.ensemble_sigma_h, s.ir_norm, s.mkt_beta, s.smb_exposure,
                     s.alpha_pure, s.sigma_idio_daily, s.bl_posterior_mu, s.opt_weight,
                     s.target_dollars, s.target_shares, s.option_signal

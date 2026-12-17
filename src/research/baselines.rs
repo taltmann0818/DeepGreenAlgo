@@ -9,7 +9,7 @@
 use crate::{
     calendar::et_date,
     engine::{parse_date, R},
-    kronos::OhlcvBar,
+    bars::OhlcvBar,
     ops::digest,
 };
 use chrono::{DateTime, Datelike, NaiveDate};

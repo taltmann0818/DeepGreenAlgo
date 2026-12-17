@@ -27,13 +27,13 @@ To build from source, install Xcode Command Line Tools and [Rust](https://rustup
 ./target/aarch64-apple-darwin/release/DeepGreen
 ```
 
-To build a complete distributable Apple Silicon archive (`dist/0.3.0/DeepGreen_Apple_Silicon.zip` with `DeepGreen.app`, `libonnxruntime.dylib`, bundled `Models/` weights for Tempus TFT + Kronos-small + Chronos-Bolt-small, `Start-Paper.command`, `Start-Collection.command`, `COLLECTION.md`, `.env.example`, examples, checksums, and license notices), run:
+To build a complete distributable Apple Silicon archive (`dist/0.3.0/DeepGreen_Apple_Silicon.zip` with `DeepGreen.app`, `libonnxruntime.dylib`, bundled `Models/` weights for Tempus TFT + KiT FP8, `Start-Paper.command`, `Start-Collection.command`, `COLLECTION.md`, `.env.example`, examples, checksums, and license notices), run:
 
 ```bash
 ./Package-macOS.sh
 ```
 
-The full package requires local `Models/Kronos-small.safetensors` and `Models/chronos-bolt-small.safetensors`. The script runs the test suite with locked dependencies, builds the binary, checks its architecture and signature and runs the offline self-test. For an optional graph check, set `DG_ORT_LIBRARY` to the absolute path of a trusted arm64 `libonnxruntime.dylib` before building.
+The full package requires the local [KiT FP8 graph](Models/KiT.md). The script runs the test suite with locked dependencies, builds the binary, checks its architecture and signature and runs the offline self-test. For an optional graph check, set `DG_ORT_LIBRARY` to the absolute path of a trusted arm64 `libonnxruntime.dylib` before building.
 
 ## Run on Windows x64
 
@@ -57,7 +57,7 @@ The build script runs the tests and the executable’s offline self-test. Altern
 1. For local inference, install [Ollama for macOS](https://docs.ollama.com/macos) or [Windows](https://docs.ollama.com/windows), run `ollama pull qwen3:4b`, then use **Local agent → Check model**. The backtest audit has read-only research tools. Briefs and MCP tools cannot change settings, approve evidence or place orders. Scheduled paper runs have a separate opt-in SEC reviewer.
 2. To collect SEC filing links, enter an identifying contact with email and enable SEC monitoring. Leave automatic CIK matching enabled for the forecast watchlist. Enable the archive to collect complete submissions and review exact passages.
 3. For the broker, stop the app and run `./Start-Paper.command Monitor` on Mac or `.\Start-Paper.ps1 -Mode Monitor` on Windows from the source checkout. Enter a dedicated **Alpaca Paper** key ID and secret locally. Enable paper synchronization in Settings and verify the account, positions and orders. Use `Confirm` only when ready for individual paper orders. `Automatic` also requires a separate in-app opt-in. See the guide for quote entitlements, controls, exit timing and recovery.
-4. **Signals → Import JSON & Built-in Generator** accepts normalized observations and runs the built-in end-to-end Rust pipeline (`--generate-signals` / `--generate-signals-live` / **Signals → Generate signals**): **Tempus v3.2 NextGen** (ONNX) + **NeoQuasar/Kronos-small** + **amazon/chronos-bolt-small** (`safetensors`), followed by cross-sectional beta/sector/SMB neutralization, Black-Litterman + constrained MVO portfolio optimization, and Section 6 option pricing. Click **Start full automation** on the dashboard Overview to continuously run signal generation, MVO optimization, local Ollama briefs, and Alpaca Paper monitoring. To schedule orders, explicitly enable stock and option entries and exits in Settings and launch with both `DG_PAPER_ORDERS=1` and `DG_PAPER_AUTOMATION=1`.
+4. **Signals → Import JSON & Built-in Generator** accepts normalized observations and runs the built-in end-to-end Rust pipeline (`--generate-signals` / `--generate-signals-live` / **Signals → Generate signals**): **Tempus v3.2 NextGen** (ONNX) + **KiT FP8** (ONNX), followed by cross-sectional beta/sector/SMB neutralization, Black-Litterman + constrained MVO portfolio optimization, and Section 6 option pricing. Click **Start full automation** on the dashboard Overview to continuously run signal generation, MVO optimization, local Ollama briefs, and Alpaca Paper monitoring. To schedule orders, explicitly enable stock and option entries and exits in Settings and launch with both `DG_PAPER_ORDERS=1` and `DG_PAPER_AUTOMATION=1`.
 
 ### Before the first paper order
 
@@ -101,13 +101,13 @@ To save one daily brief using the latest archived evidence and your configured O
 
 ## Run Tempus v3.2 NextGen
 
-[NextGen (T7T8 + T11)](Models/Tempus_tft/v3.2/README.md) is the default Tempus model for the desktop, scheduler and `--generate-signals`. The ensemble still weights Tempus at 40% when all three models run. The package requires CPU ONNX Runtime and 128 complete daily sessions for each eligible peer. Keep the entire watchlist together because the graph compares stocks within each request. Missing positioning history produces an explicit warning. A failed NextGen check stops the forecast.
+[NextGen (T7T8 + T11)](Models/Tempus_tft/v3.2/README.md) is the default Tempus model for the desktop, scheduler and `--generate-signals`. The ensemble requires both Tempus and [KiT FP8](Models/KiT.md), with 50% weight each by default. The package requires CPU ONNX Runtime and 128 complete daily sessions for each eligible peer. Keep the entire watchlist together because the graph compares stocks within each request. Missing positioning history produces an explicit warning. A failed NextGen check stops the forecast.
 
 Use `--tft-v32-check Models/Tempus_tft` to verify the graph, `--tft-v32-run Models/Tempus_tft INPUT.json OUTPUT.json` for standalone forecasts or `--generate-signals-v32 INPUT.json OUTPUT.json [MODELS_DIR]` to select v3.2 explicitly. The model guide covers input timestamps, CFTC receipts and the limitations of the exploratory stock results. Paper permissions are unchanged.
 
 ## Run Tempus v3.1
 
-The [T2-17 package](Models/Tempus_tft/v3.1/README.md) includes the weights, input requirements and validation limits. Use `--tft-v31-check Models/Tempus_tft` for a numerical check or `--tft-v31-run Models/Tempus_tft INPUT.json OUTPUT.json` for daily-bar inference. The file-based ensemble accepts `--generate-signals-v31 INPUT.json OUTPUT.json [MODELS_DIR]`. For the original file ensemble use `--generate-signals-v3 INPUT.json OUTPUT.json [MODELS_DIR]`. Historical `--enrich-backtest` retains the original v3 graph.
+The [T2-17 package](Models/Tempus_tft/v3.1/README.md) includes the weights, input requirements and validation limits. Use `--tft-v31-check Models/Tempus_tft` for a numerical check or `--tft-v31-run Models/Tempus_tft INPUT.json OUTPUT.json` for daily-bar inference. The file-based ensemble accepts `--generate-signals-v31 INPUT.json OUTPUT.json [MODELS_DIR]`. For the original TFT graph paired with KiT use `--generate-signals-v3 INPUT.json OUTPUT.json [MODELS_DIR]`. Historical `--enrich-backtest` attaches original v3, KiT and combined diagnostic scores without rewriting decision signals.
 
 ## Run the original TFT
 
@@ -150,7 +150,7 @@ DeepGreen includes a point-in-time historical replay engine implementing the res
 
 ## Research boundaries
 
-The cross-sectional **Research** tab evaluates supplied outcomes, while the **Backtest** engine simulates historical contracts and portfolios in isolated research tables separate from Alpaca Paper. Built-in Rust inference now runs **Tempus TFT**, **NeoQuasar/Kronos-small**, and **amazon/chronos-bolt-small** alongside causal beta neutralization and constrained MVO optimization (`src/research/alpha.rs`, `src/research/signals.rs`). Simulated historical backtests still never enter Alpaca order or fill tables, and agent tools remain read-only.
+The cross-sectional **Research** tab evaluates supplied outcomes, while the **Backtest** engine simulates historical contracts and portfolios in isolated research tables separate from Alpaca Paper. Built-in Rust inference now runs **Tempus TFT** and **KiT FP8** alongside causal beta neutralization and constrained MVO optimization (`src/research/alpha.rs`, `src/research/signals.rs`). Simulated historical backtests still never enter Alpaca order or fill tables, and agent tools remain read-only.
 
 ## Repository layout
 
@@ -158,7 +158,7 @@ The cross-sectional **Research** tab evaluates supplied outcomes, while the **Ba
 |---|---|
 | [src/main.rs](src/main.rs) | CLI, local application state, scheduling and command dispatch |
 | [src/collection/](src/collection/) | SEC and market data collection, issuer mappings, reviews and backups |
-| [src/models/](src/models/) | TFT, Kronos, Chronos, weight loading and forecast conversion |
+| [src/models/](src/models/) | TFT, KiT FP8, weight loading and forecast conversion |
 | [src/research/](src/research/) | Signals, pure alpha, portfolio optimization, trading calendar, pricing and historical studies |
 | [src/execution/](src/execution/) | Paper broker, stock sizing, contract selection, risk limits, reconciliation, health and desktop alerts |
 | [src/desktop/](src/desktop/), [ui/](ui/) | Native `iced` desktop, views, visual controls and assets |

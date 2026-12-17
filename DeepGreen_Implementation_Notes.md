@@ -344,15 +344,14 @@ Use a frozen panel and archived outputs to compare the two designs. These steps 
 
 ### Built-in multi-model challengers & alpha optimization
 
-**DeepGreen runs Tempus TFT (ONNX), NeoQuasar/Kronos-small (+ Kronos-Tokenizer-base), and amazon/chronos-bolt-small natively in Rust** (`src/models/tft.rs`, `src/models/kronos.rs`, `src/models/chronos.rs`, `src/research/signals.rs`), followed by causal factor residualization (market beta, SMB, sectors), EWMA idiosyncratic volatility scaling, Black-Litterman posterior updates, and constrained MVO (`src/research/alpha.rs`). Simulated historical backtests remain strictly isolated from Alpaca Paper tables.
+**DeepGreen runs Tempus TFT and [KiT FP8](Models/KiT.md) in Rust** (`src/models/tft.rs`, `src/models/kit.rs`, `src/research/signals.rs`), followed by causal factor residualization (market beta, SMB, sectors), EWMA idiosyncratic volatility scaling, Black-Litterman posterior updates, and constrained MVO (`src/research/alpha.rs`). Simulated historical backtests remain strictly isolated from Alpaca Paper tables.
 
 A fair comparison would use one dated universe, identical decision cutoffs, the same third-session labels and the same costs. Freeze model revisions, hashes and pretraining cutoffs. Store one row per model, security, origin and horizon, including missing predictions and elapsed time. Report coverage, daily rank IC, forecast calibration, cost-adjusted spreads and drawdown per model. Compare only shared observations as a sensitivity check. Signal six currently stores one forecast per row. For an exploratory comparison of supplied predictions, isolate each model in its own study directory.
 
 | Model | Inputs and implementation | Features to test |
 |---|---|---|
-| [Kronos-small](https://huggingface.co/NeoQuasar/Kronos-small) | Market-specific candlestick model with 24.7M parameters. Load `NeoQuasar/Kronos-Tokenizer-base` and `NeoQuasar/Kronos-small` from the [official repository](https://github.com/shiyu-coder/Kronos). Start with 128 completed daily bars, well inside the 512-token context | Three-session forecast return and rank, disagreement across seeded forecasts, signed interaction with the event |
-| [Chronos-Bolt small](https://huggingface.co/amazon/chronos-bolt-small) | General pretrained time-series challenger. Use `amazon/chronos-bolt-small` on a single log-price series indexed by trading session | Median forecast and 10th–90th percentile width. Check realized coverage by volatility regime |
-| Original TFT | Rebuild point-in-time inputs and target dates. When predicting decoder step three, do not also shift an already three-day-forward target | Baseline forecast rank, quantile spread and incremental value over the simpler models |
+| [KiT](Models/KiT.md) | 128 completed daily bars, four antithetic paths and a three-session horizon | Median log return, dispersion and disagreement with TFT |
+| Tempus TFT (NextGen by default) | Rebuild point-in-time inputs and target dates. When predicting decoder step three, do not also shift an already three-day-forward target | Baseline forecast rank, quantile spread and incremental value over the simpler models |
 
 Run foundation models only on information available at the decision. Keep their historical results exploratory whenever the pretraining cutoff or training universe is uncertain. Evaluate fresh frozen predictions prospectively. Check model and dataset terms before deployment.
 

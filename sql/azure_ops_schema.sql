@@ -266,6 +266,13 @@ CREATE TABLE ops.signal_targets (
 );
 GO
 
+-- Keep legacy nullable forecast columns for historical runs.
+IF COL_LENGTH(N'ops.signal_targets', N'kit_r_hat_h') IS NULL
+    ALTER TABLE ops.signal_targets ADD kit_r_hat_h FLOAT NULL;
+IF COL_LENGTH(N'ops.signal_targets', N'kit_sigma_h') IS NULL
+    ALTER TABLE ops.signal_targets ADD kit_sigma_h FLOAT NULL;
+GO
+
 IF OBJECT_ID(N'ops.source_coverage', N'U') IS NULL
 CREATE TABLE ops.source_coverage (
     instance_id NVARCHAR(64)   NOT NULL,

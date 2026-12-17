@@ -1614,7 +1614,7 @@ impl DesktopApp {
                 let summary = vec![
                     (
                         "Signals".into(),
-                        "Tempus TFT + Kronos-small + Chronos-Bolt-small + MVO".into(),
+                        "Tempus TFT + KiT FP8 + MVO".into(),
                     ),
                     ("Filing review".into(), if self.snapshot["config"]["local_filing_review"]==true {"Local SEC review enabled"}else{"Human review only"}.into()),
                     ("Offline fallback".into(),if self.snapshot["config"]["alpha_fallback"]==true {"Pure alpha and MVO permitted"}else{"Off"}.into()),

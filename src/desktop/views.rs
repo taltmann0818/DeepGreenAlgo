@@ -514,7 +514,7 @@ pub fn global_banners<'a>(app: &'a DesktopApp, p: GlassPalette) -> Element<'a, M
         let detail = s["automation_progress"]["detail"]
             .as_str()
             .filter(|x| !x.is_empty())
-            .unwrap_or("Tempus TFT + Kronos-small + Chronos-Bolt-small & Beta-Neutral MVO");
+            .unwrap_or("Tempus TFT + KiT FP8 & Beta-Neutral MVO");
         col = col.push(alert_box(
             p,
             AlertTone::Info,
@@ -1036,8 +1036,7 @@ fn automation_drawer<'a>(
         "universe" => "Discovering Alpaca equity universe",
         "bars" => "Loading Alpaca OHLCV history",
         "events" => "Loading news & EDGAR filings",
-        "chronos-bolt-small" => "Running Chronos-Bolt-small forecasts",
-        "kronos-small" => "Running Kronos-small forecasts",
+        crate::kit::NAME => "Running KiT FP8 forecasts",
         "tempus-tft" => "Running Tempus v3.2 NextGen (ONNX) inference",
         "alpha-mvo" => "Running Beta Neutralization & MVO",
         "options" => "Fetching live candidate option chains",
@@ -1058,7 +1057,7 @@ fn automation_drawer<'a>(
                 .collect::<Vec<_>>()
                 .join(" + ")
         })
-        .unwrap_or_else(|| "TFT + Kronos + Chronos".into());
+        .unwrap_or_else(|| "TFT + KiT FP8".into());
 
     let detail = prog["detail"].as_str().unwrap_or("");
     let count_txt = if total > 0 {
@@ -1924,7 +1923,7 @@ fn signals_card<'a>(app: &'a DesktopApp, p: GlassPalette, short: bool) -> Elemen
             empty_state(
                 p,
                 "No imported signals",
-                "Run the built-in signal generator (TFT + Kronos-small + Chronos-Bolt-small) or import JSON.",
+                "Run the built-in signal generator (TFT + KiT FP8) or import JSON.",
                 vec![
                     capsule_btn(
                         p,
@@ -2106,7 +2105,7 @@ fn signals_tab<'a>(app: &'a DesktopApp, p: GlassPalette) -> Element<'a, Message>
         if signal_busy {
             "Generating…"
         } else {
-            "Generate signals (TFT+Kronos+Chronos)"
+            "Generate signals (TFT+KiT FP8)"
         },
         BtnKind::Primary,
         (!signal_busy).then_some(Message::GenerateSignals),
@@ -2250,7 +2249,7 @@ fn alpha_optimization_card<'a>(app: &'a DesktopApp, p: GlassPalette) -> Element<
             empty_state(
                 p,
                 "No optimization run yet",
-                "Run Generate signals to score TFT, Kronos-small, and Chronos-Bolt-small through beta neutralization and MVO.",
+                "Run Generate signals to score TFT and KiT FP8 through beta neutralization and MVO.",
                 vec![capsule_btn(
                     p,
                     if signal_busy {
@@ -2303,7 +2302,7 @@ fn alpha_optimization_card<'a>(app: &'a DesktopApp, p: GlassPalette) -> Element<
             ("Ticker", 2),
             ("Sector", 2),
             ("Close", 2),
-            ("TFT / Kronos / Chronos", 4),
+            ("TFT / KiT FP8", 4),
             ("Mkt β", 2),
             ("SMB", 2),
             ("Alpha Pure", 2),
@@ -2324,10 +2323,9 @@ fn alpha_optimization_card<'a>(app: &'a DesktopApp, p: GlassPalette) -> Element<
             .iter()
             .find(|x| x["ticker"].as_str() == Some(&ticker));
         let model_str = format!(
-            "{} / {} / {}",
+            "{} / {}",
             fmt_pct(d.and_then(|x| x["tft_r_hat_h"].as_f64())),
-            fmt_pct(d.and_then(|x| x["kronos_r_hat_h"].as_f64())),
-            fmt_pct(d.and_then(|x| x["chronos_r_hat_h"].as_f64())),
+            fmt_pct(d.and_then(|x| x["kit_r_hat_h"].as_f64())),
         );
         tbl = tbl.push(table_row_clickable(
             p,
@@ -4827,7 +4825,7 @@ fn settings_tab<'a>(app: &'a DesktopApp, p: GlassPalette) -> Element<'a, Message
     let sig_card = padded_card(
         p,
         "Signal generator & autopilot",
-        "Tempus v3.2 NextGen + Kronos-small + Chronos-Bolt-small · Beta Neutralization + MVO",
+        "Tempus v3.2 NextGen + KiT FP8 · Beta Neutralization + MVO",
         None,
         container(
             column![
@@ -5489,9 +5487,7 @@ fn build_alpha_inspector<'a>(
                 column![
                     kpi_row(p, "Tempus TFT", text(fmt_pct(d.and_then(|x| x["tft_r_hat_h"].as_f64()))).size(13).font(FONT_MONO_BOLD).color(p.ink).into()),
                     rule_divider(p),
-                    kpi_row(p, "Kronos-small", text(fmt_pct(d.and_then(|x| x["kronos_r_hat_h"].as_f64()))).size(13).font(FONT_MONO_BOLD).color(p.ink).into()),
-                    rule_divider(p),
-                    kpi_row(p, "Chronos-Bolt-small", text(fmt_pct(d.and_then(|x| x["chronos_r_hat_h"].as_f64()))).size(13).font(FONT_MONO_BOLD).color(p.ink).into()),
+                    kpi_row(p, "KiT FP8", text(fmt_pct(d.and_then(|x| x["kit_r_hat_h"].as_f64()))).size(13).font(FONT_MONO_BOLD).color(p.ink).into()),
                 ]
                 .spacing(9),
             )

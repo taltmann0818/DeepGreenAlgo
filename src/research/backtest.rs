@@ -733,8 +733,8 @@ impl BacktestDataset {
 
                 let mut models = BTreeMap::new();
                 models.insert("tft".into(), tft_sig);
-                models.insert("kronos".into(), (polarity * 0.55 + noise * 0.2).clamp(-1.0, 1.0));
-                models.insert("chronos".into(), (polarity * 0.45).clamp(-1.0, 1.0));
+                let kit_sig = (polarity * 0.55 + noise * 0.2).clamp(-1.0, 1.0);
+                models.insert("kit".into(), kit_sig);
 
                 decisions.push(HistoricalObservation {
                     ticker: active_tkr.into(),
@@ -743,7 +743,7 @@ impl BacktestDataset {
                     event_at: Some(t - 3600),
                     evidence: Some(format!("Panel decision {active_tkr} session {d_idx}")),
                     verified: Some(i != 6), // GLEN left unverified as a review-gate case
-                    signals: Some([None, None, None, None, None, Some(tft_sig)]),
+                    signals: Some([None, None, None, None, None, Some((tft_sig + kit_sig) / 2.)]),
                     sector: Some(sec.into()),
                     mkt_cap_usd: Some(400_000_000.0 + (i as f64) * 150_000_000.0),
                     adv20: Some(1_200_000.0),

@@ -461,7 +461,6 @@ mkdir -p \
     "$app_dir/Contents/Resources/Models/Tempus_tft/onnx_bundle" \
     "$app_dir/Contents/Resources/Models/Tempus_tft/v3.1" \
     "$app_dir/Contents/Resources/Models/Tempus_tft/v3.2" \
-    "$app_dir/Contents/Resources/Models/Kronos-Tokenizer-base" \
     "$app_dir/Contents/Resources/examples" \
     "$app_dir/Contents/Resources/notices/onnxruntime" \
     "$app_dir/Contents/Resources/notices/rust" \
@@ -487,12 +486,8 @@ for req in \
     Models/Tempus_tft/v3.2/manifest.json \
     Models/Tempus_tft/v3.2/README.md \
     Models/Tempus_tft/onnx_bundle/config.yaml \
-    Models/Kronos-small.safetensors \
-    Models/Kronos-small.config.json \
-    Models/Kronos-Tokenizer-base/model.safetensors \
-    Models/Kronos-Tokenizer-base/config.json \
-    Models/chronos-bolt-small.safetensors \
-    Models/chronos-bolt-small.config.json
+    Models/KiT.md \
+    Models/KiT_step_market_284M_fp8.onnx
 do
     if [[ ! -f "$req" ]]; then
         echo "Missing required model asset: $req" >&2
@@ -628,7 +623,7 @@ Historical backtesting & read-only MCP server
     ./DeepGreen.app/Contents/MacOS/DeepGreen --backtest-verify examples/backtest.json
     ./DeepGreen.app/Contents/MacOS/DeepGreen --mcp
 
-Bundled models (Tempus TFT + Kronos-small + Chronos-Bolt-small)
+Bundled models (Tempus TFT + KiT FP8)
 All weights and ONNX Runtime 1.22.1 arm64 are self-contained inside:
   DeepGreen.app/Contents/Resources/Models/
   DeepGreen.app/Contents/Frameworks/libonnxruntime.dylib
@@ -672,12 +667,8 @@ EOF
         DeepGreen.app/Contents/Resources/Models/Tempus_tft/v3.2/manifest.json \
         DeepGreen.app/Contents/Resources/Models/Tempus_tft/v3.2/README.md \
         DeepGreen.app/Contents/Resources/Models/Tempus_tft/onnx_bundle/config.yaml \
-        DeepGreen.app/Contents/Resources/Models/Kronos-small.safetensors \
-        DeepGreen.app/Contents/Resources/Models/Kronos-small.config.json \
-        DeepGreen.app/Contents/Resources/Models/Kronos-Tokenizer-base/model.safetensors \
-        DeepGreen.app/Contents/Resources/Models/Kronos-Tokenizer-base/config.json \
-        DeepGreen.app/Contents/Resources/Models/chronos-bolt-small.safetensors \
-        DeepGreen.app/Contents/Resources/Models/chronos-bolt-small.config.json \
+        DeepGreen.app/Contents/Resources/Models/KiT.md \
+        DeepGreen.app/Contents/Resources/Models/KiT_step_market_284M_fp8.onnx \
         Start-Paper.command Start-Collection.command > SHA256SUMS.txt
     /usr/bin/shasum -a 256 -c SHA256SUMS.txt
 )

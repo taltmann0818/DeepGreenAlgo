@@ -431,18 +431,11 @@ pub fn save_signal_features(
                 .then(|| d.ensemble_r_hat_h / d.ensemble_sigma_h.max(1e-4));
             for (model_key, model_ver, r_hat, sigma, score) in [
                 (
-                    "chronos",
-                    "amazon/chronos-bolt-small",
-                    d.chronos_r_hat_h,
-                    d.chronos_sigma_h,
-                    ratio_score(d.chronos_r_hat_h, d.chronos_sigma_h),
-                ),
-                (
-                    "kronos",
-                    "NeoQuasar/Kronos-small",
-                    d.kronos_r_hat_h,
-                    d.kronos_sigma_h,
-                    ratio_score(d.kronos_r_hat_h, d.kronos_sigma_h),
+                    "kit",
+                    crate::kit::NAME,
+                    d.kit_r_hat_h,
+                    d.kit_sigma_h,
+                    ratio_score(d.kit_r_hat_h, d.kit_sigma_h),
                 ),
                 (
                     "tft",
@@ -453,7 +446,7 @@ pub fn save_signal_features(
                 ),
                 (
                     "ensemble",
-                    if nextgen { "ensemble-v1/tempus-v3.2-nextgen" } else { "ensemble-v1" },
+                    &format!("ensemble-v2/{tempus}/{}", crate::kit::NAME),
                     Some(d.ensemble_r_hat_h),
                     Some(d.ensemble_sigma_h),
                     ens_score,

@@ -4,7 +4,7 @@ use super::{build_tft_features, SignalStudyInput, TickerHistoryInput};
 use crate::{
     calendar::{et_date, SessionCalendar, TradingSession},
     engine::{symbol, R},
-    kronos::OhlcvBar,
+    bars::OhlcvBar,
     now,
     ops::digest,
     store::err,
@@ -378,16 +378,11 @@ mod tests {
         assert_eq!(rows[1].ticker, "FICTB");
         assert!((rows[1].log_return_h3 - 0.00195819).abs() < 1e-5);
 
-        // Use the TFT-only directory to isolate the file-based ensemble adapter.
+        // The standalone fixture predates KiT calibration and has no KiT graph.
         let cfg = super::super::SignalGenConfig {
             tempus: super::super::Tempus::T217,
             ..Default::default()
         };
-        let output =
-            super::super::generate_signals(&input, Some(Path::new("Models/Tempus_tft")), &cfg)
-                .unwrap();
-        assert_eq!(output.models_used, ["tempus-v3.1-t2-17"]);
-        assert_eq!(output.details[0].tft_r_hat_h, Some(rows[0].log_return_h3));
-        assert_eq!(output.details[0].tft_sigma_h, Some(rows[0].sigma_h3));
+        assert!(super::super::generate_signals(&input, Some(Path::new("Models/Tempus_tft")), &cfg).is_err());
     }
 }
