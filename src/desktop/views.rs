@@ -1038,7 +1038,7 @@ fn automation_drawer<'a>(
         "events" => "Loading news & EDGAR filings",
         "chronos-bolt-small" => "Running Chronos-Bolt-small forecasts",
         "kronos-small" => "Running Kronos-small forecasts",
-        "tempus-tft" => "Running Tempus TFT (ONNX) inference",
+        "tempus-tft" => "Running Tempus v3.2 NextGen (ONNX) inference",
         "alpha-mvo" => "Running Beta Neutralization & MVO",
         "options" => "Fetching live candidate option chains",
         "pricing" => "Section 6 binomial pricing",
@@ -4827,7 +4827,7 @@ fn settings_tab<'a>(app: &'a DesktopApp, p: GlassPalette) -> Element<'a, Message
     let sig_card = padded_card(
         p,
         "Signal generator & autopilot",
-        "Tempus TFT + Kronos-small + Chronos-Bolt-small · Beta Neutralization + MVO",
+        "Tempus v3.2 NextGen + Kronos-small + Chronos-Bolt-small · Beta Neutralization + MVO",
         None,
         container(
             column![

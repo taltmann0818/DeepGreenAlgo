@@ -12,7 +12,7 @@ The [manifest](manifest.json) pins the graph, source checkpoint and ordered inpu
 ./DeepGreen --no-env --generate-signals-v31 daily.json ensemble.json Models
 ```
 
-The first command compares a synthetic history with a numerical reference. The second runs only Tempus. The third uses v3.1 for the TFT component of the existing file-based ensemble and records `tempus-v3.1-t2-17` in `models_used`. To return to v3 use `--generate-signals` with the original model directory. Scheduled, live and backtest paths retain v3. The original `--tft-run` accepts prepared v3 tensors and uses a different output contract.
+The first command compares a synthetic history with a numerical reference. The second runs only Tempus. The third uses v3.1 for the TFT component of the existing file-based ensemble and records `tempus-v3.1-t2-17` in `models_used`. To select v3 use `--generate-signals-v3` with the original model directory. The app, scheduled jobs and `--generate-signals` now use [v3.2 NextGen](../v3.2/README.md). Historical enrichment retains v3. The original `--tft-run` accepts prepared v3 tensors and uses a different output contract.
 
 ## Input and timing
 

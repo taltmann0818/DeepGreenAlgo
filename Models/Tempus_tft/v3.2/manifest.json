@@ -1,0 +1,145 @@
+{
+  "name": "Tempus v3.2",
+  "id": "tempus-v3.2-nextgen",
+  "model": "tempus_v3_2_nextgen.onnx",
+  "bytes": 725511,
+  "sha256": "a6e7066470eafded954906b0b6e16ac98be6dfab6e9631b7ddf1afcae510626f",
+  "opset": 17,
+  "input": {
+    "x": {
+      "dtype": "float32",
+      "shape": [
+        "n",
+        33,
+        27
+      ]
+    },
+    "static": {
+      "dtype": "float32",
+      "shape": [
+        "n",
+        3
+      ]
+    },
+    "sigma20": {
+      "dtype": "float32",
+      "shape": [
+        "n",
+        1
+      ]
+    },
+    "regime": {
+      "dtype": "float32",
+      "shape": [
+        "n",
+        4
+      ]
+    },
+    "cftc": {
+      "dtype": "float32",
+      "shape": [
+        "n",
+        30,
+        4
+      ]
+    }
+  },
+  "output": {
+    "log_return": {
+      "dtype": "float32",
+      "shape": [
+        "n",
+        3,
+        7
+      ]
+    }
+  },
+  "reference": "last_close",
+  "quantiles": [
+    0.02,
+    0.1,
+    0.25,
+    0.5,
+    0.75,
+    0.9,
+    0.98
+  ],
+  "context_sessions": 128,
+  "encoder_sessions": 30,
+  "features": [
+    "encoder_length",
+    "day_of_week",
+    "sent_count_T0",
+    "sent_mean_T0",
+    "sent_vol_T0",
+    "sent_sum_3d",
+    "buzz_score_T0",
+    "pos_ratio_T0",
+    "neg_ratio_T0",
+    "atr_5",
+    "log_ret_1",
+    "log_ret_2",
+    "log_ret_3",
+    "sma_5_close",
+    "ema_fast5_slow10",
+    "rsi_3",
+    "rsi_7",
+    "macd_fast5_slow13",
+    "bb_width_10",
+    "real_vol_5",
+    "obv",
+    "mfi_5",
+    "dollar_vol_z",
+    "stoch_k_5",
+    "stoch_d_5",
+    "adx_7",
+    "williams_r_7"
+  ],
+  "source": {
+    "study": "tempus-nextgen-2026",
+    "evaluation": "exploratory",
+    "run": "NextGen",
+    "architecture": "T7T8+T11",
+    "wandb_id": "e512c01f",
+    "seed": 29,
+    "epoch": 3,
+    "checkpoint_sha256": "1e84be8e93c13f5b5f24f6bbd883e341238dc87ccfc26c188de77de2f20e5fa0",
+    "study_sha256": "a874bc3548a1fedeb7ce47e5bce9a1a28a43a7a2ad13be805fcb2ccfb5a59fc3",
+    "train_last_origin": "2025-05-30",
+    "validation_last_origin": "2025-12-09",
+    "clocks": "reconstructed",
+    "export": "ordered-v1"
+  },
+  "cftc_mean": [
+    -0.3350423574447632,
+    -0.0014175085816532373,
+    8.025424003601074
+  ],
+  "cftc_sd": [
+    0.051716528832912445,
+    0.022242486476898193,
+    1.4029542207717896
+  ],
+  "regime_mean": [
+    0.0377308689057827,
+    0.022232936695218086,
+    1.0743554830551147,
+    0.10934532433748245
+  ],
+  "regime_sd": [
+    0.009086010977625847,
+    0.005648594815284014,
+    0.3839293122291565,
+    0.027525806799530983
+  ],
+  "static_mean": [
+    -3.6229076385498047,
+    -3.2274117469787598,
+    15.641493797302246
+  ],
+  "static_sd": [
+    0.6523527503013611,
+    0.6680831909179688,
+    2.767840623855591
+  ]
+}

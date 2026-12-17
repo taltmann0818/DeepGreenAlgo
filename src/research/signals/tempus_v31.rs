@@ -19,7 +19,7 @@ use std::{collections::BTreeSet, fs, path::Path};
 const MODEL: &str = "v3.1/tempus_v3_1_t2_17.onnx";
 const SHA256: &str = "a88415c0ad9ac91dd01a17c43dd13be118df87876292c231f05ee7dd23ab6e77";
 const HISTORY: usize = 128;
-const FEATURES: [&str; WIDTH] = [
+pub(super) const FEATURES: [&str; WIDTH] = [
     "encoder_length",
     "day_of_week",
     "sent_count_T0",
@@ -54,7 +54,7 @@ pub(super) struct Forecast {
     ticker: String,
     last_input_at: i64,
     last_close: f64,
-    log_return_by_horizon: [[f32; OUTPUTS]; DECODER],
+    pub(super) log_return_by_horizon: [[f32; OUTPUTS]; DECODER],
     pub(super) log_return_h3: f64,
     pub(super) sigma_h3: f64,
 }
@@ -71,7 +71,7 @@ fn graph(root: &Path) -> R<Vec<u8>> {
     Ok(bytes)
 }
 
-fn calendar() -> R<SessionCalendar> {
+pub(super) fn calendar() -> R<SessionCalendar> {
     // Exceptional exchange closures in the checkpoint's history and since.
     let closed = ["2018-12-05", "2025-01-09"].map(|date| TradingSession {
         date: date.into(),
@@ -146,15 +146,15 @@ fn prepare(input: &SignalStudyInput) -> R<(Vec<f32>, Vec<f64>)> {
     Ok((x, closes))
 }
 
-fn decode(ticker: &str, at: i64, last_close: f64, values: &[f32]) -> R<Forecast> {
+pub(super) fn decode(ticker: &str, at: i64, last_close: f64, values: &[f32]) -> R<Forecast> {
     if values.len() != DECODER * OUTPUTS {
-        return Err("Wrong Tempus v3.1 quantile count".into());
+        return Err("Wrong Tempus quantile count".into());
     }
     let mut q = [[0.; OUTPUTS]; DECODER];
     for (row, h) in q.iter_mut().zip(values.chunks_exact(OUTPUTS)) {
         if h.iter().any(|v| !v.is_finite()) || h.windows(2).any(|p| p[0] > p[1]) {
             return Err(format!(
-                "Nonfinite or crossed Tempus v3.1 quantiles for {ticker}"
+                "Nonfinite or crossed Tempus quantiles for {ticker}"
             ));
         }
         row.copy_from_slice(h);
@@ -219,6 +219,7 @@ fn fixture() -> R<SignalStudyInput> {
         risk_free_rate: None,
         vix_close: None,
         benchmark_bars: vec![],
+        cftc_043602: vec![],
         tickers: vec![TickerHistoryInput {
             ticker: "FICTA".into(),
             sector: "Unknown".into(),
@@ -295,7 +296,10 @@ mod tests {
         );
         assert_ne!(SHA256, tft::SHA256);
         assert!(tft::model_bytes(&root.join("v3.1")).is_err());
-        assert!(!super::super::SignalGenConfig::default().tempus_v31);
+        assert_ne!(
+            super::super::SignalGenConfig::default().tempus,
+            super::super::Tempus::T217
+        );
     }
 
     #[test]
@@ -376,7 +380,7 @@ mod tests {
 
         // Use the TFT-only directory to isolate the file-based ensemble adapter.
         let cfg = super::super::SignalGenConfig {
-            tempus_v31: true,
+            tempus: super::super::Tempus::T217,
             ..Default::default()
         };
         let output =

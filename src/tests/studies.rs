@@ -142,9 +142,7 @@ fn backtest_chronology_handles_announced_future_effective_corporate_actions() {
 
 #[test]
 fn generate_signals_dispatch_updates_alpha_and_keeps_alpaca_isolated() {
-    if !std::path::Path::new("Models/chronos-bolt-small.safetensors").is_file()
-        && !std::path::Path::new("Models/Kronos-small.safetensors").is_file()
-    {
+    if !crate::tft::ort_available() {
         // Model-free checkouts exercise the review path in the independent archive tests.
         return;
     }
@@ -165,6 +163,7 @@ fn generate_signals_dispatch_updates_alpha_and_keeps_alpaca_isolated() {
     let state = dispatch(&a, &json!({"action": "state"})).unwrap();
     let la = &state["latest_alpha"];
     assert!(!la.is_null());
+    assert!(la["models_used"].as_array().unwrap().iter().any(|m| m == crate::signals::NEXTGEN));
     assert!(la["portfolio"]["alpha_beta_corr"].as_f64().unwrap().abs() < 1e-6);
     assert!(la["portfolio"]["net_beta"].as_f64().unwrap().abs() < 1e-3);
     let rankings = state["rankings"].as_array().unwrap();
@@ -329,7 +328,7 @@ fn section3_features_persist_and_replay_without_lookahead() {
 
     for t in [t1, t2] {
         let mut study = signals::SignalStudyInput::sample(t);
-        if !std::path::Path::new("Models/chronos-bolt-small.safetensors").is_file() {
+        if !crate::tft::ort_available() || !std::path::Path::new("Models/chronos-bolt-small.safetensors").is_file() {
             // Even in model-free environments, persist batch + explicit features cleanly.
             let row = Row {
                 ticker: "AAPL".into(),
@@ -392,6 +391,13 @@ fn section3_features_persist_and_replay_without_lookahead() {
         .query_row("SELECT count(*) FROM features", [], |r| r.get(0))
         .unwrap();
     assert!(feat_count >= 6);
+    if crate::tft::ort_available() && std::path::Path::new("Models/chronos-bolt-small.safetensors").is_file() {
+        let input_at: i64 = db.conn.query_row(
+            "SELECT last_input_at FROM features WHERE ticker='AAPL' AND decision_at=?1 AND model_version=?2",
+            rusqlite::params![t1, crate::signals::NEXTGEN], |r| r.get(0),
+        ).unwrap();
+        assert_eq!(input_at, signals::SignalStudyInput::sample(t1).tickers[0].bars.last().unwrap().at + 60);
+    }
     assert_eq!(
         archive_schema::status(&db.conn).unwrap()["features"]
             .as_i64()

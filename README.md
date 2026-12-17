@@ -57,7 +57,7 @@ The build script runs the tests and the executable’s offline self-test. Altern
 1. For local inference, install [Ollama for macOS](https://docs.ollama.com/macos) or [Windows](https://docs.ollama.com/windows), run `ollama pull qwen3:4b`, then use **Local agent → Check model**. The backtest audit has read-only research tools. Briefs and MCP tools cannot change settings, approve evidence or place orders. Scheduled paper runs have a separate opt-in SEC reviewer.
 2. To collect SEC filing links, enter an identifying contact with email and enable SEC monitoring. Leave automatic CIK matching enabled for the forecast watchlist. Enable the archive to collect complete submissions and review exact passages.
 3. For the broker, stop the app and run `./Start-Paper.command Monitor` on Mac or `.\Start-Paper.ps1 -Mode Monitor` on Windows from the source checkout. Enter a dedicated **Alpaca Paper** key ID and secret locally. Enable paper synchronization in Settings and verify the account, positions and orders. Use `Confirm` only when ready for individual paper orders. `Automatic` also requires a separate in-app opt-in. See the guide for quote entitlements, controls, exit timing and recovery.
-4. **Signals → Import JSON & Built-in Generator** accepts normalized observations and runs the built-in end-to-end Rust pipeline (`--generate-signals` / `--generate-signals-live` / **Signals → Generate signals**): **Tempus TFT** (ONNX) + **NeoQuasar/Kronos-small** + **amazon/chronos-bolt-small** (`safetensors`), followed by cross-sectional beta/sector/SMB neutralization, Black-Litterman + constrained MVO portfolio optimization, and Section 6 option pricing. Click **Start full automation** on the dashboard Overview to continuously run signal generation, MVO optimization, local Ollama briefs, and Alpaca Paper monitoring. To schedule orders, explicitly enable stock and option entries and exits in Settings and launch with both `DG_PAPER_ORDERS=1` and `DG_PAPER_AUTOMATION=1`.
+4. **Signals → Import JSON & Built-in Generator** accepts normalized observations and runs the built-in end-to-end Rust pipeline (`--generate-signals` / `--generate-signals-live` / **Signals → Generate signals**): **Tempus v3.2 NextGen** (ONNX) + **NeoQuasar/Kronos-small** + **amazon/chronos-bolt-small** (`safetensors`), followed by cross-sectional beta/sector/SMB neutralization, Black-Litterman + constrained MVO portfolio optimization, and Section 6 option pricing. Click **Start full automation** on the dashboard Overview to continuously run signal generation, MVO optimization, local Ollama briefs, and Alpaca Paper monitoring. To schedule orders, explicitly enable stock and option entries and exits in Settings and launch with both `DG_PAPER_ORDERS=1` and `DG_PAPER_AUTOMATION=1`.
 
 ### Before the first paper order
 
@@ -99,9 +99,15 @@ On the Paper desk, **Model & schedule** controls scheduled briefs. While DeepGre
 
 To save one daily brief using the latest archived evidence and your configured Ollama model, run `./Start-Collection.command --daily-brief` on macOS or `DeepGreen.exe --env-file .env --daily-brief` on Windows. This command exits without starting the scheduler. Open **Local agent** to read the result.
 
+## Run Tempus v3.2 NextGen
+
+[NextGen (T7T8 + T11)](Models/Tempus_tft/v3.2/README.md) is the default Tempus model for the desktop, scheduler and `--generate-signals`. The ensemble still weights Tempus at 40% when all three models run. The package requires CPU ONNX Runtime and 128 complete daily sessions for each eligible peer. Keep the entire watchlist together because the graph compares stocks within each request. Missing positioning history produces an explicit warning. A failed NextGen check stops the forecast.
+
+Use `--tft-v32-check Models/Tempus_tft` to verify the graph, `--tft-v32-run Models/Tempus_tft INPUT.json OUTPUT.json` for standalone forecasts or `--generate-signals-v32 INPUT.json OUTPUT.json [MODELS_DIR]` to select v3.2 explicitly. The model guide covers input timestamps, CFTC receipts and the limitations of the exploratory stock results. Paper permissions are unchanged.
+
 ## Run Tempus v3.1
 
-The [T2-17 package](Models/Tempus_tft/v3.1/README.md) includes the weights, input requirements and validation limits. Use `--tft-v31-check Models/Tempus_tft` for a numerical check or `--tft-v31-run Models/Tempus_tft INPUT.json OUTPUT.json` for daily-bar inference. The file-based ensemble accepts `--generate-signals-v31 INPUT.json OUTPUT.json [MODELS_DIR]`. Existing commands and scheduled jobs keep v3.
+The [T2-17 package](Models/Tempus_tft/v3.1/README.md) includes the weights, input requirements and validation limits. Use `--tft-v31-check Models/Tempus_tft` for a numerical check or `--tft-v31-run Models/Tempus_tft INPUT.json OUTPUT.json` for daily-bar inference. The file-based ensemble accepts `--generate-signals-v31 INPUT.json OUTPUT.json [MODELS_DIR]`. For the original file ensemble use `--generate-signals-v3 INPUT.json OUTPUT.json [MODELS_DIR]`. Historical `--enrich-backtest` retains the original v3 graph.
 
 ## Run the original TFT
 
